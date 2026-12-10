@@ -2,11 +2,11 @@
   auto_https off
   admin off
 }
-http://{$APP_HOST:7book.localhost}:8080 {
+http://{$APP_HOST:7book.localhost}:{$SEVEN_GATEWAY_PORT:8080} {
   reverse_proxy {$WEB_UPSTREAM:web:3000} {
     flush_interval -1
   }
 }
-http://{$AUTH_HOST:auth.7book.localhost}:8080 {
+http://{$AUTH_HOST:auth.7book.localhost}:{$SEVEN_GATEWAY_PORT:8080} {
   reverse_proxy authentik:9000
 }

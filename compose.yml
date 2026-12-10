@@ -18,8 +18,8 @@ x-app-env: &app-env
   KAFKA_PASSWORD: ${KAFKA_PASSWORD:-}
   KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
   STORAGE_ROOT: /data
-  APP_ORIGIN: ${APP_ORIGIN:-http://7book.localhost:8080}
-  AUTH_ISSUER: ${AUTH_ISSUER:-http://auth.7book.localhost:8080/application/o/7book/}
+  APP_ORIGIN: ${APP_ORIGIN:-http://7book.localhost:${SEVEN_GATEWAY_PORT:-8080}}
+  AUTH_ISSUER: ${AUTH_ISSUER:-http://auth.7book.localhost:${SEVEN_GATEWAY_PORT:-8080}/application/o/7book/}
   AUTH_CLIENT_ID: ${AUTH_CLIENT_ID:-7book}
   AUTH_CLIENT_SECRET: ${AUTH_CLIENT_SECRET:-setup-required}
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-setup-required}
@@ -68,12 +68,13 @@ x-ak-env: &ak-env
   AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTH_DB_PASSWORD:-setup-required}
   AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-setup-required}
   AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
-  AUTHENTIK_WEB__BASE_URL: ${AUTH_ORIGIN:-http://auth.7book.localhost:8080}
+  AUTHENTIK_WEB__BASE_URL: ${AUTH_ORIGIN:-http://auth.7book.localhost:${SEVEN_GATEWAY_PORT:-8080}}
 services:
   gateway:
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["127.0.0.1:${SEVEN_GATEWAY_PORT:-8080}:${SEVEN_GATEWAY_PORT:-8080}"]
     environment:
+      SEVEN_GATEWAY_PORT: ${SEVEN_GATEWAY_PORT:-8080}
       WEB_UPSTREAM: ${WEB_UPSTREAM:-web:3000}
     volumes: ["./infra/Caddyfile:/etc/caddy/Caddyfile:ro"]
     networks:
@@ -159,10 +160,10 @@ services:
       <<: *ak-env
       AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:-}
       AUTHENTIK_BOOTSTRAP_PASSWORD_HASH: ${AUTHENTIK_BOOTSTRAP_PASSWORD_HASH:-}
-      AUTHENTIK_HOST: ${AUTH_ORIGIN:-http://auth.7book.localhost:8080}
+      AUTHENTIK_HOST: ${AUTH_ORIGIN:-http://auth.7book.localhost:${SEVEN_GATEWAY_PORT:-8080}}
       SEVEN_OIDC_SECRET: ${AUTH_CLIENT_SECRET:-setup-required}
-      SEVEN_OIDC_CALLBACK: ${APP_ORIGIN:-http://7book.localhost:8080}/api/auth/oidc/callback
-      SEVEN_OIDC_START: ${APP_ORIGIN:-http://7book.localhost:8080}/api/auth/oidc/start
+      SEVEN_OIDC_CALLBACK: ${APP_ORIGIN:-http://7book.localhost:${SEVEN_GATEWAY_PORT:-8080}}/api/auth/oidc/callback
+      SEVEN_OIDC_START: ${APP_ORIGIN:-http://7book.localhost:${SEVEN_GATEWAY_PORT:-8080}}/api/auth/oidc/start
     depends_on:
       auth-db: {condition: service_healthy}
     volumes: ["auth_data:/data", "./infra/authentik:/blueprints/custom:ro"]
