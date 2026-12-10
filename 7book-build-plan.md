@@ -4,6 +4,8 @@
 **Prepared:** 10 December 2026  
 **Status:** Proposed implementation specification. Product defaults are decided below so development can begin. Model performance, clustering thresholds, print appearance, and platform compatibility must pass the named validation gates.
 
+Current implementation progress and measured results are in [the architecture notes](docs/architecture.md).
+
 ## 1. Product intent
 
 **7book turns a collection of photos into a beautiful book of memories. Each memory has up to seven distinct photos and occupies exactly two facing landscape pages.**

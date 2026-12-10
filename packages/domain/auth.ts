@@ -61,10 +61,15 @@ const authentik = {
           pkceCodeVerifier: state.verifier, expectedState: state.state, expectedNonce: state.nonce, idTokenExpected: true,
         });
         identity = result.claims();
-      } catch {
+      } catch (error) {
+        const code = error instanceof oidc.ClientError ? error.code : error instanceof Error ? error.name : "unknown";
+        console.warn("7book OIDC callback failed", code);
         throw ctx.redirect(origin + "/?signin=invalid");
       }
-      if (!identity || identity.iss !== issuer || !identity.sub) throw ctx.redirect(origin + "/?signin=invalid");
+      if (!identity || identity.iss !== issuer || !identity.sub) {
+        console.warn("7book could not bind the verified OIDC identity to its configured issuer");
+        throw ctx.redirect(origin + "/?signin=invalid");
+      }
       const groups: unknown[] = Array.isArray(identity.groups) ? identity.groups : [];
       const isOwner = groups.includes(roles.owner);
       if (!isOwner && !groups.includes(roles.member)) throw ctx.redirect(origin + "/?signin=denied");

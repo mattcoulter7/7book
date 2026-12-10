@@ -36,7 +36,10 @@ const prompt = [
 ].join(" ");
 
 export class OllamaVision implements VisionProvider {
-  constructor(private base = process.env.OLLAMA_URL ?? "http://127.0.0.1:11434") {}
+  constructor(
+    private base = process.env.OLLAMA_URL ?? "http://127.0.0.1:11434",
+    private cpuOnly = process.env.OLLAMA_CPU_ONLY === "1",
+  ) {}
 
   async verifyModel() {
     const response = await fetch(this.base + "/api/tags", { signal: AbortSignal.timeout(8000) });
@@ -57,7 +60,7 @@ export class OllamaVision implements VisionProvider {
       body: JSON.stringify({
         model: lock.vision.tag, stream: false, keep_alive: "90s",
         format: z.toJSONSchema(assessmentSchema),
-        options: { temperature: 0, num_ctx: 4096, num_predict: 650 },
+        options: { temperature: 0, num_ctx: 4096, num_predict: 650, ...(this.cpuOnly ? { num_gpu: 0 } : {}) },
         messages: [{ role: "user", content: prompt, images: [(await readFile(image)).toString("base64")] }],
       }),
     });

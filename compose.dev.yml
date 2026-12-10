@@ -1,8 +1,8 @@
 services:
   db:
-    ports: ["127.0.0.1:55432:5432"]
+    ports: ["127.0.0.1:${DEV_DB_PORT:-55432}:5432"]
   redis:
-    ports: ["127.0.0.1:56379:6379"]
+    ports: ["127.0.0.1:${DEV_REDIS_PORT:-16379}:6379"]
   gateway:
     environment:
       WEB_UPSTREAM: host.docker.internal:3000

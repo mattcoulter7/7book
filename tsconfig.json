@@ -14,6 +14,6 @@
     "baseUrl": ".",
     "paths": { "@7book/*": ["packages/*"] }
   },
-  "include": ["packages/**/*.ts", "packages/**/*.tsx", "apps/**/*.ts", "apps/**/*.tsx", "scripts/**/*.ts", "evals/**/*.ts"],
+  "include": ["packages/**/*.ts", "packages/**/*.tsx", "apps/**/*.ts", "apps/**/*.tsx", "scripts/**/*.ts", "evals/**/*.ts", "evals/**/*.tsx"],
   "exclude": ["node_modules", "**/.next/**"]
 }

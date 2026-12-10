@@ -1,6 +1,8 @@
 .git
 node_modules
 .next
+**/.next
+**/*.tsbuildinfo
 .venv
 .local
 .env*

@@ -4,6 +4,9 @@ import { integer, pgTable, text, uuid } from "drizzle-orm/pg-core";
 
 const globalDb = globalThis as typeof globalThis & { sevenPool?: Pool };
 export const pool = globalDb.sevenPool ?? new Pool({ connectionString: process.env.DATABASE_URL, max: 12 });
+if (!globalDb.sevenPool) {
+  pool.on("error", (error) => console.warn("An idle database connection closed", error.name));
+}
 if (process.env.NODE_ENV !== "production") globalDb.sevenPool = pool;
 export const db = drizzle(pool);
 export const projects = pgTable("project", {

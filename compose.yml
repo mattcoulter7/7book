@@ -10,6 +10,7 @@ x-app-env: &app-env
   BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-setup-required}
   IMAGE_SERVICE_URL: http://image:8000
   OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+  OLLAMA_CPU_ONLY: ${OLLAMA_CPU_ONLY:-0}
   PYTHON_BIN: python3
 x-ak-env: &ak-env
   AUTHENTIK_POSTGRESQL__HOST: auth-db
@@ -126,7 +127,7 @@ services:
     volumes: ["storage:/data", "embeddings:/models"]
     restart: unless-stopped
   ollama:
-    image: ollama/ollama:0.40.21
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     environment:
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
@@ -142,6 +143,12 @@ services:
       AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:-}
     volumes: ["storage:/data"]
     command: ["npm","run","ops","--","doctor"]
+    profiles: ["tools"]
+  configure:
+    image: node:22.22.0-bookworm-slim@sha256:dd9d21971ec4395903fa6143c2b9267d048ae01ca6d3ea96f16cb30df6187d94
+    working_dir: /setup
+    volumes: [".:/setup"]
+    command: ["node", "scripts/configure.mjs"]
     profiles: ["tools"]
 volumes:
   database:

@@ -1,0 +1,45 @@
+:root {
+  color: #29243a;
+  background: #fff8ef;
+  font: 16px/1.5 'DM Sans', sans-serif;
+  --ink: #29243a;
+  --paper: #fff8ef;
+  --coral: #f47a62;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(1100px, calc(100% - 40px)); margin: auto; padding-bottom: 64px; }
+header { display: flex; align-items: center; justify-content: space-between; min-height: 88px; gap: 16px; }
+a { color: inherit; }
+.wordmark { font: 600 2rem 'Fraunces', serif; text-decoration: none; }
+h1 { font: 600 clamp(2rem, 5vw, 3.8rem)/1.1 'Fraunces', serif; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
+.button, .quiet { cursor: pointer; font: inherit; display: inline-block; border-radius: 10px; padding: 10px 20px; min-height: 44px; }
+.button { background: var(--ink); color: var(--paper); border: 1px solid var(--ink); text-decoration: none; width: fit-content; }
+.quiet { border: 1px solid #ad9d93; background: transparent; color: var(--ink); }
+:focus-visible { outline: 3px solid #495299; outline-offset: 3px; }
+.welcome { padding: clamp(28px, 12vw, 128px) clamp(20px, 7vw, 70px); background: #f8dfd4; border-radius: 24px; }
+.welcome h1 { font-size: clamp(2.35rem, 8vw, 6rem); max-width: 13ch; }
+.panel { border: 1px solid #deccbb; border-radius: 20px; padding: clamp(20px, 5vw, 50px); background: #fffdfa; }
+.panel h1 { margin-top: 0.5rem; }
+.narrow { max-width: 550px; }
+form, label { display: grid; gap: 8px; }
+form { gap: 16px; }
+input { min-height: 44px; width: 100%; border: 1px solid #ad9d93; border-radius: 8px; padding: 8px 12px; font: inherit; color: var(--ink); background: white; }
+.create { grid-template-columns: minmax(0, 30rem) max-content; align-items: end; }
+.create p { grid-column: 1 / -1; }
+[role='alert'] { color: #882b25; }
+.books { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 28px; list-style: none; padding: 0; margin-top: 38px; }
+.books a { display: grid; gap: 8px; text-decoration: none; }
+.cover { display: flex; align-items: flex-end; min-height: 155px; padding: 18px; border-left: 10px solid #29243a35; border-radius: 6px 12px 12px 6px; font: 600 1.55rem/1.2 'Fraunces', serif; overflow-wrap: anywhere; }
+.books a:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.cover-0 { background: var(--coral); }
+.cover-1 { background: #f3d66b; }
+.cover-2 { background: #aaa8eb; }
+.cover-3 { background: #b9dcc5; }
+.empty { padding-inline: 10px; }
+.signout { text-align: right; }
+
+@media (max-width: 480px) {
+  .create { grid-template-columns: 1fr; }
+}

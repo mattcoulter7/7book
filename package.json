@@ -14,7 +14,7 @@
     "migrate": "tsx packages/db/migrate.ts",
     "test": "tsx --test packages/**/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "proof": "tsx evals/proof.ts",
+    "proof": "tsx evals/proof.tsx",
     "eval": "tsx evals/models.ts",
     "ops": "tsx scripts/ops.ts"
   },

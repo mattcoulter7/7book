@@ -8,11 +8,15 @@ async function migrate() {
     await tx.query("SELECT pg_advisory_xact_lock(71861)");
     await tx.query("CREATE TABLE IF NOT EXISTS schema_migration (name text PRIMARY KEY, checksum text NOT NULL)");
     for (const name of (await readdir(directory)).filter((file) => file.endsWith(".sql")).sort()) {
-      const sql = await readFile(new URL(name, directory), "utf8");
+      const sql = (await readFile(new URL(name, directory), "utf8")).replace(/\r\n/g, "\n");
       const checksum = createHash("sha256").update(sql).digest("hex");
       const { rows: [existing] } = await tx.query("SELECT checksum FROM schema_migration WHERE name=$1", [name]);
       if (existing) {
-        if (existing.checksum !== checksum) throw new Error("Changed applied migration " + name);
+        if (existing.checksum !== checksum) {
+          const windowsChecksum = createHash("sha256").update(sql.replace(/\n/g, "\r\n")).digest("hex");
+          if (existing.checksum !== windowsChecksum) throw new Error("Changed applied migration " + name);
+          await tx.query("UPDATE schema_migration SET checksum=$2 WHERE name=$1", [name, checksum]);
+        }
         continue;
       }
       await tx.query(sql);

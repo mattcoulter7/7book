@@ -3,7 +3,6 @@ import io
 import json
 import os
 import re
-import resource
 import shutil
 import subprocess
 import time
@@ -16,6 +15,9 @@ from fastapi import FastAPI, HTTPException
 from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel
+
+if os.name != "nt":
+    import resource
 
 register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 100_000_000
@@ -133,13 +135,16 @@ def technical(image):
 @lru_cache(maxsize=1)
 def encoder():
     import torch
-    from transformers import AutoProcessor, Siglip2Model
+    from transformers import AutoImageProcessor, AutoModel
 
     spec = LOCK["embedding"]
     torch.set_num_threads(int(os.getenv("EMBEDDING_THREADS", "2")))
-    options = {"revision": spec["revision"], "local_files_only": True}
-    processor = AutoProcessor.from_pretrained(spec["repository"], **options)
-    model = Siglip2Model.from_pretrained(spec["repository"], **options).eval()
+    processor = AutoImageProcessor.from_pretrained(
+        spec["repository"], revision=spec["processorRevision"], local_files_only=True, use_fast=False,
+    )
+    model = AutoModel.from_pretrained(
+        spec["repository"], revision=spec["revision"], local_files_only=True,
+    ).eval()
     return torch, processor, model
 
 
@@ -169,14 +174,16 @@ def process(request: ImageRequest):
         with Image.open(original) as raw:
             if raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
                 raise ValueError("Photo exceeds the 100 megapixel limit")
-            if request.operation == "embedding":
-                return {"vector": embed(raw.convert("RGB")), "elapsedMs": round((time.perf_counter() - start) * 1000),
-                        "peakRss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
             if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1:
                 raise ValueError("This file is not a supported still photo")
             mime = FORMATS[raw.format]
             metadata = extract_metadata(original, raw) if request.operation == "prepare" else {}
             image = upright_rgb(raw)
+        if request.operation == "embedding":
+            result = {"vector": embed(image), "elapsedMs": round((time.perf_counter() - start) * 1000)}
+            if os.name != "nt":
+                result["peakRss"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return result
         if request.operation == "print":
             return derivative(image, request.prefix, "print")
         files = {kind: derivative(image, request.prefix, kind, size) for kind, size in (

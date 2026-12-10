@@ -11,3 +11,4 @@ __pycache__/
 backups/
 playwright-report/
 test-results/
+apps/web/next-env.d.ts
