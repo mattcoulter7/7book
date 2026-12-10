@@ -10,7 +10,7 @@ import { headBlob } from "../packages/storage";
 
 const origin = process.env.APP_ORIGIN;
 const key = process.env.BETTER_AUTH_SECRET;
-const output = resolve(".local/wave3-e2e");
+const output = resolve(process.env.WAVE3_EVIDENCE_DIR ?? ".local/wave3-e2e");
 assert.ok(origin && key && process.env.DATABASE_URL, "Use the isolated test stack.");
 async function until<T>(name: string, run: () => Promise<T>, ready: (value: T) => boolean, time = 65_000) {
   const end = Date.now() + time;
@@ -63,7 +63,7 @@ async function test() {
       && rows.some((photo) => photo.normalized.dateSource === "Google Photos"));
     const picked = results.find((photo) => photo.name === "Unsorted coast.jpg")!;
     assert.ok(picked);
-    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await page.getByRole("button", { name: "Close activity", exact: true }).click();
     await page.getByRole("link", { name: "My books" }).click();
     await page.getByLabel("Book title").fill("Melbourne weekend");
     await page.getByRole("button", { name: "Make a book" }).click();
@@ -76,19 +76,18 @@ async function test() {
       "SELECT state FROM processing_task WHERE kind='group' AND input_key=$1", [project + ":" + picked.id])).rows[0]?.state,
     (state) => state === "done");
     await page.getByRole("link", { name: "Memories", exact: true }).click();
-    await page.getByRole("button", { name: picked.name }).waitFor({ timeout: 60_000 });
-    await page.getByRole("button", { name: "Expanded" }).click();
-    await page.locator('[data-drop="new-memory"]').scrollIntoViewIfNeeded();
-    const source = await page.getByRole("button", { name: picked.name }).boundingBox();
-    assert.ok(source);
+    await page.getByRole("button", { name: picked.name, exact: true }).waitFor({ timeout: 60_000 });
+    const trayPhoto = page.getByRole("button", { name: picked.name, exact: true });
+    await trayPhoto.scrollIntoViewIfNeeded();
+    const source = await trayPhoto.boundingBox();
+    const list = await page.locator("[data-board-list]").boundingBox();
+    assert.ok(source && list);
     await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
     await page.mouse.down();
     await page.mouse.move(source.x + source.width / 2 + 14, source.y + source.height / 2, { steps: 4 });
-    await page.locator(".drag-preview").waitFor();
-    const target = await page.locator('[data-drop="new-memory"]').boundingBox();
-    assert.ok(target);
-    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 14 });
-    await page.locator('[data-drop="new-memory"].over').waitFor();
+    await page.locator("[data-photo-drag-preview]").waitFor();
+    await page.mouse.move(list.x + 64, list.y + list.height + 8, { steps: 14 });
+    await page.locator(".new-memory-preview").waitFor();
     const drop = page.waitForResponse((response) => response.url().endsWith("/workspace") && response.request().method() === "POST");
     await page.mouse.up();
     const change = await drop;
@@ -100,7 +99,7 @@ async function test() {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: resolve(output, "memory-board.png") });
     await page.getByRole("link", { name: "Open memory" }).click();
-    await page.getByRole("button", { name: "Untitled memory", exact: true }).click();
+    await page.getByRole("button", { name: "Edit memory title, Untitled memory", exact: true }).click();
     const title = page.getByRole("textbox", { name: "Memory title" });
     await title.fill("The coast in December");
     await title.press("Enter");
@@ -123,17 +122,15 @@ async function test() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     assert.deepEqual(errors, []);
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.getByRole("button", { name: "Add a few words about this memory" }).click();
+    await page.getByRole("button", { name: "Edit memory description" }).click();
     await page.getByRole("textbox", { name: "Memory description" }).fill("We stopped for chips on the way to the bay.");
     await until("persisted inline description", async () => (await pool.query("SELECT description FROM memory WHERE id=$1", [memory])).rows[0]?.description,
       (value) => value === "We stopped for chips on the way to the bay.");
-    await page.locator(".inline-description").getByRole("status").getByText("Saved", { exact: true }).waitFor();
     await page.reload();
-    await page.getByRole("button", { name: "We stopped for chips on the way to the bay." }).waitFor();
-    const choose = page.getByRole("button", { name: "Choose", exact: true });
-    if (await choose.isVisible()) await choose.click();
-    const picksResponse = page.waitForResponse((response) => response.url().endsWith("/workspace") && response.request().method() === "POST");
-    await page.getByRole("button", { name: "Save 1 picks" }).click();
+    await page.getByRole("button", { name: "Edit memory description" }).filter({ hasText: "We stopped for chips on the way to the bay." }).waitFor();
+    const picksResponse = page.waitForResponse((response) => response.url().endsWith("/workspace") && response.request().method() === "POST"
+      && response.request().postDataJSON()?.input?.op === "selection");
+    await page.getByRole("button", { name: "Keep suggested picks" }).click();
     const saved = await picksResponse;
     assert.ok(saved.ok(), await saved.text());
     await until("saved photo selection", async () => (await pool.query("SELECT hero FROM memory WHERE id=$1", [memory])).rows[0]?.hero,
@@ -158,8 +155,16 @@ async function test() {
     await page.goto(`/projects/${project}?view=memories`);
     await page.getByRole("button", { name: "Add from library" }).click();
     const sourceTile = page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${other.id}/thumbnail"]`) });
-    const targetRow = page.locator(`[data-drop="to-${memory}"]`);
-    await sourceTile.dragTo(targetRow);
+    const targetRow = page.locator(`[data-memory-card="${memory}"]`);
+    await sourceTile.hover();
+    const librarySource = await sourceTile.boundingBox();
+    const libraryTarget = await targetRow.boundingBox();
+    assert.ok(librarySource && libraryTarget);
+    await page.mouse.move(librarySource.x + librarySource.width / 2, librarySource.y + librarySource.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(libraryTarget.x + libraryTarget.width / 2, libraryTarget.y + libraryTarget.height / 2, { steps: 20 });
+    await targetRow.locator(`[data-incoming-photo][data-board-photo="${other.id}"]`).waitFor();
+    await page.mouse.up();
     await until("library membership after native drag", async () => (await pool.query(
       "SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2 AND memory=$3", [project, other.id, memory])).rowCount, Boolean);
     await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -168,16 +173,19 @@ async function test() {
     await sourceTile.waitFor();
     await sourceTile.click({ modifiers: ["Control"] });
     await page.getByRole("button", { name: "Add to memory" }).click();
-    await page.getByRole("button", { name: "The coast in December", exact: true }).click();
+    await page.getByRole("link", { name: /The coast in December/ }).click();
     await until("library assignment without drag", async () => (await pool.query(
       "SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2 AND memory=$3", [project, other.id, memory])).rowCount, Boolean);
 
     await page.goto(`/projects/${project}?view=memories&memory=${memory}`);
-    for (const option of await page.getByLabel("Compare or move").all()) await option.check();
+    await page.getByRole("button", { name: "Open " + picked.name }).click();
+    await page.getByLabel("Photo options").click();
+    await page.getByRole("button", { name: "Compare with another photo" }).click();
+    await page.getByRole("button", { name: "Open " + other.name }).click();
     await page.getByRole("button", { name: "Different shots" }).click();
-    await page.getByRole("button", { name: "Undo stack change" }).waitFor();
+    await page.getByRole("button", { name: "Undo", exact: true }).waitFor();
     assert.equal((await pool.query("SELECT together FROM stack_override WHERE memory=$1", [memory])).rows[0]?.together, false);
-    await page.getByRole("button", { name: "Undo stack change" }).click();
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
     await until("stack override undo", async () => (await pool.query("SELECT 1 FROM stack_override WHERE memory=$1", [memory])).rowCount,
       (count) => count === 0);
     assert.equal((await pool.query("SELECT hero FROM memory WHERE id=$1", [memory])).rows[0]?.hero, picked.id);

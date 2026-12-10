@@ -102,7 +102,7 @@ async function reviewData(tx: Tx, memory: string, pending?: Override) {
     LEFT JOIN processing_task embedding ON embedding.kind='embedding' AND embedding.input_key=a.id || ':' || $4 || ':' || d.checksum
     LEFT JOIN processing_task vision ON vision.kind='vision' AND vision.input_key=a.id || ':' || $3 || ':' || d.checksum
     JOIN project p ON p.id=ma.project
-    WHERE ma.memory=$1 ORDER BY a.created_at,a.id`, [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion]);
+    WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`, [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion]);
   const { rows: picks } = await tx.query<Pick>("SELECT asset,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory]);
   const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
     FROM stack_override WHERE memory=$1 ORDER BY left_asset,right_asset`, [memory]);
@@ -157,7 +157,8 @@ async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | n
       [memory.id, pick.asset, map[pick.asset], index + 1, pick.pinned]);
   }
   await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=true,
-    selection_revision=selection_revision+1,stack_revision=stack_revision+1,revision=revision+1 WHERE id=$1`, [memory.id, hero, picks.length > 0]);
+    selection_revision=selection_revision+1,stack_revision=stack_revision+1,revision=revision+1 WHERE id=$1`,
+  [memory.id, hero, picks.length > 0 || source === "reviewed" || memory.selection_accepted]);
   await tx.query(`INSERT INTO selection_history(memory,revision,membership_revision,stack_revision,snapshot)
     SELECT id,selection_revision,membership_revision,stack_revision,$2 FROM memory WHERE id=$1`,
   [memory.id, { picks, hero, source, rubric: editorialVersion }]);
@@ -178,7 +179,7 @@ export async function assignPhotos(owner: string, project: string, input: unknow
   });
 }
 
-export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string) {
+export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string, compare = true) {
   const { rows } = await tx.query<{ asset: string; memory: string | null; pinned: boolean | null; excluded: boolean; focal_x: number; focal_y: number }>(`SELECT
     pa.asset,ma.memory,si.pinned,coalesce(ma.excluded,false) AS excluded,coalesce(ma.focal_x,0.5) AS focal_x,coalesce(ma.focal_y,0.5) AS focal_y
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
@@ -191,6 +192,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   const incomingPins = rows.filter((row) => row.pinned).map((row) => ({ asset: row.asset, pinned: true }));
   if (!target && incomingPins.length) throw new BookError("PINNED_MOVE", "Unpin these photos before returning them to Unsorted.", 409);
   if ((source ?? null) === target) throw new BookError("SAME_MEMORY", "Choose a different memory.");
+  await tx.query("UPDATE project_asset SET board_position=NULL WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
   const { rows: constraints } = source && target ? await tx.query<{ left_asset: string; right_asset: string; together: boolean }>(
     "SELECT left_asset,right_asset,together FROM stack_override WHERE memory=$1 AND left_asset=ANY($2::uuid[]) AND right_asset=ANY($2::uuid[])",
     [source, assets]) : { rows: [] };
@@ -198,7 +200,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     await tx.query("UPDATE memory SET hero=NULL WHERE id=$1 AND hero=ANY($2::uuid[])", [source, assets]);
     await tx.query("DELETE FROM memory_asset WHERE memory=$1 AND asset=ANY($2::uuid[])", [source, assets]);
     await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,
-      selection_accepted=EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true WHERE id=$1`, [source]);
+      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true WHERE id=$1`, [source]);
   }
   if (!target) {
     await tx.query(`INSERT INTO clustering_exception(project,asset,reasons,resolution)
@@ -220,7 +222,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   }
   await tx.query(`UPDATE clustering_exception SET resolution=jsonb_build_object('memory',$3::uuid)
     WHERE project=$1 AND asset=ANY($2::uuid[])`, [project, assets, target]);
-  await queueReadyComparisons(tx, target, assets);
+  if (compare) await queueReadyComparisons(tx, target, assets);
 }
 
 export async function editMemory(owner: string, project: string, memory: string, data: MemoryEdit) {

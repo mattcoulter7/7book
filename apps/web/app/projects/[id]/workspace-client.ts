@@ -3,12 +3,16 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+export class WorkspaceError extends Error {
+  constructor(message: string, public code?: string) { super(message); }
+}
+
 export async function workspaceRequest(project: string, data?: unknown, query = "") {
   const response = await fetch(`/api/projects/${project}/workspace${query}`, data === undefined
     ? { cache: "no-store" }
     : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.message ?? "Could not save. Try again.");
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new WorkspaceError(result?.message ?? "Could not save. Try again.", result?.code);
   return result;
 }
 

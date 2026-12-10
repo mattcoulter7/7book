@@ -2,7 +2,7 @@ import { z } from "zod";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { pool, transaction, type Tx } from "@7book/db";
+import { transaction, type Tx } from "@7book/db";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
@@ -12,27 +12,30 @@ export type BoardMemory = { id: string; title: string; day: string | null; locat
   included: boolean; revision: number; photos: BoardPhoto[] };
 
 export async function readBoard(owner: string, project: string): Promise<{ revision: number; memories: BoardMemory[]; tray: BoardPhoto[] }> {
-  const { rows: [record] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND NOT library_import", [project, owner]);
+  return transaction(async (tx) => {
+  await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const { rows: [record] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL", [project, owner]);
   if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const { rows: memories } = await pool.query<Omit<BoardMemory, "photos">>(`SELECT id,title,start_date::text AS day,location,hero,accent,included,revision
+  const { rows: memories } = await tx.query<Omit<BoardMemory, "photos">>(`SELECT id,title,start_date::text AS day,location,hero,accent,included,revision
     FROM memory WHERE project=$1 ORDER BY position,start_date NULLS LAST,id`, [project]);
-  const { rows } = await pool.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
+  const { rows } = await tx.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
     s.position,coalesce(s.pinned,false) AS pinned
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
     LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=a.id
-    WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
+    WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, memories: memories.map((memory) => ({ ...memory, photos: byMemory.get(memory.id) ?? [] })),
     tray: byMemory.get(null) ?? [] };
+  });
 }
 
-const memoryDestination = z.object({ kind: z.literal("memory"), memory: id });
+const memoryDestination = z.object({ kind: z.literal("memory"), memory: id, beforePhoto: id.nullable().optional() });
 const newDestination = z.object({ kind: z.literal("new"), before: id.nullable() });
 const addDestination = z.discriminatedUnion("kind", [memoryDestination, newDestination]);
-const destination = z.discriminatedUnion("kind", [memoryDestination, newDestination, z.object({ kind: z.literal("tray") })]);
+const destination = z.discriminatedUnion("kind", [memoryDestination, newDestination, z.object({ kind: z.literal("tray"), beforePhoto: id.nullable().optional() })]);
 export const boardAction = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("move"), revision, request: id, from: id.nullable(), assets: ids, target: destination }),
+  z.object({ op: z.literal("move"), revision, request: id, from: id.nullable().optional(), assets: ids, target: destination }),
   z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination }),
   z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable() }),
   z.object({ op: z.literal("undo"), change: id }),
@@ -78,6 +81,9 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected]);
       await tx.query(`UPDATE memory m SET position=p.position,revision=revision+1 FROM jsonb_to_recordset($2::jsonb) p(id uuid,position integer)
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
+      if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
+        FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
+      [project, JSON.stringify(before.photoPositions)]);
       await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [action.change]);
       await touchBook(tx, project);
       return { revision: current.revision + 1, message: "Change undone." };
@@ -87,9 +93,16 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     if (old) return old.result;
     if (current.revision !== action.revision) throw new BookError("BOARD_CHANGED", "The board changed. Try the move on the refreshed board.", 409);
     const requested = action.op !== "order" && action.target.kind === "memory" ? action.target.memory : null;
-    const source = action.op === "move" ? action.from : null;
-    const changed = [...new Set([source, requested].filter((value): value is string => Boolean(value)))];
     const assets = action.op === "order" ? [] : [...new Set(action.assets)];
+    const membership = action.op === "move" ? (await tx.query<{ asset: string; memory: string | null }>(`SELECT pa.asset,ma.memory
+      FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
+      LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
+      WHERE pa.project=$1 AND pa.included AND pa.asset=ANY($2::uuid[])`, [project, assets])).rows : [];
+    if (action.op === "move" && (membership.length !== assets.length || action.from !== undefined && membership.some((row) => row.memory !== action.from))) {
+      throw new BookError("INVALID_MEMBERSHIP", "Some photos moved or became unavailable. Refresh to review them.", 409);
+    }
+    const sources = Map.groupBy(membership, (row) => row.memory);
+    const changed = [...new Set([...sources.keys(), requested].filter((value): value is string => Boolean(value)))];
     const before = await captureBoardChange(tx, project, changed, assets);
     if (before.memories.length !== changed.length) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
     const order = before.positions.map((memory) => memory.id);
@@ -99,6 +112,12 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       if (action.memory !== action.before) await positions(tx, project, positionBefore(order, action.memory, action.before));
     } else {
       target = requested;
+      if (action.op === "move" || action.target.kind === "memory") {
+        before.photoPositions = (await tx.query<{ asset: string; board_position: number | null }>(`SELECT pa.asset,pa.board_position FROM project_asset pa
+          LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
+          WHERE pa.project=$1 AND (pa.asset=ANY($2::uuid[]) OR ($3 AND ma.memory IS NOT DISTINCT FROM $4::uuid))`,
+        [project, assets, action.target.kind !== "new", target])).rows;
+      }
       if (action.op === "add") {
         const { rows } = await tx.query<{ asset: string; imported_at: string | null }>(`SELECT a.id AS asset,pa.imported_at::text
           FROM asset a LEFT JOIN project_asset pa ON pa.project=$2 AND pa.asset=a.id
@@ -128,7 +147,27 @@ export async function editBoard(owner: string, project: string, action: z.infer<
               label, place?.latitude ?? null, place?.longitude ?? null]);
         }
       }
-      await movePhotos(tx, project, assets, target, source ?? undefined);
+      if (action.op === "add") await movePhotos(tx, project, assets, target, undefined, false);
+      for (const [source, members] of sources) {
+        if (source === target) continue;
+        const set = new Set(members.map((member) => member.asset));
+        await movePhotos(tx, project, assets.filter((asset) => set.has(asset)), target, source ?? undefined, false);
+      }
+      const anchor = action.target.kind === "new" ? null : action.target.beforePhoto;
+      if (anchor !== undefined) {
+        const { rows: remaining } = await tx.query<{ asset: string }>(`SELECT pa.asset FROM project_asset pa
+          JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
+          LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
+          LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=pa.asset
+          WHERE pa.project=$1 AND pa.included AND ma.memory IS NOT DISTINCT FROM $2::uuid AND NOT(pa.asset=ANY($3::uuid[]))
+          ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,pa.asset`, [project, target, assets]);
+        const ids = remaining.map((row) => row.asset);
+        const index = anchor ? ids.indexOf(anchor) : ids.length;
+        if (index === -1) throw new BookError("DROP_GONE", "That spot has changed. Pick a new destination.", 409);
+        ids.splice(index, 0, ...assets);
+        await tx.query(`UPDATE project_asset pa SET board_position=ordered.position::int
+          FROM unnest($2::uuid[]) WITH ORDINALITY ordered(asset,position) WHERE pa.project=$1 AND pa.asset=ordered.asset`, [project, ids]);
+      }
     }
     await touchBook(tx, project);
     const result = { change: action.request, revision: current.revision + 1, memory: target,

@@ -1,248 +1,427 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
-import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
-  pointerWithin, rectIntersection, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
-import { GripVertical, ImagePlus, Layers, Plus } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
-import type { BoardMemory, BoardPhoto, readBoard } from "@7book/domain/board";
+import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
+import { Check, Grid2X2, GripVertical, Images, Layers, List, Move, Plus, Star, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import { photoDragType, PhotoGallery } from "../../PhotoGallery";
+import { PhotoLightbox } from "../../PhotoLightbox";
+import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
+import { animateBoardLayout, boardElementAt, captureBoardLayout, projectBoard, provisionalMemory, spotAt,
+  type Board, type Point, type Source, type Spot } from "./board-layout";
 
-type Board = Awaited<ReturnType<typeof readBoard>>;
-type Source = { kind: "photos"; from: string | null; ids: string[] } | { kind: "memory"; memory: string };
-type Destination = { kind: "memory"; memory: string } | { kind: "new"; before: string | null } | { kind: "tray" };
-type LibraryTarget = Exclude<Destination, { kind: "tray" }>;
-const collision: CollisionDetection = (args) => {
-  const pointed = pointerWithin(args);
-  return pointed.length ? pointed : rectIntersection(args);
-};
+type Session = { base: Board; source: Source; spot: Spot | null; input: "pointer" | "keyboard" | "library" };
+const titleFor = (board: Board, id: string | null) => board.memories.find((memory) => memory.id === id)?.title ?? "Unsorted";
+const sameSpot = (left: Spot | null, right: Spot | null) => JSON.stringify(left) === JSON.stringify(right);
 
-function Drop({ id, target, children, className, enabled = true, add }: {
-  id: string; target: Destination; children: ReactNode; className: string; enabled?: boolean;
-  add?: (assets: string[], target: LibraryTarget) => void;
+function BoardTile({ photo, selected, selecting, incoming, hero, muted, stackSize, source, toggle, open, onKey }: {
+  photo: BoardPhoto; selected: boolean; selecting: boolean; incoming: boolean; hero: boolean; muted: boolean; stackSize: number;
+  source: Source; toggle: () => void; open: () => void; onKey: (source: Source, event: KeyboardEvent) => void;
 }) {
-  const drop = useDroppable({ id, data: target, disabled: !enabled });
-  const [libraryOver, setLibraryOver] = useState(false);
-  return <div ref={drop.setNodeRef} className={className + (drop.isOver || libraryOver ? " over" : "")} data-drop={id}
-    onDragOver={(event) => {
-      if (!add || target.kind === "tray" || !event.dataTransfer.types.includes(photoDragType)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-      setLibraryOver(true);
-    }} onDragLeave={(event) => {
-      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setLibraryOver(false);
-    }} onDrop={(event) => {
-      setLibraryOver(false);
-      if (!add || target.kind === "tray" || !event.dataTransfer.types.includes(photoDragType)) return;
-      event.preventDefault();
-      const value = event.dataTransfer.getData(photoDragType);
-      if (!value || value.length > 20_000) return;
-      let assets: unknown;
-      try { assets = JSON.parse(value); } catch { return; }
-      if (Array.isArray(assets) && assets.length > 0 && assets.length <= 500 && assets.every((asset) => typeof asset === "string")) add(assets, target);
-    }}>{children}</div>;
-}
-
-function Grip({ memory }: { memory: BoardMemory }) {
-  const drag = useDraggable({ id: "order-" + memory.id, data: { kind: "memory", memory: memory.id } });
-  return <button ref={drag.setNodeRef} className="quiet order-grip" type="button" aria-label={"Reorder " + memory.title}
-    {...drag.attributes} {...drag.listeners}><GripVertical size={22} /></button>;
-}
-
-function Tile({ photo, from, selected, group, stackSize, hero, toggle }: {
-  photo: BoardPhoto; from: string | null; selected: boolean; group: string[]; stackSize: number; hero: boolean; toggle: () => void;
-}) {
-  const drag = useDraggable({ id: "photo-" + photo.id, data: { kind: "photos", from, ids: selected ? group : [photo.id] } });
-  return <span className={`board-tile${photo.position ? " keeper" : " alternate"}${selected ? " chosen" : ""}${photo.excluded ? " excluded" : ""}`}>
-    <button ref={drag.setNodeRef} type="button" className="board-picture" {...drag.attributes} {...drag.listeners}
-      aria-label={`${photo.name}${hero ? " · Hero" : ""}${photo.excluded ? " · Excluded" : photo.position ? " · Pick " + photo.position : ""}`}
-      aria-pressed={selected} onClick={toggle}>
-      <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" draggable={false} />
-      {(hero || photo.position || stackSize > 1) && <span>{hero ? "Hero" : photo.position ?? <Layers size={14} />}{stackSize > 1 && ` · ${stackSize}`}</span>}
+  const drag = useDraggable({ id: "photo:" + photo.id, data: source, disabled: incoming });
+  return <div className={"board-tile" + (selected ? " chosen" : "") + (muted && !incoming ? " alternate" : "")}
+    data-board-photo={photo.id} data-board-shift={"photo:" + photo.id} data-incoming-photo={incoming || undefined}>
+    <button ref={drag.setNodeRef} type="button" className="board-picture" {...drag.listeners}
+      aria-label={photo.name + (hero ? " · Featured" : photo.pinned ? " · Pinned" : photo.position ? " · Pick " + photo.position : "")}
+      aria-pressed={selecting ? selected : undefined} tabIndex={incoming ? -1 : 0} onClick={(event) => {
+        if (selecting) toggle();
+        else { event.currentTarget.focus({ preventScroll: true }); open(); }
+      }}
+      onKeyDown={(event) => onKey(source, event)}>
+      <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading={incoming ? "eager" : "lazy"}
+        decoding={incoming ? "sync" : "async"} draggable={false} />
+      {(hero || photo.position || stackSize > 1) && <span className="tile-badge tile-stack">
+        {hero ? <Star size={14} /> : photo.position}{stackSize > 1 && <><Layers size={14} />{stackSize}</>}
+      </span>}
     </button>
-  </span>;
+    {!incoming && <button className="check-circle tile-select" type="button" aria-pressed={selected}
+      aria-label={(selected ? "Deselect " : "Select ") + photo.name} title={selected ? "Deselect photo" : "Select photo"}
+      onClick={toggle}><Check size={16} /></button>}
+  </div>;
+}
+
+function MemoryCard({ memory, compact, lifted, target, children, open, keyboard, placing, place, project }: {
+  memory: BoardMemory; compact: boolean; lifted?: boolean; target?: boolean; children?: ReactNode; open: string; project: string;
+  keyboard: (source: Source, event: KeyboardEvent) => void; placing: boolean; place: () => void;
+}) {
+  const source: Source = { kind: "memory", memory: memory.id };
+  const drag = useDraggable({ id: memory.id, data: source, disabled: memory.id === provisionalMemory });
+  const isPreview = memory.id === provisionalMemory;
+  const count = memory.photos.filter((photo) => photo.position).length;
+  return <article id={isPreview ? undefined : "memory-" + memory.id} ref={drag.setNodeRef}
+    data-memory-card={memory.id} data-photo-region={memory.id} data-board-shift={memory.id}
+    className={"board-memory accent-" + memory.accent % 4 + (lifted ? " lifted" : "") + (target ? " receiving" : "") + (isPreview ? " new-memory-preview" : "")}>
+    <div className="board-heading">
+      {isPreview ? <div className="board-title"><h3><Plus size={18} /> New memory</h3></div> : <>
+        <button ref={drag.setActivatorNodeRef} className="icon-button order-grip" type="button"
+          aria-label={"Reorder " + memory.title} aria-describedby="board-keyboard-help" title="Drag to reorder" onKeyDown={(event) => keyboard(source, event)}
+          {...drag.listeners}><GripVertical size={21} /></button>
+        <Link className="board-title" href={open} {...(placing ? {} : drag.listeners)}
+          onClick={(event) => { if (placing) { event.preventDefault(); place(); } }}
+          onNavigate={() => rememberMemoryNavigation(project, memory.id, "detail",
+            document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null)}>
+          <h3>{memory.title}</h3>
+          {!compact && <small>{[memory.day, memory.location].filter(Boolean).join(" · ")}</small>}
+        </Link>
+        {!memory.included ? <small>Outside book</small> : <small className="board-pick-count" aria-label={count + " of 7 picked"}>{count}/7</small>}
+      </>}
+    </div>
+    {children}
+    {compact && !isPreview && (memory.day || memory.location) && <small className="board-date">{[memory.day, memory.location].filter(Boolean).join(" · ")}</small>}
+  </article>;
 }
 
 export function MemoryBoard({ project, initial }: { project: string; initial: Board }) {
-  const [mode, setMode] = useState("compact");
+  const [view, setView] = useState<"compact" | "expanded" | null>(null);
   const [optimistic, setOptimistic] = useState<Board | null>(null);
-  const [selection, setSelection] = useState<{ from: string | null; ids: string[] }>({ from: null, ids: [] });
-  const [dragging, setDragging] = useState<Source | null>(null);
-  const [moveMenu, setMoveMenu] = useState(false);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [session, setSession] = useState<Session | null>(null);
+  const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; change?: string; memory?: string } | null>(null);
   const [library, setLibrary] = useState<Awaited<ReturnType<typeof readAccountGallery>> | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
-  const [libraryDragging, setLibraryDragging] = useState(false);
   const [consumedLibrary, setConsumedLibrary] = useState<string[]>();
+  const board = useRef<HTMLElement>(null);
+  const current = useRef<Session | null>(null);
+  const pointer = useRef<Point | null>(null);
+  const detachTouch = useRef<(() => void) | null>(null);
+  const gapIntent = useRef<{ before: string | null; point: Point; since: number } | null>(null);
+  const openedGap = useRef<Point | null>(null);
+  const beforeLayout = useRef<ReturnType<typeof captureBoardLayout> | null>(null);
+  const frame = useRef<number>(0);
+  const committing = useRef(false);
   const { busy, error, mutate } = useWorkspace(project);
   const data = optimistic && optimistic.revision > initial.revision ? optimistic : initial;
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 7 } }), useSensor(KeyboardSensor));
-  const path = `/projects/${project}?view=memories&memory=`;
-  useEffect(() => { setMode(localStorage.getItem("7book-board-view") === "expanded" ? "expanded" : "compact"); }, []);
-  useEffect(() => playMemoryNavigation(project, "board", (memory) => document.getElementById("memory-" + memory)?.querySelector("img") ?? null), [project]);
+  const rendered = session ? projectBoard(session.base, session.source, session.spot) : data;
+  const ordered = [...data.tray, ...data.memories.flatMap((memory) => memory.photos)];
+  const compact = view !== "expanded";
+  const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 7 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
+  const path = "/projects/" + project + "?view=memories&memory=";
+  const moveLabel = compact ? "Expand memory strips" : "Show compact memory cards";
 
-  function setView(value: string) { setMode(value); localStorage.setItem("7book-board-view", value); }
-  function select(from: string | null, id: string) {
-    setSelection((previous) => ({ from, ids: previous.from !== from ? [id] : previous.ids.includes(id)
-      ? previous.ids.filter((value) => value !== id) : [...previous.ids, id] }));
+  useEffect(() => { setView(localStorage.getItem("7book-board-view") === "expanded" ? "expanded" : "compact"); }, []);
+  useEffect(() => playMemoryNavigation(project, "board", (memory) => document.getElementById("memory-" + memory)?.querySelector("img") ?? null), [project]);
+  useEffect(() => () => { cancelAnimationFrame(frame.current); detachTouch.current?.(); }, []);
+  useLayoutEffect(() => {
+    if (beforeLayout.current && board.current) animateBoardLayout(board.current, beforeLayout.current);
+    beforeLayout.current = null;
+    if (session?.input === "keyboard" && board.current) {
+      if (!board.current.contains(document.activeElement)) board.current.focus({ preventScroll: true });
+      const moved = session.source.kind === "memory" ? board.current.querySelector('[data-memory-card="' + session.source.memory + '"]')
+        : board.current.querySelector("[data-incoming-photo]");
+      moved?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  });
+
+  function capture() {
+    if (board.current) beforeLayout.current = captureBoardLayout(board.current);
+  }
+
+  function present(next: Session | null) {
+    capture();
+    current.current = next;
+    setSession(next);
+  }
+
+  function destination(spot: Spot | null) {
+    const active = current.current;
+    if (active && !sameSpot(spot, active.spot)) present({ ...active, spot });
+  }
+
+  function scan() {
+    const active = current.current;
+    const point = pointer.current;
+    const root = board.current;
+    if (!active || !point || !root) return;
+    const spot = spotAt(root, active.source, point, active.spot, compact, openedGap.current);
+    if (spot?.kind === "new" && !sameSpot(spot, active.spot)) {
+      const intent = gapIntent.current;
+      const now = performance.now();
+      if (!intent || intent.before !== spot.before || Math.hypot(point.x - intent.point.x, point.y - intent.point.y) > 5) {
+        gapIntent.current = { before: spot.before, point, since: now };
+        return;
+      }
+      if (now - intent.since < 160) return;
+      openedGap.current = point;
+    }
+    if (spot?.kind !== "new") openedGap.current = null;
+    gapIntent.current = null;
+    destination(spot);
+  }
+
+  useEffect(() => {
+    if (!session || session.input === "keyboard") return;
+    let lastPoint: Point | null = null;
+    let lastScroll = window.scrollY;
+    const track = (event: MouseEvent | TouchEvent) => {
+      const point = "touches" in event ? event.touches[0] : event;
+      if (!point) return;
+      pointer.current = { x: point.clientX, y: point.clientY };
+    };
+    const tracked = session.input === "library" ? ["dragover"] as const : ["mousemove", "touchmove"] as const;
+    for (const name of tracked) window.addEventListener(name, track, { passive: true, capture: true });
+    const edge = (value: number, start: number, end: number, span: number, speed: number) => {
+      if (value < start + span) return -Math.min(speed, Math.max(0, (start + span - value) / span * speed));
+      if (value > end - span) return Math.min(speed, Math.max(0, (value - end + span) / span * speed));
+      return 0;
+    };
+    function tick() {
+      const active = current.current;
+      const point = pointer.current;
+      if (!active || !point) { frame.current = requestAnimationFrame(tick); return; }
+      const dy = edge(point.y, 0, window.innerHeight, 85, 19);
+      if (dy) window.scrollBy(0, dy);
+      const region = active.source.kind !== "memory" ? boardElementAt(point)?.closest("[data-photo-region]") : null;
+      const strip = region?.querySelector<HTMLElement>("[data-photo-strip]");
+      let moved = lastScroll !== window.scrollY;
+      lastScroll = window.scrollY;
+      if (strip) {
+        const box = strip.getBoundingClientRect();
+        if (point.y >= box.top && point.y <= box.bottom) {
+          const prior = strip.scrollLeft;
+          strip.scrollLeft += edge(point.x, box.left, box.right, Math.min(50, box.width / 4), 13);
+          moved ||= prior !== strip.scrollLeft;
+        }
+      }
+      if (point !== lastPoint || moved || gapIntent.current) scan();
+      lastPoint = point;
+      frame.current = requestAnimationFrame(tick);
+    }
+    frame.current = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frame.current);
+      for (const name of tracked) window.removeEventListener(name, track, true);
+    };
+  }, [session?.input, compact]);
+
+  function photoSource(photo: string): Extract<Source, { ids: string[] }> {
+    return { kind: "photos", lead: photo, ids: selection.includes(photo) ? ordered.filter(({ id }) => selection.includes(id)).map(({ id }) => id) : [photo] };
+  }
+
+  function select(id: string) {
+    setSelection((previous) => previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]);
   }
 
   async function toggleLibrary() {
-    if (library) { setLibrary(null); return; }
+    if (library) { setLibrary(null); setPlacePhotos(null); return; }
     setLibraryLoading(true);
     try {
-      const response = await fetch(`/api/library?project=${project}&reuse=1`, { cache: "no-store" });
-      if (!response.ok) throw new Error("Could not open your library.");
+      const response = await fetch("/api/library?project=" + project + "&reuse=1", { cache: "no-store" });
+      if (!response.ok) throw new Error();
       setLibrary(await response.json());
       setConsumedLibrary(undefined);
     } catch { setNotice({ message: "Could not open your library. Try again." }); }
     finally { setLibraryLoading(false); }
   }
 
-  async function addFromLibrary(assets: string[], target: LibraryTarget) {
-    setLibraryDragging(false);
-    if (busy) return false;
-    if (assets.length > 500) { setNotice({ message: "Choose up to 500 photos for one change." }); return false; }
-    return mutate({ type: "board", input: { op: "add", revision: data.revision, request: crypto.randomUUID(), assets, target } }, (result) => {
-      setConsumedLibrary(assets);
-      setNotice({ message: result.message, change: result.change, memory: result.memory });
-    });
-  }
-
-  async function commit(source: Source, target: Destination) {
-    if (busy) return;
-    if (source.kind === "memory" && target.kind === "tray") return;
-    if (source.kind === "photos" && ((target.kind === "memory" && source.from === target.memory)
-      || (target.kind === "tray" && source.from === null))) return;
-    const revision = data.revision;
+  async function commit({ source, spot, base }: Session) {
+    if (!spot || committing.current || busy) return false;
+    const next = projectBoard(base, source, spot);
+    if (source.kind === "memory" && next.memories.every((memory, index) => memory.id === base.memories[index]?.id)) return false;
+    if (source.kind !== "memory" && source.ids.length > 500) { setNotice({ message: "Choose up to 500 photos for one move." }); return false; }
+    if (source.kind === "photos" && spot.kind === "strip" && next.tray.map(({ id }) => id).join() === base.tray.map(({ id }) => id).join()
+      && next.memories.every((row, i) => row.photos.map(({ id }) => id).join() === base.memories[i].photos.map(({ id }) => id).join())) return false;
+    let input: object;
+    const revision = base.revision;
     const request = crypto.randomUUID();
-    let next = data;
-    let newPhotos: BoardPhoto[] = [];
-    let input: unknown;
-    if (source.kind === "memory") {
-      const before = target.kind === "memory" ? target.memory : target.kind === "new" ? target.before : null;
-      if (source.memory === before) return;
-      const row = data.memories.find((memory) => memory.id === source.memory);
-      if (!row) return;
-      const memories = data.memories.filter((memory) => memory.id !== row.id);
-      memories.splice(before ? Math.max(0, memories.findIndex((memory) => memory.id === before)) : memories.length, 0, row);
-      next = { ...data, memories };
-      input = { op: "order", revision, request, memory: row.id, before };
-    } else {
-      const ids = new Set(source.ids);
-      const old = source.from ? data.memories.find((memory) => memory.id === source.from)?.photos ?? [] : data.tray;
-      const moved = old.filter((photo) => ids.has(photo.id)).map((photo) => ({ ...photo, position: null, pinned: false, stack: null }));
-      next = { ...data, tray: target.kind === "tray" ? [...data.tray, ...moved] : data.tray.filter((photo) => !ids.has(photo.id)),
-        memories: data.memories.map((memory) => memory.id === source.from ? { ...memory, photos: memory.photos.filter((photo) => !ids.has(photo.id)) }
-          : target.kind === "memory" && memory.id === target.memory ? { ...memory, photos: [...memory.photos, ...moved] } : memory) };
-      if (target.kind === "new") newPhotos = moved;
-      input = { op: "move", revision, request, from: source.from, assets: source.ids, target };
-    }
-    if (!newPhotos.length) setOptimistic({ ...next, revision: revision + 1 });
+    if (source.kind === "memory" && spot.kind === "order") input = { op: "order", revision, request, memory: source.memory, before: spot.before };
+    else if (source.kind !== "memory" && spot.kind !== "order") {
+      const target = spot.kind === "new" ? spot : spot.memory ? { kind: "memory", memory: spot.memory, beforePhoto: spot.beforePhoto }
+        : { kind: "tray", beforePhoto: spot.beforePhoto };
+      if (source.kind === "library" && target.kind === "tray") return false;
+      input = { op: source.kind === "library" ? "add" : "move", revision, request, assets: source.ids, target };
+    } else return false;
+    committing.current = true;
+    setOptimistic({ ...next, revision: revision + 1 });
     const saved = await mutate({ type: "board", input }, (result) => {
-      if (target.kind === "new" && result.memory && newPhotos.length) {
-        const memories = [...next.memories];
-        const index = target.before ? memories.findIndex((memory) => memory.id === target.before) : memories.length;
-        memories.splice(Math.max(0, index), 0, { id: result.memory, title: "Untitled memory", day: null, location: "", hero: null,
-          accent: Number.parseInt(result.memory.slice(0, 8), 16) % 4, included: true, revision: 1, photos: newPhotos });
-        setOptimistic({ ...next, memories, revision: revision + 1 });
-      }
-      setNotice({ message: result.message, change: result.change, memory: result.memory });
-      setSelection({ from: null, ids: [] });
-      setMoveMenu(false);
+      if (spot.kind === "new" && result.memory) setOptimistic({ ...next, revision: revision + 1,
+        memories: next.memories.map((memory) => memory.id === provisionalMemory ? { ...memory, id: result.memory, title: "Untitled memory" } : memory) });
+      if (source.kind === "library") setConsumedLibrary(source.ids);
+      if (source.kind === "photos") setSelection((previous) => previous.filter((id) => !source.ids.includes(id)));
+      setPlacePhotos(null);
+      setNotice({ message: result.message, change: result.change, memory: spot.kind === "new" ? result.memory : undefined });
     });
-    if (!saved) setOptimistic(null);
+    if (!saved) { capture(); setOptimistic(null); }
+    committing.current = false;
+    return saved;
   }
 
-  const onDrop = (event: DragEndEvent) => {
-    setDragging(null);
-    const source = event.active.data.current as Source | undefined;
-    const target = event.over?.data.current as Destination | undefined;
-    if (source && target) void commit(source, target);
-  };
+  function finish(save: boolean) {
+    const active = current.current;
+    if (!active) return;
+    present(null);
+    pointer.current = null;
+    gapIntent.current = null;
+    openedGap.current = null;
+    detachTouch.current?.();
+    detachTouch.current = null;
+    if (save) void commit(active);
+    if (active.input === "keyboard") {
+      requestAnimationFrame(() => {
+        const key = active.source.kind === "memory" ? active.source.memory : "photo:" + active.source.lead;
+        board.current?.querySelector<HTMLElement>('[data-board-shift="' + key + '"] button')?.focus({ preventScroll: true });
+      });
+    }
+  }
 
-  function strip(photos: BoardPhoto[], from: string | null, hero: string | null = null) {
+  function pickup(event: DragStartEvent) {
+    if (busy || committing.current || placePhotos) return;
+    const native = event.activatorEvent;
+    const point = "touches" in native ? (native as TouchEvent).touches[0] : native as MouseEvent;
+    pointer.current = { x: point.clientX, y: point.clientY };
+    if ("touches" in native && native.target) {
+      const target = native.target;
+      // The touch still targets its original element when a photo moves to a different strip.
+      const track = (event: Event) => {
+        const finger = (event as TouchEvent).touches[0];
+        if (finger) pointer.current = { x: finger.clientX, y: finger.clientY };
+      };
+      target.addEventListener("touchmove", track, { passive: true });
+      detachTouch.current = () => target.removeEventListener("touchmove", track);
+    }
+    present({ base: data, source: event.active.data.current as Source, spot: null, input: "pointer" });
+  }
+
+  function keyboard(source: Source, event: KeyboardEvent) {
+    const active = current.current;
+    const activate = event.key === " " || event.key === "Enter";
+    const delta = ({ ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 })[event.key];
+    if (!active) {
+      if (busy || event.key !== " ") return;
+      event.preventDefault();
+      const memory = source.kind === "memory" ? source.memory : data.memories.find((item) => item.photos.some(({ id }) => id === source.lead))?.id ?? null;
+      const list = memory ? data.memories.find((item) => item.id === memory)?.photos ?? [] : data.tray;
+      const spot: Spot = source.kind === "memory" ? { kind: "order", before: data.memories[data.memories.findIndex((item) => item.id === memory) + 1]?.id ?? null }
+        : { kind: "strip", memory, beforePhoto: list.slice(list.findIndex(({ id }) => id === source.lead) + 1).find(({ id }) => !source.ids.includes(id))?.id ?? null };
+      present({ base: data, source, input: "keyboard", spot });
+      return;
+    }
+    if (active.input !== "keyboard" || (!activate && !delta && event.key !== "Escape")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape" || activate) { finish(activate); return; }
+    if (active.source.kind === "memory") {
+      const id = active.source.memory;
+      const index = rendered.memories.findIndex((item) => item.id === id);
+      const candidates = rendered.memories.filter((item) => item.id !== id);
+      const next = Math.max(0, Math.min(index + delta!, candidates.length));
+      destination({ kind: "order", before: candidates[next]?.id ?? null });
+      return;
+    }
+    if (active.spot?.kind !== "strip") return;
+    const currentMemory = active.spot.memory;
+    const scope = [null, ...rendered.memories.map((item) => item.id)];
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const index = Math.max(0, Math.min(scope.length - 1, scope.indexOf(currentMemory) + delta!));
+      destination({ kind: "strip", memory: scope[index], beforePhoto: null });
+      return;
+    }
+    const moving = new Set(active.source.ids);
+    const photos = currentMemory ? rendered.memories.find((item) => item.id === currentMemory)?.photos ?? [] : rendered.tray;
+    const candidates = photos.filter(({ id }) => !moving.has(id));
+    const anchor = active.spot.beforePhoto;
+    const next = Math.max(0, Math.min((anchor ? candidates.findIndex(({ id }) => id === anchor) : candidates.length) + delta!, candidates.length));
+    destination({ kind: "strip", memory: currentMemory, beforePhoto: candidates[next]?.id ?? null });
+  }
+
+  function put(spot: Spot) {
+    if (placePhotos) void commit({ source: placePhotos, base: data, spot, input: "keyboard" });
+  }
+
+  function strip(photos: BoardPhoto[], hero: string | null, muted: boolean, isCompact = false) {
     const counts = Map.groupBy(photos.filter((photo) => photo.stack), (photo) => photo.stack);
-    return <div className="board-strip">{photos.map((photo) => <Tile key={photo.id} photo={photo} hero={photo.id === hero}
-      from={from} group={selection.ids} selected={selection.from === from && selection.ids.includes(photo.id)}
-      stackSize={counts.get(photo.stack)?.length ?? 0} toggle={() => select(from, photo.id)} />)}</div>;
+    const showing = isCompact && !session && !placePhotos ? photos.slice(0, 3) : photos;
+    return <PhotoStrip compact={isCompact}>{showing.map((photo) => <BoardTile key={photo.id} photo={photo} hero={photo.id === hero}
+      selected={selection.includes(photo.id)} selecting={selection.length > 0} source={photoSource(photo.id)} muted={muted && !photo.position}
+      incoming={session?.source.kind !== "memory" && Boolean(session?.source.ids.includes(photo.id))}
+      stackSize={counts.get(photo.stack)?.length ?? 0} toggle={() => select(photo.id)} open={() => setViewing(photo.id)} onKey={keyboard} />)}</PhotoStrip>;
   }
 
-  return <DndContext sensors={sensors} collisionDetection={collision} onDragEnd={onDrop}
-    onDragStart={({ active }) => setDragging(active.data.current as Source)} onDragCancel={() => setDragging(null)}>
+  const activeSource = session?.source;
+  const lifted = activeSource?.kind === "memory" ? data.memories.find((memory) => memory.id === activeSource.memory) : null;
+  const viewerIndex = viewing ? ordered.findIndex(({ id }) => id === viewing) : -1;
+  const placeLabel = session?.spot?.kind === "order" ? (session.spot.before ? "Before " + titleFor(data, session.spot.before) : "End of the board")
+    : session?.spot?.kind === "strip" ? titleFor(data, session.spot.memory) : session?.spot?.kind === "new" ? "New memory" : "";
+  return <DndContext sensors={sensors} autoScroll={false} onDragStart={pickup} onDragCancel={() => finish(false)} onDragEnd={() => finish(true)}>
     <div className={library ? "board-with-library" : undefined}>
-    {library && <PhotoGallery initial={library} project={project} reuse onPhotoDrag={setLibraryDragging} consumed={consumedLibrary}
-      memoryTargets={data.memories.map(({ id, title }) => ({ id, title }))}
-      assign={(assets, memory) => addFromLibrary(assets, memory ? { kind: "memory", memory } : { kind: "new", before: null })} />}
-    <section className="workspace-section board" aria-label="Memory board">
-      <div className="section-heading"><h2>Memories</h2><div className="photo-actions" aria-label="Memory view">
-        <button className="quiet" aria-pressed={mode === "compact"} onClick={() => setView("compact")}>Compact</button>
-        <button className="quiet" aria-pressed={mode === "expanded"} onClick={() => setView("expanded")}>Expanded</button>
-        <button className="quiet" aria-expanded={Boolean(library)} disabled={libraryLoading} onClick={() => void toggleLibrary()}>
-          {library ? "Close library" : "Add from library"}</button>
-      </div></div>
-      {error && <p role="alert">{error}</p>}
-      {notice && <div className="photo-actions" role="status">{notice.message}
-        {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
-          input: { op: "undo", change: notice.change } }, (result) => { setOptimistic(null); setConsumedLibrary([]); setNotice({ message: result.message }); })}>Undo</button>}
-        {notice.memory && <Link href={path + notice.memory}>Open memory</Link>}
-      </div>}
-      <Drop id="unsorted" target={{ kind: "tray" }} className="board-tray" enabled={dragging?.kind !== "memory"}>
-        <div className="section-heading"><h3>Unsorted</h3><span>{data.tray.length} {data.tray.length === 1 ? "photo" : "photos"}</span></div>
-        {strip(data.tray, null)}{!data.tray.length && <p>Photos awaiting a memory will appear here.</p>}
-      </Drop>
-      {selection.ids.length > 0 && <div className="gallery-selection-bar" aria-label="Memory photo actions">
-        <strong aria-live="polite">{selection.ids.length} selected</strong>
-        <button onClick={() => setMoveMenu(!moveMenu)}>Move photos</button>
-        <button className="quiet" onClick={() => void commit({ kind: "photos", ...selection }, { kind: "new", before: null })}>Make memory</button>
-        <button className="quiet" onClick={() => { setSelection({ from: null, ids: [] }); setMoveMenu(false); }}>Clear</button>
-      </div>}
-      {moveMenu && selection.ids.length > 0 && <div className="panel photo-actions" role="dialog" aria-label="Move selected photos">
-        {data.memories.filter((memory) => memory.id !== selection.from).map((memory) => <button className="quiet"
-          key={memory.id} disabled={busy} onClick={() => void commit({ kind: "photos", ...selection }, { kind: "memory", memory: memory.id })}>{memory.title}</button>)}
-        {selection.from && <button className="quiet" disabled={busy} onClick={() => void commit({ kind: "photos", ...selection }, { kind: "tray" })}>Unsorted</button>}
-        <button className="quiet" onClick={() => setMoveMenu(false)}>Cancel</button>
-      </div>}
-      {!data.memories.length && !data.tray.length && <p><Link href={`/projects/${project}#add-photos`}><ImagePlus size={16} /> Add photos to make a memory</Link></p>}
-      <div className={mode === "expanded" || dragging?.kind === "memory" ? "board-rows" : "memory-grid board-cards"}>
-        {data.memories.map((memory, index) => {
-          const photo = memory.photos.find((item) => item.id === memory.hero) ?? memory.photos[0];
-          const count = memory.photos.filter((item) => item.position).length;
-          return <div key={memory.id} className="board-slot" id={"memory-" + memory.id}>
-            {(dragging || libraryDragging) && <Drop id={"before-" + memory.id} target={{ kind: "new", before: memory.id }} className="insertion" add={addFromLibrary}>
-              {dragging?.kind === "memory" ? "Move here" : "New memory here"}
-            </Drop>}
-            <Drop id={"to-" + memory.id} target={{ kind: "memory", memory: memory.id }} className={`board-memory accent-${memory.accent % 4}`} add={addFromLibrary}>
-              <div className="board-heading">
-                <Grip memory={memory} />
-                <Link className="board-title" href={path + memory.id} onNavigate={() => rememberMemoryNavigation(project, memory.id, "detail",
-                  document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null)}>
-                  {mode === "compact" && photo && <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" />}
-                  <span><h3>{memory.title}</h3><small>{[memory.day, memory.location].filter(Boolean).join(" · ")}</small></span>
-                </Link>
-                <span className="pill">{memory.included ? `${count}/7 picked` : "Outside this book"}</span>
-              </div>
-              {mode === "expanded" && <>
-                {strip(memory.photos, memory.id, memory.hero)}
-                <div className="photo-actions board-order-actions">
-                  <button className="quiet" disabled={busy || index === 0} onClick={() => void commit({ kind: "memory", memory: memory.id },
-                    { kind: "new", before: data.memories[index - 1]?.id ?? null })}>Earlier</button>
-                  <button className="quiet" disabled={busy || index === data.memories.length - 1} onClick={() => void commit({ kind: "memory", memory: memory.id },
-                    { kind: "new", before: data.memories[index + 2]?.id ?? null })}>Later</button>
-                </div>
-              </>}
-            </Drop>
-          </div>;
-        })}
-      </div>
-      <Drop id="new-memory" target={{ kind: "new", before: null }} className="board-new" add={addFromLibrary}>
-        <Plus size={22} /><span>{dragging?.kind === "memory" ? "Move to end" : "Drop photos to make a memory"}</span>
-      </Drop>
-    </section>
+      {library && <PhotoGallery initial={library} project={project} reuse consumed={consumedLibrary} onPhotoDrag={(item) => {
+        if (item) present({ base: data, source: { kind: "library", ...item }, spot: null, input: "library" });
+        else if (current.current?.input === "library") finish(false);
+      }} assign={async (ids) => { setPlacePhotos({ kind: "library", ids, lead: ids[0] }); board.current?.focus(); return false; }} />}
+      <section ref={board} tabIndex={-1} data-board-view={view ?? undefined} className={"workspace-section board" + (selection.length ? " is-selecting" : "")}
+        aria-label="Memory board" onDragOver={(event) => {
+          if (current.current?.input !== "library" || !event.dataTransfer.types.includes(photoDragType)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          pointer.current = { x: event.clientX, y: event.clientY };
+        }} onDrop={(event) => {
+          if (current.current?.input !== "library") return;
+          event.preventDefault();
+          finish(true);
+        }} onKeyDown={(event) => {
+          if (current.current?.input === "keyboard" && !event.defaultPrevented) { keyboard(current.current.source, event); return; }
+          if (event.key !== "Escape") return;
+          if (current.current) finish(false);
+          else { setSelection([]); setPlacePhotos(null); }
+        }}>
+        <div className="section-heading"><h2>Memories</h2><div className="photo-actions">
+          <button className="icon-button board-toggle" type="button" aria-label={moveLabel} title={moveLabel} aria-pressed={!compact}
+            onClick={() => { capture(); const next = compact ? "expanded" : "compact"; setView(next); localStorage.setItem("7book-board-view", next); }}>
+            <span aria-hidden="true" data-expanded={!compact}><Grid2X2 size={21} /><List size={22} /></span>
+          </button>
+          <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
+            title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
+            onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
+        </div></div>
+        {error && <p role="alert" className="board-feedback">{error}</p>}
+        {notice && !session && !placePhotos && <div className="board-toast photo-actions" role="status"><span>{notice.message}</span>
+          {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
+            input: { op: "undo", change: notice.change } }, (result) => { setOptimistic(null); setConsumedLibrary([]); setNotice({ message: result.message }); })}>Undo</button>}
+          {notice.memory && <Link href={path + notice.memory}>Open memory</Link>}
+          <button className="icon-button" aria-label="Dismiss move message" title="Dismiss" onClick={() => setNotice(null)}><X size={17} /></button>
+        </div>}
+        {rendered.tray.length > 0 || activeSource?.kind === "photos" || placePhotos?.kind === "photos" ? <section className="board-tray" data-photo-region="">
+          <div className="section-heading"><h3>{placePhotos?.kind === "photos" ? <button className="edit-in-place" onClick={() => put({ kind: "strip", memory: null, beforePhoto: null })}>Unsorted</button> : "Unsorted"}</h3><small>{rendered.tray.length} photos</small></div>
+          {strip(rendered.tray, null, false)}
+        </section> : null}
+        {(selection.length > 0 || placePhotos) && <div className="gallery-selection-bar" aria-label="Memory photo actions">
+          <strong aria-live="polite">{placePhotos ? "Choose a memory" : selection.length + " selected"}</strong>
+          {!placePhotos && <button className="icon-button" aria-label="Move selected photos" title="Move selected photos" onClick={() => setPlacePhotos(photoSource(selection[0]))}><Move size={20} /></button>}
+          {placePhotos && <button className="quiet" onClick={() => put({ kind: "new", before: null })}><Plus size={19} /> New memory</button>}
+          <button className="icon-button" aria-label={placePhotos ? "Cancel move" : "Clear selection"} title={placePhotos ? "Cancel move" : "Clear selection"}
+            onClick={() => placePhotos ? setPlacePhotos(null) : setSelection([])}><X size={20} /></button>
+        </div>}
+        {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "#add-photos"}>Add photos to make a memory</Link></p>}
+        <div data-board-list className={compact ? "board-cards" : "board-rows"}>
+          {rendered.memories.map((memory) => <MemoryCard key={memory.id} project={project} memory={memory} compact={compact} keyboard={keyboard} open={path + memory.id}
+            lifted={lifted?.id === memory.id} placing={Boolean(placePhotos)} place={() => put({ kind: "strip", memory: memory.id, beforePhoto: null })}
+            target={session?.spot?.kind === "strip" && session.spot.memory === memory.id}>
+            {strip(memory.photos, memory.hero, memory.photos.some((photo) => photo.position), compact)}
+          </MemoryCard>)}
+        </div>
+        <span className="sr-only" id="board-keyboard-help">Press Space to pick up, arrow keys to move, Enter to place, or Escape to cancel.</span>
+        <span className="sr-only" role="status">{session ? (activeSource?.kind === "memory" ? "Moving memory. " : "Moving photos. ") + placeLabel : ""}</span>
+        {session?.input === "library" && <div className="board-native-surface" data-native-drag-surface aria-hidden="true" />}
+      </section>
     </div>
-    <DragOverlay dropAnimation={null}>{dragging && <div className="drag-preview">{dragging.kind === "photos" ? `${dragging.ids.length} photos` : "Move memory"}</div>}</DragOverlay>
+    {viewerIndex >= 0 && <PhotoLightbox asset={ordered[viewerIndex].id} label={ordered[viewerIndex].name} close={() => setViewing(null)}
+      previous={viewerIndex ? () => setViewing(ordered[viewerIndex - 1].id) : undefined}
+      next={viewerIndex < ordered.length - 1 ? () => setViewing(ordered[viewerIndex + 1].id) : undefined} />}
+    {typeof document !== "undefined" && createPortal(<DragOverlay dropAnimation={null} zIndex={20} style={{ pointerEvents: "none" }}>
+      {session?.input === "pointer" && (lifted ? <div className={"board-memory drag-memory accent-" + lifted.accent % 4}>
+        <h3>{lifted.title}</h3>
+        <div>{lifted.photos.slice(0, compact ? 3 : 8).map((photo) => <img key={photo.id} alt="" src={"/api/photos/" + photo.id + "/thumbnail"} />)}</div>
+      </div> : activeSource && activeSource.kind !== "memory" ? <div className="drag-photo" data-photo-drag-preview>
+        <img alt="" src={"/api/photos/" + activeSource.lead + "/thumbnail"} />
+        {activeSource.ids.length > 1 && <span className="pill">{activeSource.ids.length}</span>}
+      </div> : null)}
+    </DragOverlay>, document.body)}
   </DndContext>;
 }

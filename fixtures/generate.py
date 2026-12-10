@@ -8,7 +8,7 @@ from PIL import Image, ImageCms, ImageDraw, ImageEnhance
 from pillow_heif import register_heif_opener
 
 
-def generate(root: Path):
+def generate(root: Path, ux_derivatives=False):
     root.mkdir(parents=True, exist_ok=True)
     register_heif_opener()
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
@@ -35,6 +35,11 @@ def generate(root: Path):
         draw.polygon([(0, height * 0.76), (width * 0.28, height * 0.61), (width * 0.53, height * 0.75),
                       (width, height * 0.61), (width, height), (0, height)], fill=ground)
         image.save(root / f"scene-{index}.jpg", quality=95, icc_profile=profile)
+        if ux_derivatives:
+            for purpose, length in [("thumb", 360), ("preview", 1500)]:
+                derivative = image.copy()
+                derivative.thumbnail((length, length), Image.Resampling.LANCZOS)
+                derivative.save(root / f"scene-{index}-{purpose}.jpg", quality=88, optimize=True, icc_profile=profile)
 
     first = root / "scene-1.jpg"
     shutil.copyfile(first, root / "exact-copy.jpg")
@@ -56,4 +61,6 @@ def generate(root: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", type=Path, default=Path(".local/fixtures"))
-    generate(parser.parse_args().path)
+    parser.add_argument("--ux-derivatives", action="store_true")
+    options = parser.parse_args()
+    generate(options.path, options.ux_derivatives)

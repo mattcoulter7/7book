@@ -23,18 +23,22 @@ export type GalleryPhoto = {
   id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
+  width: number | null; height: number | null; place: string; stackSize: number; stack: string | null;
 };
-type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps"> & {
+type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps" | "place"> & {
+  total: number; revision: number | null;
   raw: Record<string, unknown> | null; overrides: Record<string, unknown> | null;
   prepared: boolean; rating: string | null; rating_attempt: number | null; embedding: string | null; embedding_attempt: number | null;
   comparison_cached: boolean; rating_cached: boolean; previous_rating: boolean;
 };
 
 export async function readAccountGallery(owner: string, project?: string, excludeAttached = false) {
-  if (project && !(await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL", [project, owner])).rowCount) {
-    throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  }
-  const { rows } = await pool.query<GalleryRow>(`SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,
+  const { rows } = await pool.query<GalleryRow>(`SELECT p.revision,g.* FROM (SELECT $2::uuid AS id) scope
+    LEFT JOIN project p ON p.id=scope.id AND p.owner=$1 AND p.archived_at IS NULL
+    LEFT JOIN LATERAL (SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,ma.stack,
+    coalesce(thumb.width,a.width) AS width,coalesce(thumb.height,a.height) AS height,count(*) OVER ()::int AS total,
+    CASE WHEN ma.memory IS NULL THEN 0 ELSE (SELECT count(*)::int FROM memory_asset peer
+      WHERE peer.memory=ma.memory AND peer.stack=ma.stack) END AS "stackSize",
     selection.asset IS NOT NULL AS keeper,md.asset IS NOT NULL AS prepared,
     thumb.asset IS NOT NULL AS thumbnail,
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
@@ -55,7 +59,9 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text) AS projects FROM project_asset f JOIN project p ON p.id=f.project
       WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
-    ORDER BY a.id LIMIT 20001`, [owner, project ?? null, excludeAttached, lock.preprocessingVersion]);
+    ORDER BY a.id LIMIT 20000) g ON true WHERE scope.id IS NULL OR p.id IS NOT NULL`,
+  [owner, project ?? null, excludeAttached, lock.preprocessingVersion]);
+  if (!rows.length) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   function step(cached: boolean, state: string | null, attempt: number | null, earlier = false): Status {
     if (state === "blocked") return "blocked";
     if (state === "running") return "running";
@@ -63,10 +69,11 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     if (cached) return earlier ? "previous" : "done";
     return state === "failed" ? "failed" : "waiting";
   }
-  const result: GalleryPhoto[] = rows.slice(0, 20_000).map((row) => {
+  const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
     return { id: row.id, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.state === "failed" ? "failed" : "pending" },
         { label: "Finding dates and places", state: row.prepared ? "done" : row.state === "failed" ? "failed" : "pending" },
@@ -75,7 +82,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       ] };
   });
   result.sort((a, b) => (b.day ?? "").localeCompare(a.day ?? "") || a.id.localeCompare(b.id));
-  return { photos: result, truncated: rows.length > 20_000 };
+  const total = rows[0].total ?? 0;
+  return { photos: result, total, revision: rows[0].revision, truncated: total > result.length };
 }
 
 export async function inspectAsset(owner: string, asset: string, project?: string) {

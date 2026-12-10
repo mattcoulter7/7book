@@ -16,6 +16,7 @@ import { PhotoGallery } from "../../PhotoGallery";
 import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
 import { ProjectTimezone, WorkspaceRefresh } from "./WorkspaceControls";
+import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 
 export default async function ProjectPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string }>;
@@ -41,12 +42,12 @@ export default async function ProjectPage({ params, searchParams }: {
   const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
   if (view === "memories" && query.memory && !selected) notFound();
   const exporting = book?.exports.some((job) => job.state === "pending" || job.state === "running") ?? false;
-  return <>
+  return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
     <section className="project-head">
       <div>
         <Link href="/" className="back-link">← My books</Link>
         <h1>{project.title}</h1>
-        <p className="summary">{project.photos} {project.photos === 1 ? "photo" : "photos"} · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
+        <p className="summary"><ProjectPhotoCount /> · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
       </div>
       <div className="photo-actions">
         <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>
@@ -55,7 +56,7 @@ export default async function ProjectPage({ params, searchParams }: {
       <nav className="project-tabs" aria-label="Book workspace">
         {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
           aria-current={view === tab ? "page" : undefined}>
-          {tab === "photos" ? `Photos · ${project.photos}` : tab === "memories" ? `Memories · ${project.memories}` : "Book"}</Link>)}
+          {tab === "photos" ? <ProjectPhotoCount tab /> : tab === "memories" ? `Memories · ${project.memories}` : "Book"}</Link>)}
       </nav>
     </section>
     <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
@@ -73,5 +74,5 @@ export default async function ProjectPage({ params, searchParams }: {
         <button className="quiet">Archive book</button>
       </form>
     </details>}
-  </>;
+  </ProjectPhotoCounts>;
 }

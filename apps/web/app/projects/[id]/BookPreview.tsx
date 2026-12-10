@@ -61,21 +61,20 @@ export function BookPreview({ project, book: data, requested, zoom }: {
           if (!await mutate({ type: "book", input: { op: "map", enabled, revision: book.revision } })) setMap(null);
         }} /> Include the two-page memory map</label>
         {data.invalidCover && <p role="alert">The saved cover photo is unavailable. Choose a replacement.</p>}
-        {!data.photos.length ? <p>Save photo picks in a memory to put a photo on the cover.</p> : <>
+        {!data.photos.length ? <p>Pick photos in a memory to put a photo on the cover.</p> : <>
           <p>{book.cover_asset && !data.invalidCover ? "Saved cover photo" : suggested?.score !== null ? "Suggested cover photo" : "Provisional cover photo"} · {cover?.alt}</p>
           <div className="photo-actions">
             <button className="quiet" disabled={busy || !suggested} onClick={() => saveCover(suggested!.id, suggested!.focalX, suggested!.focalY)}>Use suggested cover</button>
             {book.cover_asset && <button className="quiet" disabled={busy} onClick={() => saveCover(null)}>Use automatic cover</button>}
           </div>
           <form key={currentChoice} className="form-stack" onSubmit={(event) => {
-            event.preventDefault(); const form = new FormData(event.currentTarget);
-            saveCover(currentChoice, Number(form.get("x")), Number(form.get("y")));
+            event.preventDefault();
+            const crop = cover?.id === currentChoice ? cover : choice;
+            saveCover(currentChoice, crop?.focalX, crop?.focalY);
           }}>
             <label>Cover photo<select value={currentChoice} onChange={(event) => setCoverChoice(event.target.value)}>
               {data.photos.map((photo) => <option key={photo.id} value={photo.id}>{photo.alt}{photo.score !== null ? ` · ${photo.score}/100` : ""}</option>)}
             </select></label>
-            <label>Focal point left–right<input type="range" name="x" min="0" max="1" step="0.01" defaultValue={cover?.id === currentChoice ? cover.focalX : choice?.focalX ?? 0.5} /></label>
-            <label>Focal point top–bottom<input type="range" name="y" min="0" max="1" step="0.01" defaultValue={cover?.id === currentChoice ? cover.focalY : choice?.focalY ?? 0.5} /></label>
             <button disabled={busy || !currentChoice}>Save cover photo</button>
           </form>
         </>}

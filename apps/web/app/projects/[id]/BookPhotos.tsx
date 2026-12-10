@@ -1,6 +1,6 @@
 "use client";
 
-import { ImagePlus } from "lucide-react";
+import { ChevronDown, ImagePlus } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { hasPhotoExtension, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
 import { useBookUploads } from "../../UploadManager";
@@ -21,8 +21,21 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
   const [page, setPage] = useState(initial);
   const [notice, setNotice] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(initial.total === 0);
   const [library, setLibrary] = useState<Gallery | null>(null);
   const { busy, error, mutate } = useWorkspace(project);
+
+  useEffect(() => {
+    const openFromLink = (event?: Event) => {
+      const target = event?.target;
+      if ((!event || event.type === "hashchange") && location.hash === "#add-photos"
+        || target instanceof Element && target.closest('a[href$="#add-photos"]')) setSourcesOpen(true);
+    };
+    openFromLink();
+    window.addEventListener("hashchange", openFromLink);
+    document.addEventListener("click", openFromLink);
+    return () => { window.removeEventListener("hashchange", openFromLink); document.removeEventListener("click", openFromLink); };
+  }, [project]);
 
   useEffect(() => {
     setCanUseFolder("webkitdirectory" in document.createElement("input"));
@@ -82,14 +95,14 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
     event.currentTarget.value = "";
   }
 
-  return <section className="panel photo-panel" aria-labelledby="add-photos">
-    <div id="add-photos" className={dragging ? "photo-drop is-dragging" : "photo-drop"}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
+  return <section className="photo-panel" aria-label="Photo uploads">
+    <div id="add-photos" className={dragging ? "photo-sources is-dragging" : "photo-sources"}
+      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); setSourcesOpen(true); } }}
       onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
       onDrop={(event) => { event.preventDefault(); setDragging(false); void add(event.dataTransfer.files); }}>
-      <ImagePlus size={32} aria-hidden="true" />
-      <div>
-        <h2>Add photos</h2>
+      <button className="quiet source-toggle" type="button" aria-expanded={sourcesOpen} aria-controls="photo-sources"
+        onClick={() => setSourcesOpen(!sourcesOpen)}><ImagePlus size={18} /> Add photos <ChevronDown size={16} /></button>
+      <div id="photo-sources" className="source-options" hidden={!sourcesOpen}>
         <div className="photo-actions">
           <button type="button" onClick={() => picker.current?.click()}>Choose photos</button>
           {canUseFolder && <button type="button" className="quiet" onClick={() => folder.current?.click()}>Choose folder</button>}
@@ -100,7 +113,7 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
             else setNotice("Could not open your photos. Try again.");
           }}>{library ? "Close library" : "Choose from library"}</button>}
         </div>
-        <p>Drop photos here, with any Google Photos JSON or XMP files from the same folder.</p>
+        {dragging && <p>Drop your photos and any matching metadata files.</p>}
       </div>
       <input ref={picker} type="file" aria-label="Choose photo files" hidden multiple accept={photoAccept + ",.json,.xmp"} onChange={picked} />
       <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}

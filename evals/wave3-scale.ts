@@ -41,30 +41,26 @@ async function run() {
     await page.goto(origin + "/photos");
     await page.locator(".tile-image").first().waitFor();
     const first = Math.round(performance.now() - start);
-    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("button", { name: /^Activity/ }).waitFor({ timeout: 10_000 }).catch(() => {});
     const tiles = page.locator(".tile-image");
-    await tiles.nth(0).click();
+    await tiles.nth(0).click({ modifiers: ["Control"] });
     await tiles.nth(3).click({ modifiers: ["Shift"] });
     await page.getByText("4 selected", { exact: true }).waitFor();
-    const old = await tiles.first().locator("img").getAttribute("src");
-    const scroll = page.locator(".gallery-scroll");
     const scrollStart = performance.now();
-    await scroll.evaluate((node) => { node.scrollTop = node.scrollHeight - node.clientHeight - 25; });
-    await page.waitForFunction(() => (document.querySelector(".gallery-scroll")?.scrollTop ?? 0) > 1000);
-    await page.waitForFunction((before) => document.querySelector(".tile-image img")?.getAttribute("src") !== before, old);
+    await tiles.last().scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => window.scrollY > 1000);
     const changed = Math.round(performance.now() - scrollStart);
-    const candidates = await scroll.evaluate((container) => {
-      const region = container.getBoundingClientRect();
+    const candidates = await page.locator(".gallery-photos").evaluate((container) => {
       return Array.from(container.querySelectorAll(".tile-image img")).flatMap((image) => {
         const frame = image.getBoundingClientRect();
-        return frame.top >= region.top + 4 && frame.bottom <= region.bottom - 4 ? [image.getAttribute("src")] : [];
+        return frame.top >= 4 && frame.bottom <= innerHeight - 75 ? [image.getAttribute("src")] : [];
       });
     });
     assert.ok(candidates.length >= 3, "Expected a visible photo row at the new scroll position");
     await page.locator(`.tile-image:has(img[src="${candidates[0]}"])`).click({ modifiers: ["Control"] });
     await page.locator(`.tile-image:has(img[src="${candidates[2]}"])`).click({ modifiers: ["Shift"] });
     await page.getByText("7 selected", { exact: true }).waitFor();
-    assert.ok(await tiles.count() < 160);
+    assert.ok(await tiles.count() >= 1050);
     assert.ok(requests.size < 240);
     console.log(JSON.stringify({ fixtureAssets: 1050, firstRenderMs: first, scrollMs: changed, renderedTiles: await tiles.count(),
       thumbnailRequests: requests.size, preservedDisjointSelection: 7 }));

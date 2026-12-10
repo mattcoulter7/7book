@@ -106,7 +106,7 @@ async function render(job: Job) {
       await temp!.publish(target);
       published = true;
       await tx.query(`UPDATE export_job SET state='done',artifact=$2,lease_token=NULL,lease_until=NULL WHERE id=$1`,
-        [job.id, { key: target, pages: scene.pages.length }]);
+        [job.id, { key: target, pages: scene.pages.length, completedAt: new Date().toISOString() }]);
     });
   } catch (error) {
     console.warn("Export attempt failed", error instanceof Error ? error.message : "Error");

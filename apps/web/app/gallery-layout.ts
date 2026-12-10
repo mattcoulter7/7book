@@ -1,0 +1,41 @@
+import type { GalleryPhoto } from "@7book/domain/account-gallery";
+
+export function layoutGallery(photos: GalleryPhoto[], width: number) {
+  const gap = 6;
+  const target = width < 480 ? 102 : 132;
+  const ratio = (photo: GalleryPhoto) => photo.width && photo.height
+    ? Math.min(2.1, Math.max(.7, photo.width / photo.height)) : 4 / 3;
+
+  return [...Map.groupBy(photos, (photo) => photo.day)].map(([day, items]) => {
+    const ideal = items.map((photo) => ({ photo, width: Math.min(width, Math.round(ratio(photo) * target)) }));
+    const natural = ideal.reduce((sum, item) => sum + item.width + gap, -gap);
+    const groupWidth = Math.min(width, Math.max(194, natural));
+    const rows: { height: number; tiles: typeof ideal }[] = [];
+    let tiles: typeof ideal = [];
+    let used = 0;
+    function finish(justify: boolean) {
+      if (!tiles.length) return;
+      const gaps = (tiles.length - 1) * gap;
+      const scale = justify && tiles.length > 1 ? Math.min(1.14, (groupWidth - gaps) / (used - gaps)) : 1;
+      rows.push({ height: Math.round(target * scale), tiles: tiles.map((item) => ({ ...item, width: Math.floor(item.width * scale) })) });
+      tiles = [];
+      used = 0;
+    }
+    for (const item of ideal) {
+      if (tiles.length && used + gap + item.width > groupWidth) {
+        const squeezed = (groupWidth - tiles.length * gap) / (used - (tiles.length - 1) * gap + item.width);
+        if (squeezed >= .8) {
+          tiles.push(item);
+          used += gap + item.width;
+          finish(true);
+          continue;
+        }
+        finish(true);
+      }
+      used += (tiles.length ? gap : 0) + item.width;
+      tiles.push(item);
+    }
+    finish(false);
+    return { day, photos: items, width: groupWidth, rows };
+  });
+}

@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarDays, Check, ImageOff, MapPin, ScanEye } from "lucide-react";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Info, Layers, MapPin, Minus, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { emptySelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, inspectAsset, readAccountGallery } from "@7book/domain/account-gallery";
 import { PlacePicker } from "./PlacePicker";
+import { PhotoLightbox } from "./PhotoLightbox";
+import { layoutGallery } from "./gallery-layout";
+import { useProjectPhotoCount } from "./ProjectPhotoCount";
+import { PhotoStrip } from "./projects/[id]/PhotoStrip";
 
 type Book = { id: string; title: string };
 type Gallery = Awaited<ReturnType<typeof readAccountGallery>>;
@@ -19,16 +22,15 @@ const dayLabel = (day: string | null) => day ? formatDate.format(new Date(day + 
 
 export async function libraryMutation(data: unknown) {
   const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.message ?? "Could not save your photo changes.");
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new Error(result?.message ?? "Could not save your photo changes.");
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], memoryTargets, assign, onPhotoDrag, consumed }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[];
-  memoryTargets?: { id: string; title: string }[];
-  assign?: (assets: string[], memory: string | null) => Promise<boolean>;
-  onPhotoDrag?: (dragging: boolean) => void;
+  assign?: (assets: string[]) => Promise<boolean>;
+  onPhotoDrag?: (dragging: { ids: string[]; lead: string } | null) => void;
   consumed?: string[];
 }) {
   const [gallery, setGallery] = useState(initial);
@@ -38,11 +40,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
   const [day, setDay] = useState("");
   const [membership, setMembership] = useState("");
   const [targetBook, setTargetBook] = useState(project ?? "");
-  const [action, setAction] = useState<"attach" | "assign" | "date" | "place" | "remove" | "trash" | null>(null);
+  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [detail, setDetail] = useState<Inspector | null>(null);
-  const [focus, setFocus] = useState("");
-  const [width, setWidth] = useState(680);
+  const [info, setInfo] = useState(false);
+  const [stackOpen, setStackOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [width, setWidth] = useState(280);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -51,12 +56,20 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
     | { op: "undoCorrection" | "undoTrash"; change: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const photoButtons = useRef(new Map<string, HTMLButtonElement>());
+  const lightboxOpener = useRef<HTMLButtonElement | null>(null);
+  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const longPressed = useRef(false);
+  const countUpdate = useProjectPhotoCount()?.update;
+  const fetchSeq = useRef(0);
   const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}) }), [project, reuse]);
 
   async function refresh(signal?: AbortSignal) {
+    const seq = ++fetchSeq.current;
     try {
       const response = await fetch("/api/library?" + query, { signal, cache: "no-store" });
-      if (response.ok && !signal?.aborted) setGallery(await response.json());
+      if (!response.ok) return;
+      const next: Gallery = await response.json();
+      if (seq === fetchSeq.current && !signal?.aborted) setGallery((current) => (next.revision ?? 0) >= (current.revision ?? 0) ? next : current);
     } catch {}
   }
 
@@ -81,10 +94,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
   }
   useEffect(() => {
     const cancel = new AbortController();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(cancel.signal); }, 6000);
-    return () => { cancel.abort(); window.clearInterval(timer); };
+    const sync = () => { if (!document.hidden) void refresh(cancel.signal); };
+    const timer = window.setInterval(sync, 6000);
+    window.addEventListener("7book-photo-activity", sync);
+    return () => { cancel.abort(); window.clearInterval(timer); window.removeEventListener("7book-photo-activity", sync); };
   }, [query]);
-  useEffect(() => { setGallery(initial); }, [initial]);
+  useEffect(() => { setGallery((current) => (initial.revision ?? 0) >= (current.revision ?? 0) ? initial : current); }, [initial]);
+  useLayoutEffect(() => { if (project && !reuse) countUpdate?.({ revision: gallery.revision, total: gallery.total }); }, [countUpdate, gallery.revision, gallery.total, project, reuse]);
   useEffect(() => {
     if (!consumed) return;
     const ids = new Set(consumed);
@@ -94,13 +110,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
     if (!ids.size) void refresh();
   }, [consumed]);
   useEffect(() => {
-    if (!scroll.current) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(scroll.current);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!inspecting) return;
+    if (!inspecting || !detailsOpen) return;
     const abort = new AbortController();
     setDetail(null);
     fetch("/api/library?asset=" + inspecting + (project && !reuse ? "&project=" + project : ""), { signal: abort.signal }).then(async (response) => {
@@ -108,7 +118,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
       else setError("Could not open this photo.");
     }).catch(() => {});
     return () => abort.abort();
-  }, [inspecting, project, reuse]);
+  }, [inspecting, project, reuse, detailsOpen]);
 
   const allSelected = useMemo(() => selectedIds(selection), [selection]);
   const visible = useMemo(() => gallery.photos.filter((photo) => (!day || photo.day === day)
@@ -120,39 +130,36 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
   const visibleIds = useMemo(() => visible.map((photo) => photo.id), [visible]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
   const hidden = [...allSelected].filter((id) => !visibleSet.has(id)).length;
-  const columns = Math.max(2, Math.floor(width / 150));
-  const rows = useMemo(() => Array.from(Map.groupBy(visible, (photo) => photo.day)).flatMap(([group, photos]) => [
-    { kind: "header" as const, day: group, ids: photos.map((photo) => photo.id) },
-    ...Array.from({ length: Math.ceil(photos.length / columns) }, (_, index) => ({
-      kind: "tiles" as const, day: group, photos: photos.slice(index * columns, (index + 1) * columns),
-    })),
-  ]), [visible, columns]);
-  const height = Math.round(width / columns * .82);
-  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current,
-    estimateSize: (index) => rows[index].kind === "header" ? 46 : height + 8, overscan: 4 });
-  const virtualRows = virtual.getVirtualItems();
-  const activeDay = rows[virtualRows.find((row) => row.end > (virtual.scrollOffset ?? 0))?.index ?? 0]?.day;
+  const groups = useMemo(() => layoutGallery(visible, width), [visible, width]);
   const selectedPhoto = gallery.photos.find((photo) => photo.id === inspecting);
+  const inspectedIndex = inspecting ? visibleIds.indexOf(inspecting) : -1;
+  useEffect(() => {
+    const node = scroll.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(1, Math.floor(entry.contentRect.width))));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible.length > 0]);
+
+  function openPhoto(id: string) { setInspecting(id); setInfo(false); setStackOpen(false); setDetailsOpen(false); setDetail(null); }
+  function toggle(id: string, range = false) {
+    setSelecting(true);
+    setSelection((current) => range ? extendSelection(current, visibleIds, id) : toggleSelection(current, id));
+  }
+
+  function cancelPress() {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
+  }
 
   function choose(photo: GalleryPhoto, event: MouseEvent<HTMLButtonElement>) {
-    if (event.shiftKey) {
-      setSelecting(true);
-      setSelection((current) => extendSelection(current, visibleIds, photo.id));
-    } else if (selecting || event.metaKey || event.ctrlKey) {
-      setSelecting(true);
-      setSelection((current) => toggleSelection(current, photo.id));
-    } else {
-      setFocus(photo.id);
-      setInspecting(photo.id);
-    }
+    if (longPressed.current) { longPressed.current = false; return; }
+    if (event.shiftKey || selecting || event.metaKey || event.ctrlKey) toggle(photo.id, event.shiftKey);
+    else { lightboxOpener.current = event.currentTarget; openPhoto(photo.id); }
   }
 
   function clear() { setSelection(emptySelection()); setSelecting(false); setAction(null); }
-  function closeInspector() {
-    const button = inspecting && photoButtons.current.get(inspecting);
-    setInspecting(null);
-    requestAnimationFrame(() => button && button.focus());
-  }
+  function closeInspector() { setInspecting(null); }
 
   async function apply(op: string, extras: Record<string, unknown>, ids = [...allSelected]) {
     if (!ids.length) return;
@@ -178,22 +185,22 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
     finally { setBusy(false); }
   }
 
-  async function assignSelected(memory: string | null) {
+  async function assignSelected() {
     if (!assign || busy) return;
     setBusy(true);
     try {
-      if (await assign([...allSelected], memory)) { clear(); await refresh(); }
+      if (await assign([...allSelected])) { clear(); await refresh(); }
     } finally { setBusy(false); }
   }
 
-  return <section className="workspace-section wave-gallery" aria-label={reuse ? "Choose reusable photos" : "Photos"}
+  return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
     onKeyDown={(event) => { if (event.key === "Escape" && !["INPUT", "TEXTAREA", "SELECT"].includes((event.target as HTMLElement).tagName)) {
       if (inspecting) closeInspector(); else clear();
     } }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
-      <button className="quiet" type="button" aria-pressed={selecting} onClick={() => selecting ? clear() : setSelecting(true)}>{selecting ? "Done selecting" : "Select"}</button>
+      <button className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><SlidersHorizontal size={18} /></button>
     </div>
-    <div className="photo-actions gallery-filters">
+    {showFilters && <div className="photo-actions gallery-filters">
       <label>Show <select value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
         <option value="selected">My current selection</option><option value="unpicked">Not in a spread</option><option value="standouts">Standouts</option>
@@ -202,9 +209,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
       {!project && books.length > 0 && <label>Book <select value={membership} onChange={(event) => setMembership(event.target.value)}>
         <option value="">All books</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}
-      {selecting && visible.length > 0 && <button className="quiet" type="button" onClick={() => setSelection((current) => toggleGroup(current, visibleIds))}>
-        {visibleIds.every((id) => allSelected.has(id)) ? "Clear displayed selection" : `Select ${visibleIds.length} matching photos`}</button>}
-    </div>
+    </div>}
     {gallery.truncated && <p>Showing up to 20,000 photos.</p>}
     {notice && <p role="status">{notice} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
@@ -219,82 +224,102 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
       finally { setBusy(false); }
     }}>Undo</button>}</p>}
     {error && <p role="alert">{error}</p>}
-    {visible.length > 0 ? <>
-      <div className="gallery-scroll-label">{dayLabel(activeDay ?? null)}</div>
-      <div ref={scroll} className="gallery-scroll" aria-label="Photo grid">
-        <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
-          {virtualRows.map((item) => {
-            const row = rows[item.index];
-            const position = { transform: `translateY(${item.start}px)`, height: item.size };
-            if (row.kind === "header") {
-              const count = row.ids.filter((id) => allSelected.has(id)).length;
-              return <div key={item.key} className="virtual-row gallery-day" style={position}>
-                <h3>{dayLabel(row.day)}</h3>
-                <button className="quiet" type="button" role="checkbox" aria-checked={count === 0 ? false : count === row.ids.length ? true : "mixed"}
-                  onClick={() => { setSelecting(true); setSelection((current) => toggleGroup(current, row.ids)); }}>
-                  {count ? `${count} of ${row.ids.length} selected` : `Select ${row.ids.length} photos`}
-                </button>
-              </div>;
-            }
-            return <div key={item.key} className="virtual-row gallery-tiles" style={{ ...position, gridTemplateColumns: `repeat(${columns}, minmax(0,1fr))` }}>
-              {row.photos.map((photo) => {
-                const checked = allSelected.has(photo.id);
-                const done = photo.steps.filter((step) => step.state === "done" || step.state === "previous").length;
-                const current = photo.steps.find((step) => step.state === "running");
-                return <div className={checked ? "wave-tile chosen" : "wave-tile"} key={photo.id}>
-                  <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(photo.id, button); else photoButtons.current.delete(photo.id); }}
-                    draggable={photo.state === "ready"} aria-label={`Photo · ${dayLabel(photo.day)}${checked ? " · selected" : ""}`}
-                    aria-pressed={selecting ? checked : undefined} onClick={(event) => choose(photo, event)}
-                    onDragStart={(event) => {
-                      const photos = checked ? visible.filter((item) => allSelected.has(item.id) && item.state === "ready").map((item) => item.id) : [photo.id];
-                      if (photos.length > 500) { event.preventDefault(); setError("Choose up to 500 photos for one drag."); return; }
-                      event.dataTransfer.effectAllowed = "copy";
-                      event.dataTransfer.setData(photoDragType, JSON.stringify(photos));
-                      onPhotoDrag?.(true);
-                    }} onDragEnd={() => onPhotoDrag?.(false)}
-                    onKeyDown={(event) => {
-                      if (event.key === " ") {
-                        event.preventDefault(); setSelecting(true);
-                        setSelection((current) => event.shiftKey ? extendSelection(current, visibleIds, photo.id) : toggleSelection(current, photo.id));
+    {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
+      {groups.map((group) => {
+        const label = dayLabel(group.day);
+        const ids = group.photos.map((photo) => photo.id);
+        const count = ids.filter((id) => allSelected.has(id)).length;
+        const checked = count === ids.length;
+        const mixed = count > 0 && !checked;
+        const reservedHeight = 44 + group.rows.reduce((sum, row) => sum + row.height + 6, 0);
+        return <section key={group.day ?? "unknown"} className="gallery-group" data-gallery-group={group.day ?? "unknown"}
+          style={{ width: group.width, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={label}>
+          <div className="gallery-day">
+            <button className="check-circle group-check" type="button" role="checkbox" aria-checked={mixed ? "mixed" : checked}
+              aria-label={(checked ? "Deselect " : "Select ") + label + " photos"} title={(checked ? "Deselect " : "Select ") + label + " photos"}
+              onClick={() => { setSelecting(true); setSelection((current) => toggleGroup(current, ids)); }}>
+              {mixed ? <Minus size={16} /> : <Check size={16} />}
+            </button>
+            <h3>{label}</h3>
+          </div>
+          {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={{ height }}>
+            {tiles.map(({ photo, width }) => {
+              const selected = allSelected.has(photo.id);
+              const status = photo.steps.find((step) => ["failed", "blocked", "running", "retrying", "pending"].includes(step.state));
+              return <div className={selected ? "wave-tile chosen" : "wave-tile"} key={photo.id} style={{ width }} data-gallery-photo={photo.id}>
+                <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(photo.id, button); else photoButtons.current.delete(photo.id); }}
+                  draggable={Boolean(onPhotoDrag && photo.state === "ready")} aria-label={"Photo · " + dayLabel(photo.day)}
+                  aria-pressed={selecting ? selected : undefined} onClick={(event) => choose(photo, event)}
+                  onPointerDown={(event) => {
+                    cancelPress();
+                    longPressed.current = false;
+                    if (event.pointerType !== "touch") return;
+                    press.current = { x: event.clientX, y: event.clientY, timer: window.setTimeout(() => {
+                      longPressed.current = true;
+                      toggle(photo.id);
+                    }, 420) };
+                  }} onPointerUp={cancelPress} onPointerCancel={cancelPress}
+                  onPointerMove={(event) => { if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) cancelPress(); }}
+                  onContextMenu={(event) => { if (press.current || longPressed.current) event.preventDefault(); }}
+                  onDragStart={(event) => {
+                    if (!onPhotoDrag) return;
+                    const ids = selected ? visible.filter((item) => allSelected.has(item.id) && item.state === "ready").map((item) => item.id) : [photo.id];
+                    if (ids.length > 500) { event.preventDefault(); setError("Choose up to 500 photos for one drag."); return; }
+                    event.dataTransfer.effectAllowed = "copy";
+                    event.dataTransfer.setData(photoDragType, JSON.stringify(ids));
+                    onPhotoDrag({ ids, lead: photo.id });
+                  }} onDragEnd={() => onPhotoDrag?.(null)}
+                  onKeyDown={(event) => {
+                    if (event.key === " ") { event.preventDefault(); toggle(photo.id, event.shiftKey); return; }
+                    const direction = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+                    if (!direction) return;
+                    event.preventDefault();
+                    let target = visibleIds[visibleIds.indexOf(photo.id) + direction];
+                    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                      const origin = event.currentTarget.getBoundingClientRect();
+                      let best = Infinity;
+                      for (const [id, button] of photoButtons.current) {
+                        const rect = button.getBoundingClientRect();
+                        const distance = (rect.top - origin.top) * direction;
+                        if (distance < 8) continue;
+                        const rank = distance + Math.abs(rect.left + rect.width / 2 - origin.left - origin.width / 2) * .35;
+                        if (rank < best) { best = rank; target = id; }
                       }
-                      const spacing: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
-                      if (!(event.key in spacing)) return;
-                      event.preventDefault();
-                      const index = visibleIds.indexOf(photo.id) + spacing[event.key];
-                      const target = visibleIds[index];
-                      if (!target) return;
-                      if (event.shiftKey) { setSelecting(true); setSelection((current) => extendSelection(current.anchor ? current : toggleSelection(current, photo.id), visibleIds, target)); }
-                      const next = rows.findIndex((row) => row.kind === "tiles" && row.photos.some((item) => item.id === target));
-                      virtual.scrollToIndex(next);
-                      requestAnimationFrame(() => requestAnimationFrame(() => photoButtons.current.get(target)?.focus()));
-                    }}>
-                    {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading="lazy" /> : <ImageOff aria-hidden="true" />}
-                    {photo.keeper && <span className="tile-keeper" title="Picked for the book"><Check size={16} /></span>}
-                    {photo.score !== null && <span className="tile-score" title="Photo rating">{photo.score}/100</span>}
-                    {done < photo.steps.length && <span className="tile-progress" aria-label={current ? current.label : `${done} of ${photo.steps.length} photo steps ready`}>
-                      {current ? <ScanEye size={16} /> : `${done}/${photo.steps.length}`}</span>}
-                  </button>
-                  <button className="tile-select" type="button" aria-label={checked ? "Remove photo from selection" : "Select photo"} aria-pressed={checked}
-                    onClick={() => { setSelecting(true); setSelection((current) => toggleSelection(current, photo.id)); }}>{checked ? <Check size={16} /> : "＋"}</button>
-                  {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
-                    aria-label="Review this photo’s date or place" onClick={() => { setFocus(photo.id); setInspecting(photo.id); }}>
-                    {photo.needsDate ? <CalendarDays size={16} /> : <MapPin size={16} />}</button>}
-                </div>;
-              })}
-            </div>;
-          })}
-        </div>
-      </div>
-    </> : <p>{gallery.photos.length ? "No photos match these filters." : reuse ? "There are no other photos to add." : "Photos appear here after you add them."}</p>}
-    {allSelected.size > 0 && <div className="gallery-selection-bar" aria-label="Selected photo actions">
+                    }
+                    if (!target) return;
+                    if (event.shiftKey) {
+                      setSelecting(true);
+                      setSelection((current) => extendSelection(current.anchor ? current : toggleSelection(current, photo.id), visibleIds, target));
+                    }
+                    photoButtons.current.get(target)?.focus();
+                  }}>
+                  {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading="lazy" decoding="async" /> : <ImageOff aria-hidden="true" />}
+                  {photo.keeper && <span className="tile-keeper tile-badge" role="img" aria-label="Picked for the book" title="Picked for the book"><Star size={15} /></span>}
+                  {photo.stackSize > 1 && <span className="tile-stack tile-badge" role="img" aria-label={photo.stackSize + " similar shots"}><Layers size={15} />{photo.stackSize}</span>}
+                  {status && <span className="tile-progress tile-badge" role="img" aria-label={status.label + " · " + stageText[status.state]}
+                    title={status.label + " · " + stageText[status.state]}><CircleDashed size={16} /></span>}
+                </button>
+                <button className="check-circle tile-select" type="button" aria-label={selected ? "Deselect photo" : "Select photo"} aria-pressed={selected}
+                  title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, event.shiftKey)}><Check size={16} /></button>
+                {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
+                  aria-label="Review this photo’s date or place" title="Review date or place" onClick={(event) => {
+                    lightboxOpener.current = event.currentTarget; openPhoto(photo.id); setInfo(true);
+                  }} />}
+              </div>;
+            })}
+          </div>)}
+        </section>;
+      })}
+    </div> : <p>{gallery.photos.length ? "No photos match these filters." : reuse ? "There are no other photos to add." : "Photos appear here after you add them."}</p>}
+    {allSelected.size > 0 && <div className="gallery-selection-bar" role="toolbar" aria-label="Selected photo actions">
       <strong aria-live="polite">{allSelected.size} selected{hidden > 0 && ` · ${hidden} hidden by filters`}</strong>
-      <button className="quiet" type="button" onClick={clear}>Clear</button>
-      {assign ? <button type="button" onClick={() => setAction("assign")}>Add to memory</button>
-        : (!project || reuse) && <button type="button" onClick={() => setAction("attach")}>Add to book</button>}
-      {project && !reuse && <button className="quiet" type="button" onClick={() => setAction("remove")}>Remove from book</button>}
-      {!project && <button className="quiet" type="button" onClick={() => setAction("trash")}>Remove from library</button>}
-      <button className="quiet" type="button" onClick={() => setAction("date")}>Set date</button>
-      <button className="quiet" type="button" onClick={() => setAction("place")}>Set place</button>
+      <button className="icon-button" type="button" aria-label="Clear selection" title="Clear selection" onClick={clear}><X size={18} /></button>
+      {assign ? <button className="icon-button" type="button" aria-label="Add to memory" title="Add to memory" onClick={() => void assignSelected()}><BookPlus size={20} /></button>
+        : (!project || reuse) && <button className="icon-button" type="button" aria-label="Add to book" title="Add to book" onClick={() => setAction("attach")}><BookPlus size={20} /></button>}
+      {project && !reuse && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" onClick={() => setAction("remove")}><Trash2 size={19} /></button>}
+      {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" onClick={() => setAction("trash")}><Trash2 size={19} /></button>}
+      <button className="icon-button" type="button" aria-label="Set date" title="Set date" onClick={() => setAction("date")}><CalendarDays size={20} /></button>
+      <button className="icon-button" type="button" aria-label="Set place" title="Set place" onClick={() => setAction("place")}><MapPin size={20} /></button>
       {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
     </div>}
     {action && <div className="panel gallery-action" role="dialog" aria-label="Change selected photos">
@@ -305,11 +330,6 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
         {!project && books.length === 0 && <p><Link href="/">Make a book</Link> to add these photos.</p>}
         <button disabled={busy || !targetBook} onClick={() => void apply("attach", { project: targetBook })}>Add {allSelected.size} photos</button>
       </>}
-      {action === "assign" && <div className="photo-actions">
-        {memoryTargets?.map((memory) => <button className="quiet" key={memory.id} disabled={busy}
-          onClick={() => void assignSelected(memory.id)}>{memory.title}</button>)}
-        <button disabled={busy} onClick={() => void assignSelected(null)}>Make a new memory</button>
-      </div>}
       {action === "remove" && <button disabled={busy} onClick={() => void apply("remove", { project })}>Remove {allSelected.size} photos from this book</button>}
       {action === "trash" && <>
         <p>Removing these photos requires them to be clear of books and saved exports. You can restore a removal from Recently removed for 30 days.</p>
@@ -340,24 +360,43 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], memo
         </li>)}
       </ul> : <p>No recently removed photos.</p>}
     </details>}
-    {inspecting && <aside className="panel photo-inspector" role="dialog" aria-label="Photo details">
-      <div className="section-heading"><h2>Photo</h2><button type="button" className="quiet" onClick={closeInspector}>Close</button></div>
-      {selectedPhoto?.thumbnail && <img className="inspected-image" src={`/api/photos/${inspecting}/preview`} alt="" />}
-      {detail ? <>
-        <p>{detail.metadata.localDate ? dayLabel(detail.metadata.localDate) : detail.metadata.dateRange
-          ? `${dayLabel(detail.metadata.dateRange.start)} – ${dayLabel(detail.metadata.dateRange.end)}` : "Date unknown"}
-        {" · "}{detail.metadata.label || (detail.metadata.place ? "Camera location available" : "Place unknown")}</p>
-        {typeof detail.rating?.score === "number" && <p><strong>{detail.rating.score}/100</strong> · {String(detail.rating.positive ?? "Editorial rating")}</p>}
-        {selectedPhoto && <ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>}
-        <div className="photo-actions"><button className="quiet" onClick={() => { setSelection(toggleSelection(emptySelection(), focus)); setInspecting(null); setAction("date"); }}>Set date</button>
-          <button className="quiet" onClick={() => { setSelection(toggleSelection(emptySelection(), focus)); setInspecting(null); setAction("place"); }}>Set place</button></div>
-        <details><summary>Details</summary>
-          <p>{detail.name}{detail.width && ` · ${detail.width} × ${detail.height}`}</p>
-          {detail.metadata.times.map((time, index) => <p key={index}>{time.source} · {time.day}{time.offset && ` · ${time.offset}`}</p>)}
-          {detail.metadata.places.map((place, index) => <p key={index}>{place.source} · {place.latitude.toFixed(4)}, {place.longitude.toFixed(4)}</p>)}
-          {detail.projects.map((book) => <p key={book.id}><Link href={"/projects/" + book.id}>{book.title}</Link></p>)}
+    {selectedPhoto && <PhotoLightbox asset={selectedPhoto.id} available={selectedPhoto.thumbnail} returnFocus={lightboxOpener.current}
+      label={"Photo · " + dayLabel(selectedPhoto.day)} close={closeInspector}
+      previous={inspectedIndex > 0 ? () => openPhoto(visibleIds[inspectedIndex - 1]) : undefined}
+      next={inspectedIndex >= 0 && inspectedIndex < visibleIds.length - 1 ? () => openPhoto(visibleIds[inspectedIndex + 1]) : undefined}>
+      <div className="lightbox-tools">
+        <button className="icon-button" type="button" aria-label="Photo information" title="Photo information" aria-expanded={info} onClick={() => setInfo(!info)}><Info size={21} /></button>
+        {selectedPhoto.stackSize > 1 && <button className="icon-button" type="button" aria-label="Similar shots" title="Similar shots"
+          aria-expanded={stackOpen} onClick={() => setStackOpen(!stackOpen)}><Layers size={20} /></button>}
+      </div>
+      {stackOpen && <div className="lightbox-info" aria-label="Similar shots">
+        <PhotoStrip>{gallery.photos.filter((photo) => photo.stack === selectedPhoto.stack && photo.member === selectedPhoto.member).map((photo) =>
+          <button key={photo.id} className="suggestion-photo" aria-label={"View photo · " + dayLabel(photo.day)} aria-pressed={photo.id === selectedPhoto.id}
+            onClick={() => { setInspecting(photo.id); setDetail(null); setDetailsOpen(false); }}>
+            <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" />
+          </button>)}</PhotoStrip>
+      </div>}
+      {info && <aside className="lightbox-info" aria-label="Photo information">
+        <p>{dayLabel(selectedPhoto.day)} · {selectedPhoto.place || "Place unknown"}{selectedPhoto.score !== null && " · " + selectedPhoto.score + "/100"}</p>
+        <div className="photo-actions">
+          <button className="icon-button" aria-label="Change capture date" title="Change capture date" onClick={() => {
+            setSelection(toggleSelection(emptySelection(), selectedPhoto.id)); closeInspector(); setAction("date");
+          }}><CalendarDays size={19} /></button>
+          <button className="icon-button" aria-label="Change capture place" title="Change capture place" onClick={() => {
+            setSelection(toggleSelection(emptySelection(), selectedPhoto.id)); closeInspector(); setAction("place");
+          }}><MapPin size={19} /></button>
+        </div>
+        <details onToggle={(event) => setDetailsOpen(event.currentTarget.open)} open={detailsOpen}>
+          <summary>Details</summary>
+          {detail ? <>
+            <p>{detail.name}{detail.width && " · " + detail.width + " × " + detail.height}</p>
+            {detail.metadata.times.map((time, index) => <p key={index}>{time.source} · {time.day}{time.offset && " · " + time.offset}</p>)}
+            {detail.metadata.places.map((place, index) => <p key={index}>{place.source} · {place.latitude.toFixed(4)}, {place.longitude.toFixed(4)}</p>)}
+            {detail.projects.map((book) => <p key={book.id}><Link href={"/projects/" + book.id}>{book.title}</Link></p>)}
+            <ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>
+          </> : <p role="status">Opening details?</p>}
         </details>
-      </> : <p>Opening photo…</p>}
-    </aside>}
+      </aside>}
+    </PhotoLightbox>}
   </section>;
 }

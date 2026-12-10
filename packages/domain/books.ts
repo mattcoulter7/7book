@@ -91,7 +91,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     "SELECT id,location_confirmed FROM memory WHERE project=$1 AND included", [book.id]);
   const locations = new Map(storyStatus.map((item) => [item.id, item.location_confirmed]));
   for (const story of stories) {
-    if (!story.photos.length) issues.push(`Save photo picks or exclude “${story.title}”.`);
+    if (!story.photos.length) issues.push(`Pick photos or leave “${story.title}” out of the book.`);
     if (!story.description.trim() || !locations.get(story.id)) issues.push(`Add a story and confirm the place or mark it unknown in “${story.title}”.`);
   }
   if (pending.transferring) issues.push(`Finish or cancel ${pending.transferring} saved transfers before exporting.`);
