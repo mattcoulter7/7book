@@ -5,6 +5,7 @@ import { normalizeMetadata } from "@7book/clustering/metadata";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { newMemory } from "./memory-grouping";
+import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
@@ -26,32 +27,16 @@ export async function readBoard(owner: string, project: string): Promise<{ revis
     tray: byMemory.get(null) ?? [] };
 }
 
-const destination = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("memory"), memory: id }),
-  z.object({ kind: z.literal("new"), before: id.nullable() }),
-  z.object({ kind: z.literal("tray") }),
-]);
+const memoryDestination = z.object({ kind: z.literal("memory"), memory: id });
+const newDestination = z.object({ kind: z.literal("new"), before: id.nullable() });
+const addDestination = z.discriminatedUnion("kind", [memoryDestination, newDestination]);
+const destination = z.discriminatedUnion("kind", [memoryDestination, newDestination, z.object({ kind: z.literal("tray") })]);
 export const boardAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("move"), revision, request: id, from: id.nullable(), assets: ids, target: destination }),
+  z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination }),
   z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable() }),
   z.object({ op: z.literal("undo"), change: id }),
 ]);
-type Before = { memories: { id: string; hero: string | null; selection_accepted: boolean; protected: boolean }[];
-  positions: { id: string; position: number }[]; items: unknown[]; picks: unknown[]; stacks: unknown[]; exceptions: unknown[];
-  photos: string[]; created?: string };
-
-async function capture(tx: Tx, project: string, memories: string[], photos: string[]): Promise<Before> {
-  const [{ rows: active }, { rows: positions }, { rows: items }, { rows: picks }, { rows: stacks }, { rows: exceptions }] = await Promise.all([
-    tx.query("SELECT id,hero,selection_accepted,protected FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, memories]),
-    tx.query("SELECT id,position FROM memory WHERE project=$1 ORDER BY position,start_date NULLS LAST,id", [project]),
-    tx.query("SELECT * FROM memory_asset WHERE project=$1 AND memory=ANY($2::uuid[])", [project, memories]),
-    tx.query("SELECT * FROM selection_item WHERE memory=ANY($1::uuid[])", [memories]),
-    tx.query("SELECT * FROM stack_override WHERE memory=ANY($1::uuid[])", [memories]),
-    tx.query("SELECT * FROM clustering_exception WHERE project=$1 AND asset=ANY($2::uuid[])", [project, photos]),
-  ]);
-  return { memories: active, positions, items, picks, stacks, exceptions, photos };
-}
-
 async function positions(tx: Tx, project: string, order: string[]) {
   await tx.query(`UPDATE memory m SET position=new.pos::int,revision=revision+1 FROM unnest($2::uuid[]) WITH ORDINALITY new(id,pos)
     WHERE m.project=$1 AND m.id=new.id AND m.position<>new.pos`, [project, order]);
@@ -68,9 +53,9 @@ export async function editBoard(owner: string, project: string, action: z.infer<
   return transaction(async (tx) => {
     const current = await lockProject(tx, owner, project);
     if (action.op === "undo") {
-      const { rows: [change] } = await tx.query<{ before_state: Before; after_revision: number; undone: boolean }>(
+      const { rows: [change] } = await tx.query<{ before_state: BoardBefore; after_revision: number; undone: boolean }>(
         "SELECT before_state,after_revision,undone FROM board_change WHERE id=$1 AND owner=$2 AND project=$3 FOR UPDATE", [action.change, owner, project]);
-      if (!change || change.undone || current.revision !== change.after_revision) throw new BookError("UNDO_STALE", "The book changed after that move. The newer edits have been kept.", 409);
+      if (!change || change.undone || current.revision !== change.after_revision) throw new BookError("UNDO_STALE", "The book has newer changes. Those edits have been kept.", 409);
       const before = change.before_state;
       const affected = [...before.memories.map((item) => item.id), ...(before.created ? [before.created] : [])];
       await tx.query("UPDATE memory SET hero=NULL WHERE id=ANY($1::uuid[])", [affected]);
@@ -81,6 +66,13 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(before.picks)]);
       await tx.query("INSERT INTO stack_override SELECT * FROM jsonb_populate_recordset(NULL::stack_override,$1::jsonb)", [JSON.stringify(before.stacks)]);
       await tx.query("INSERT INTO clustering_exception SELECT * FROM jsonb_populate_recordset(NULL::clustering_exception,$1::jsonb)", [JSON.stringify(before.exceptions)]);
+      if (before.attachments?.length) {
+        await tx.query(`UPDATE project_asset pa SET included=false,imported_at=prior.imported_at
+          FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,imported_at timestamptz)
+          WHERE pa.project=$1 AND pa.asset=prior.asset AND prior.imported_at IS NOT NULL`, [project, JSON.stringify(before.attachments)]);
+        const newAssets = before.attachments.filter(({ imported_at }) => !imported_at).map(({ asset }) => asset);
+        await tx.query("DELETE FROM project_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, newAssets]);
+      }
       for (const memory of before.memories) await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=$4,
         revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,stack_revision=stack_revision+1
         WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected]);
@@ -94,10 +86,11 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       [action.request, project, owner]);
     if (old) return old.result;
     if (current.revision !== action.revision) throw new BookError("BOARD_CHANGED", "The board changed. Try the move on the refreshed board.", 409);
-    const requested = action.op === "move" && action.target.kind === "memory" ? action.target.memory : null;
-    const changed = action.op === "move" ? [...new Set([action.from, requested].filter((value): value is string => Boolean(value)))] : [];
-    const assets = action.op === "move" ? [...new Set(action.assets)] : [];
-    const before = await capture(tx, project, changed, assets);
+    const requested = action.op !== "order" && action.target.kind === "memory" ? action.target.memory : null;
+    const source = action.op === "move" ? action.from : null;
+    const changed = [...new Set([source, requested].filter((value): value is string => Boolean(value)))];
+    const assets = action.op === "order" ? [] : [...new Set(action.assets)];
+    const before = await captureBoardChange(tx, project, changed, assets);
     if (before.memories.length !== changed.length) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
     const order = before.positions.map((memory) => memory.id);
     let target: string | null = null;
@@ -106,6 +99,17 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       if (action.memory !== action.before) await positions(tx, project, positionBefore(order, action.memory, action.before));
     } else {
       target = requested;
+      if (action.op === "add") {
+        const { rows } = await tx.query<{ asset: string; imported_at: string | null }>(`SELECT a.id AS asset,pa.imported_at::text
+          FROM asset a LEFT JOIN project_asset pa ON pa.project=$2 AND pa.asset=a.id
+          WHERE a.owner=$1 AND a.id=ANY($3::uuid[]) AND a.state='ready' AND a.deleted_at IS NULL AND NOT coalesce(pa.included,false)
+          ORDER BY a.id FOR KEY SHARE OF a`,
+        [owner, project, assets]);
+        if (rows.length !== assets.length) throw new BookError("LIBRARY_CHANGED", "Some photos are already in this book or are unavailable.", 409);
+        before.attachments = rows;
+        await tx.query(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
+          ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included`, [project, owner, assets]);
+      }
       if (action.target.kind === "new") {
         target = await newMemory(tx, project);
         before.created = target;
@@ -124,13 +128,12 @@ export async function editBoard(owner: string, project: string, action: z.infer<
               label, place?.latitude ?? null, place?.longitude ?? null]);
         }
       }
-      await movePhotos(tx, project, assets, target, action.from ?? undefined);
+      await movePhotos(tx, project, assets, target, source ?? undefined);
     }
     await touchBook(tx, project);
     const result = { change: action.request, revision: current.revision + 1, memory: target,
-      message: action.op === "order" ? "Spread moved." : target ? "Photos moved." : "Photos returned to Unsorted." };
-    await tx.query("INSERT INTO board_change(id,project,owner,before_state,after_revision,result) VALUES ($1,$2,$3,$4,$5,$6)",
-      [action.request, project, owner, before, result.revision, result]);
+      message: action.op === "order" ? "Spread moved." : action.op === "add" ? "Photos added to the memory." : target ? "Photos moved." : "Photos returned to Unsorted." };
+    await saveBoardChange(tx, owner, project, before, result);
     return result;
   });
 }

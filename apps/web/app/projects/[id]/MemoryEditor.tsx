@@ -2,12 +2,13 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { InlineField, MemoryChips, MemoryStory, memorySave } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
 import { useWorkspace } from "./workspace-client";
+import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 const dimensionLabels = { impact: "Visual impact", composition: "Composition", lightColour: "Light & colour",
@@ -45,10 +46,13 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const [compare, setCompare] = useState<string[]>([]);
   const [moving, setMoving] = useState("");
   const [notice, setNotice] = useState("");
+  const [undo, setUndo] = useState<string | null>(null);
   const { busy, error, mutate } = useWorkspace(project);
   const baseline = { picks: initial.picks, hero: memory.hero, revision: memory.revision };
   const selection = draftPicks ?? (memory.selection_accepted ? baseline : { ...baseline, picks: suggestion.picks, hero: suggestion.hero });
   const hero = photos.find((photo) => photo.id === selection.hero);
+  const heroImage = useRef<HTMLImageElement>(null);
+  useEffect(() => playMemoryNavigation(project, "detail", () => heroImage.current), [project, memory.id]);
   const suggestionsChanged = JSON.stringify(initial.picks) !== JSON.stringify(suggestion.picks);
   const stackGroups = Array.from(Map.groupBy(photos, (photo) => photo.stack).values()).filter((group) => group.length > 1);
   const ordered = sort === "score" ? [...photos].sort((a, b) => (b.assessment?.score ?? -1) - (a.assessment?.score ?? -1)) : photos;
@@ -77,7 +81,11 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     change(next);
   }
   function edit(input: unknown, message: string, after?: () => void) {
-    void mutate({ type: "memory", memory: memory.id, input }, () => { setNotice(message); after?.(); });
+    void mutate({ type: "memory", memory: memory.id, input }, (result) => {
+      setUndo(result.change ?? null);
+      setNotice(message);
+      after?.();
+    });
   }
   function move(merge = false) {
     if (moving && compare.length) edit({ op: "move", revision: memory.revision, assets: compare, to: moving === "new" ? null : moving, merge },
@@ -85,9 +93,11 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   }
 
   return <div className="workspace-content">
-    <div className="photo-actions"><Link className="quiet" href={back}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link></div>
+    <div className="photo-actions"><Link className="quiet" href={back} onNavigate={() => {
+      if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
+    }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link></div>
     <section className={`memory-hero accent-${memory.accent % 4}`}>
-      {hero && <Image src={`/api/photos/${hero.id}/preview`} width={1100} height={520} alt={hero.name} priority unoptimized />}
+      {hero && <Image ref={heroImage} src={`/api/photos/${hero.id}/preview`} width={1100} height={520} alt={hero.name} priority unoptimized />}
       <div><InlineField kind="title" value={memory.title} revision={memory.revision} storageKey={`7book-draft-${memory.id}-title`}
         save={async (text, expected) => { const next = await memorySave(project, memory.id, "title")(text, expected); router.refresh(); return next; }} />
         <MemoryChips project={project} detail={initial} />
@@ -205,12 +215,16 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     </section>
     <MemoryStory project={project} detail={initial} />
     <div className="editor-footer">
-      <Link className="quiet" href={back}>Return</Link>
+      <Link className="quiet" href={back} onNavigate={() => {
+        if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
+      }}>Return</Link>
       <button type="button" disabled={busy || (!draftPicks && memory.selection_accepted)} onClick={() => edit({ op: "selection", fields: {
         revision: selection.revision, picks: selection.picks, hero: selection.hero,
       } }, "Photo picks saved.", () => setDraftPicks(null))}>Save {selection.picks.length} picks</button>
       {draftPicks && <button type="button" className="quiet" onClick={() => setDraftPicks(null)}>Reset picks</button>}
       {(error || notice) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
+      {undo && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board", input: { op: "undo", change: undo } },
+        (result) => { setUndo(null); setNotice(result.message); setDraftPicks(null); })}>Undo stack change</button>}
     </div>
   </div>;
 }

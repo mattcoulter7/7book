@@ -9,6 +9,7 @@ import { readBoard } from "@7book/domain/board";
 import { readAccountGallery } from "@7book/domain/account-gallery";
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
+import { changeBookArchive } from "../../actions";
 import { BookPhotos } from "./BookPhotos";
 import { MemoryBoard } from "./MemoryBoard";
 import { PhotoGallery } from "../../PhotoGallery";
@@ -66,5 +67,11 @@ export default async function ProjectPage({ params, searchParams }: {
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page} zoom={query.zoom === "1"} />}
+    {view === "book" && <details className="workspace-section"><summary>Book settings</summary>
+      <form className="form-stack" action={changeBookArchive.bind(null, project.id, true)}>
+        <p>Archive this book from My books. Its photos stay in your library and you can restore the book later.</p>
+        <button className="quiet">Archive book</button>
+      </form>
+    </details>}
   </>;
 }

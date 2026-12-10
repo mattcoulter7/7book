@@ -4,12 +4,13 @@ import versions from "../../models.lock.json";
 import { BookError } from "@7book/contracts";
 import { uploadLifetimeMs } from "@7book/contracts/photos";
 import { pool, transaction } from "@7book/db";
-import { immutableOriginal, storagePath } from "@7book/storage";
+import { checksum, immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { directoryName, reconcileSidecars } from "./metadata";
+import { directoryName, extractorVersion, reconcileSidecars } from "./metadata";
+import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 
 export const photoStaging = "uploads";
@@ -71,9 +72,12 @@ async function completeUpload(task: IngestionTask, upload: string) {
     return;
   }
 
-  const original = await immutableOriginal(session.owner, staged);
+  const sha = await checksum(staged);
   await transaction(async (tx) => {
     if (!await lockIngestionTask(tx, task)) return;
+    await lockOriginal(tx, session.owner, sha);
+    await clearPendingPurge(tx, session.owner, sha);
+    const original = await immutableOriginal(session.owner, staged, sha);
     const { rows: [asset] } = await tx.query<{ id: string; state: string }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL
       RETURNING id,state`, [session.owner, original.sha, original.key, session.bytes, session.name]);
@@ -147,9 +151,9 @@ async function preparePhoto(task: IngestionTask, id: string) {
     const saved = await tx.query(`UPDATE asset SET state='ready',mime=$2,width=$3,height=$4,issue=NULL
       WHERE id=$1 AND state='queued' AND deleted_at IS NULL`, [id, photo.mime, photo.width, photo.height]);
     if (saved.rowCount) {
-      await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES ($1,2,$2,$3,$4)
-        ON CONFLICT (asset) DO UPDATE SET extractor_version=2,raw=excluded.raw,technical=excluded.technical,normalized=excluded.normalized`,
-      [id, photo.metadata, photo.technical, normalizeMetadata(photo.metadata)]);
+      await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (asset) DO UPDATE SET extractor_version=excluded.extractor_version,raw=excluded.raw,technical=excluded.technical,normalized=excluded.normalized`,
+      [id, extractorVersion, photo.metadata, photo.technical, normalizeMetadata(photo.metadata)]);
       const { rows: names } = await tx.query<{ batch: string; directory: string }>(
         "SELECT DISTINCT batch,directory FROM imported_photo_name WHERE asset=$1 ORDER BY batch,directory", [id]);
       for (const name of names) await reconcileSidecars(tx, name.batch, asset.owner, name.directory);

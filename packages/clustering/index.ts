@@ -24,7 +24,7 @@ export function interpret(raw: Record<string, unknown>, overrides: Record<string
   if (normalized.dateConflict) reasons.push("Review conflicting dates");
   let at = normalized.instant ? Date.parse(normalized.instant) : NaN;
   if (!Number.isFinite(at)) {
-    if (!wall) reasons.push(day ? "Only the capture day is known" : "Missing capture time");
+    if (!wall) reasons.push(day ? "Only the capture day is known" : normalized.dateRange ? "Only a date range is known" : "Missing capture time");
     else if (!confirmed) reasons.push("Confirm the camera timezone");
     else {
       try {

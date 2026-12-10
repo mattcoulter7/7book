@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { account } from "@7book/domain/auth";
-import { listProjects } from "@7book/domain/projects";
+import { listArchivedProjects, listProjects } from "@7book/domain/projects";
 import { readBook } from "@7book/domain/books";
 import { PrintPage } from "../../../packages/book/PrintPage";
-import { makeBook } from "./actions";
+import { changeBookArchive, makeBook } from "./actions";
 import { AccountHeader } from "./AccountHeader";
 import { ProfileForm } from "./ProfileForm";
 import { TimezoneSelect } from "./TimezoneSelect";
@@ -32,6 +32,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     </section> : <>
       <section className="panel dashboard">
         <h1>My books</h1>
+        {project === "archived" && <p role="status">Book archived. Its photos are still in your library.</p>}
         <form className="create" action={makeBook}>
           <input type="hidden" name="requestKey" value={randomUUID()} />
           <label>Book title<input name="title" required maxLength={200} placeholder="Give your book a name" /></label>
@@ -41,8 +42,20 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         </form>
       </section>
       <Projects owner={user.id} />
+      <ArchivedBooks owner={user.id} />
     </>}
   </>;
+}
+
+async function ArchivedBooks({ owner }: { owner: string }) {
+  const archived = await listArchivedProjects(owner);
+  return archived.length ? <details className="panel"><summary>Archived books</summary>
+    <ul className="activity-list">{archived.map((project) => <li key={project.id}>
+      <form className="photo-actions" action={changeBookArchive.bind(null, project.id, false)}>
+        <strong>{project.title}</strong><button className="quiet">Restore</button>
+      </form>
+    </li>)}</ul>
+  </details> : null;
 }
 
 async function Projects({ owner }: { owner: string }) {

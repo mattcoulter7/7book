@@ -1,11 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids } from "@7book/contracts";
-import { pool, transaction } from "@7book/db";
+import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
 import { editLibrary } from "./library";
 import { lockProject, touchBook } from "./memories";
 import { refreshMetadata, regroupAsset } from "./metadata";
+import { queueGrouping } from "./memory-grouping";
+import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -28,7 +31,7 @@ type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "confl
 };
 
 export async function readAccountGallery(owner: string, project?: string, excludeAttached = false) {
-  if (project && !(await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2", [project, owner])).rowCount) {
+  if (project && !(await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL", [project, owner])).rowCount) {
     throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   }
   const { rows } = await pool.query<GalleryRow>(`SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,
@@ -50,7 +53,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,kind FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) editorial ON true
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text) AS projects FROM project_asset f JOIN project p ON p.id=f.project
-      WHERE f.asset=a.id AND f.included AND NOT p.library_import) uses ON true
+      WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
     ORDER BY a.id LIMIT 20001`, [owner, project ?? null, excludeAttached, lock.preprocessingVersion]);
   function step(cached: boolean, state: string | null, attempt: number | null, earlier = false): Status {
@@ -63,7 +66,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   const result: GalleryPhoto[] = rows.slice(0, 20_000).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
     return { id: row.id, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
-      state: row.state, needsDate: !meta.localDate, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.state === "failed" ? "failed" : "pending" },
         { label: "Finding dates and places", state: row.prepared ? "done" : row.state === "failed" ? "failed" : "pending" },
@@ -75,32 +78,85 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   return { photos: result, truncated: rows.length > 20_000 };
 }
 
-export async function inspectAsset(owner: string, asset: string) {
+export async function inspectAsset(owner: string, asset: string, project?: string) {
   const { rows: [row] } = await pool.query<{ name: string; width: number | null; height: number | null;
     raw: Record<string, unknown>; rating: Record<string, unknown> | null; projects: { id: string; title: string }[];
-    state: string }>(`SELECT a.name,a.width,a.height,a.state,m.raw,r.result AS rating,
+    state: string; overrides: Record<string, unknown> | null }>(`SELECT a.name,a.width,a.height,a.state,m.raw,r.result AS rating,scope.overrides,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',p.title)) FROM project_asset pa JOIN project p ON p.id=pa.project
-        WHERE pa.asset=a.id AND pa.included AND NOT p.library_import),'[]') AS projects
+        WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
+    LEFT JOIN project_asset scope ON scope.project=$3 AND scope.asset=a.id AND scope.owner=$1 AND scope.included
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id ORDER BY created_at DESC LIMIT 1) r ON true
-    WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset]);
+    WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset, project ?? null]);
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
-  const { raw, ...rest } = row;
-  return { ...rest, metadata: normalizeMetadata(raw ?? {}) };
+  const { raw, overrides, ...rest } = row;
+  return { ...rest, metadata: normalizeMetadata(raw ?? {}, overrides ?? {}) };
 }
 
+const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
 export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("attach"), project: id, assets: ids }),
   z.object({ op: z.literal("remove"), project: id, assets: ids }),
   z.object({ op: z.literal("undoAttach"), project: id, assets: ids, revision: z.number().int().positive() }),
-  z.object({ op: z.literal("correct"), assets: ids, fields: z.object({
-    day: z.iso.date().optional(), placeLabel: z.string().trim().max(100).optional(),
+  z.object({ op: z.literal("undoCorrection"), change: id }),
+  z.object({ op: z.literal("trash"), assets: ids }),
+  z.object({ op: z.literal("undoTrash"), change: id }),
+  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
+    day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
-  }).refine((value) => (value.latitude === undefined) === (value.longitude === undefined)) }),
+  }).refine((value) => !(value.day && value.dateRange) && Object.keys(value).length > 0
+    && (value.latitude === undefined) === (value.longitude === undefined)
+    && (value.latitude === null) === (value.longitude === null)) }),
 ]);
+
+type Correction = Record<string, unknown>;
+type PhotoChange = { asset: string; before: Correction; after: Correction };
+
+async function lockPhotoCorrections(tx: Tx, owner: string, assets: string[], project: string | null) {
+  if (project) await lockProject(tx, owner, project);
+  const { rows } = project
+    ? await tx.query<{ asset: string; value: Correction }>(`SELECT pa.asset,pa.overrides AS value FROM project_asset pa
+        JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.state='ready' AND a.deleted_at IS NULL
+        WHERE pa.project=$3 AND pa.owner=$1 AND pa.included AND pa.asset=ANY($2::uuid[]) ORDER BY pa.asset FOR UPDATE OF pa`, [owner, assets, project])
+    : await tx.query<{ asset: string; value: Correction }>(`SELECT a.id AS asset,md.corrections AS value FROM asset a JOIN asset_metadata md ON md.asset=a.id
+        WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.state='ready' AND a.deleted_at IS NULL ORDER BY a.id FOR UPDATE OF a,md`, [owner, assets]);
+  if (rows.length !== assets.length) throw new BookError("PHOTO_UNAVAILABLE", "Some photos are still being prepared or were removed.", 409);
+  return rows;
+}
+
+async function writePhotoCorrections(tx: Tx, owner: string, project: string | null, photos: PhotoChange[], undo = false) {
+  for (const { asset, before, after } of photos) {
+    const fields = undo ? before : after;
+    if (project) {
+      await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2", [project, asset, fields]);
+      await queueGrouping(tx, project, asset);
+    } else {
+      await refreshMetadata(tx, asset, {}, fields);
+      await regroupAsset(tx, asset, owner);
+    }
+  }
+  if (project) await touchBook(tx, project);
+}
 
 export async function updateGallery(owner: string, raw: unknown) {
   const data = galleryAction.parse(raw);
+  if (data.op === "trash") return trashLibraryPhotos(owner, data.assets);
+  if (data.op === "undoTrash") return undoLibraryRemoval(owner, data.change);
+  if (data.op === "undoCorrection") {
+    return transaction(async (tx) => {
+      const { rows: [record] } = await tx.query<{ project: string | null; photos: PhotoChange[] }>(`SELECT project,photos
+        FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL FOR UPDATE`, [data.change, owner]);
+      if (!record) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
+      const current = await lockPhotoCorrections(tx, owner, record.photos.map(({ asset }) => asset), record.project);
+      const values = new Map(current.map(({ asset, value }) => [asset, value]));
+      if (record.photos.some(({ asset, after }) => !isDeepStrictEqual(values.get(asset), after))) {
+        throw new BookError("UNDO_STALE", "These photos have newer corrections. Those edits have been kept.", 409);
+      }
+      await writePhotoCorrections(tx, owner, record.project, record.photos, true);
+      await tx.query("UPDATE photo_metadata_change SET undone_at=now() WHERE id=$1", [data.change]);
+      return { undone: true };
+    });
+  }
   if (data.op === "undoAttach") {
     await transaction(async (tx) => {
       const current = await lockProject(tx, owner, data.project);
@@ -117,14 +173,16 @@ export async function updateGallery(owner: string, raw: unknown) {
   if (data.op !== "correct") {
     return editLibrary(owner, data.project, { op: data.op, assets: data.assets });
   }
-  await transaction(async (tx) => {
+  return transaction(async (tx) => {
     const assets = [...new Set(data.assets)].sort();
-    const owned = await tx.query(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[]) AND state='ready'
-      AND deleted_at IS NULL ORDER BY id FOR UPDATE`, [owner, assets]);
-    if (owned.rowCount !== assets.length) throw new BookError("PHOTO_UNAVAILABLE", "Some photos are still being prepared or were removed.");
-    for (const asset of assets) {
-      await refreshMetadata(tx, asset, { }, data.fields);
-      await regroupAsset(tx, asset, owner);
-    }
+    const project = data.project ?? null;
+    const current = await lockPhotoCorrections(tx, owner, assets, project);
+    const { day, dateRange, ...place } = data.fields;
+    const applied = day || dateRange ? { ...place, capture: null, day: day ?? null, dateRange: dateRange ?? null } : place;
+    const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
+    await writePhotoCorrections(tx, owner, project, photos);
+    const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",
+      [owner, project, JSON.stringify(photos)]);
+    return { change: record.id };
   });
 }

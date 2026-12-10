@@ -39,6 +39,9 @@ try {
             try {
                 if ($writers.Count) { Invoke-Compose stop @writers }
                 Invoke-Compose run --rm --no-deps backup-files backup
+                if (Test-Path -LiteralPath ".local/backups/$env:SEVEN_BACKUP_NAME/objects.required") {
+                    Invoke-Compose run --rm --no-deps --user 0:0 ops npm run ops -- backup-objects
+                }
             } finally {
                 if ($writers.Count) { Invoke-Compose start @writers }
             }
@@ -55,6 +58,14 @@ try {
             if ($writers.Count) { throw 'Restore requires the application and authentik services to be stopped.' }
             $env:SEVEN_BACKUP_NAME = $BackupName
             Invoke-Compose up -d --wait db auth-db
+            if (Test-Path -LiteralPath ".local/backups/$BackupName/objects.required") {
+                Invoke-Compose run --rm --no-deps backup-files verify-restore
+                if (@(Invoke-Compose config --services) -contains 'object-init') {
+                    Invoke-Compose up -d objects
+                    Invoke-Compose run --rm --no-deps object-init
+                }
+                Invoke-Compose run --rm --no-deps --user 0:0 ops npm run ops -- restore-objects
+            }
             Invoke-Compose run --rm --no-deps backup-files restore
             Start-Book
         }

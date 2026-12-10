@@ -14,7 +14,10 @@ async function migrate() {
       if (existing) {
         if (existing.checksum !== checksum) {
           const windowsChecksum = createHash("sha256").update(sql.replace(/\n/g, "\r\n")).digest("hex");
-          if (existing.checksum !== windowsChecksum) throw new Error("Changed applied migration " + name);
+          // An early Wave 3 build shipped this migration with one additional trailing newline.
+          const earlyWaveThree = name === "007_wave_three_blocked_processing.sql"
+            && existing.checksum === createHash("sha256").update(sql + "\n").digest("hex");
+          if (existing.checksum !== windowsChecksum && !earlyWaveThree) throw new Error("Changed applied migration " + name);
           await tx.query("UPDATE schema_migration SET checksum=$2 WHERE name=$1", [name, checksum]);
         }
         continue;

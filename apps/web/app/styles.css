@@ -248,6 +248,9 @@ details > summary { width: fit-content; }
 .board-new.over, .board-memory.over, .board-tray.over, .insertion.over { outline: 2px solid var(--ink); box-shadow: 4px 4px 0 var(--coral); }
 .insertion { background: var(--paper); border: 1px dashed var(--ink); border-radius: 10px; margin-bottom: 5px; font-size: .86rem; }
 .board-cards { gap: 14px; }
+.board-with-library { display: grid; grid-template-columns: minmax(310px, 1fr) minmax(0, 1.65fr); align-items: start; gap: 16px; }
+.board-with-library > * { min-width: 0; }
+@media (max-width: 1050px) { .board-with-library { grid-template-columns: minmax(0, 1fr); } }
 .board-cards .board-heading { align-items: flex-start; flex-wrap: wrap; }
 .board-cards .board-title { flex-basis: 100%; }
 .board-cards .board-title img { height: 138px; margin-bottom: 9px; object-fit: cover; }

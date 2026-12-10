@@ -1,7 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { pool, transaction } from "../packages/db";
 import { OllamaVision } from "../packages/ai";
-import { copyBlobs } from "./blob-ops";
+import { checkpointBlobs, copyBlobs } from "./blob-ops";
+import { reextractMetadata } from "../packages/domain/metadata";
+import { id } from "../packages/contracts";
+import { collectTrash } from "../packages/domain/asset-lifecycle";
 
 const issuer = process.env.AUTH_ISSUER ?? "http://auth.7book.localhost:8080/application/o/7book/";
 const authority = new URL(issuer).origin;
@@ -99,6 +102,26 @@ async function run() {
   switch (process.argv[2] ?? "doctor") {
     case "doctor": return doctor();
     case "blobs": return copyBlobs(process.argv.includes("--copy"));
+    case "backup-objects": return checkpointBlobs(false);
+    case "restore-objects": return checkpointBlobs(true);
+    case "photo-trash": {
+      const limit = Number(process.argv[3] ?? 20);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Choose a batch size between 1 and 100.");
+      const report = await collectTrash(limit, process.argv.includes("--purge"));
+      console.log(JSON.stringify(report));
+      if (report.failed) process.exitCode = 1;
+      return;
+    }
+    case "metadata": {
+      const limit = Number(process.argv[3] ?? 20);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Choose a batch size between 1 and 100.");
+      const cursor = process.argv.find((argument) => argument.startsWith("--after="));
+      const after = cursor ? id.parse(cursor.slice(8)) : null;
+      const report = await reextractMetadata(limit, after, process.argv.includes("--write"));
+      console.log(JSON.stringify(report));
+      if (report.failed) process.exitCode = 1;
+      return;
+    }
     case "processing": {
       const { rows } = await pool.query("SELECT kind,state,count(*)::int AS count,min(created_at) AS oldest FROM processing_task GROUP BY kind,state ORDER BY kind,state");
       console.table(rows);

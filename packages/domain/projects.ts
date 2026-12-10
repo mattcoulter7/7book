@@ -14,11 +14,24 @@ const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,
   FROM project p WHERE p.owner=$1`;
 
 export async function listProjects(owner: string) {
-  return (await pool.query<Project>(selectProject + " AND NOT p.library_import ORDER BY p.updated_at DESC,p.id", [owner])).rows;
+  return (await pool.query<Project>(selectProject + " AND NOT p.library_import AND p.archived_at IS NULL ORDER BY p.updated_at DESC,p.id", [owner])).rows;
 }
 
 export async function getProject(owner: string, id: string) {
-  return (await pool.query<Project>(selectProject + " AND p.id=$2", [owner, id])).rows[0] ?? null;
+  return (await pool.query<Project>(selectProject + " AND p.id=$2 AND p.archived_at IS NULL", [owner, id])).rows[0] ?? null;
+}
+
+export async function listArchivedProjects(owner: string) {
+  const { rows } = await pool.query<{ id: string; title: string }>(`SELECT id,title FROM project
+    WHERE owner=$1 AND NOT library_import AND archived_at IS NOT NULL ORDER BY archived_at DESC,id`, [owner]);
+  return rows;
+}
+
+export async function archiveProject(owner: string, project: string, archive: boolean) {
+  const result = await pool.query(`UPDATE project SET archived_at=CASE WHEN $3 THEN now() ELSE NULL END,
+    updated_at=now(),revision=revision+1 WHERE id=$1 AND owner=$2 AND NOT library_import AND ((archived_at IS NULL)=$3)`,
+  [project, owner, archive]);
+  return Boolean(result.rowCount);
 }
 
 export async function saveProfile(owner: string, input: unknown) {

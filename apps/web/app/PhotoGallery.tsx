@@ -24,8 +24,12 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], memoryTargets, assign, onPhotoDrag, consumed }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[];
+  memoryTargets?: { id: string; title: string }[];
+  assign?: (assets: string[], memory: string | null) => Promise<boolean>;
+  onPhotoDrag?: (dragging: boolean) => void;
+  consumed?: string[];
 }) {
   const [gallery, setGallery] = useState(initial);
   const [selection, setSelection] = useState(emptySelection);
@@ -34,7 +38,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
   const [day, setDay] = useState("");
   const [membership, setMembership] = useState("");
   const [targetBook, setTargetBook] = useState(project ?? "");
-  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | null>(null);
+  const [action, setAction] = useState<"attach" | "assign" | "date" | "place" | "remove" | "trash" | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
   const [detail, setDetail] = useState<Inspector | null>(null);
   const [focus, setFocus] = useState("");
@@ -42,7 +46,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [undo, setUndo] = useState<{ project: string; assets: string[]; revision: number } | null>(null);
+  const [removed, setRemoved] = useState<{ id: string; count: number; removed_at: string }[] | null>(null);
+  const [undo, setUndo] = useState<{ op: "undoAttach"; project: string; assets: string[]; revision: number }
+    | { op: "undoCorrection" | "undoTrash"; change: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const photoButtons = useRef(new Map<string, HTMLButtonElement>());
   const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}) }), [project, reuse]);
@@ -53,12 +59,40 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
       if (response.ok && !signal?.aborted) setGallery(await response.json());
     } catch {}
   }
+
+  async function loadRemoved() {
+    try {
+      const response = await fetch("/api/library?removed=1", { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      setRemoved(await response.json());
+    } catch { setError("Could not open recently removed photos."); }
+  }
+
+  async function restoreRemoved(change: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await libraryMutation({ op: "undoTrash", change });
+      setUndo(null);
+      setNotice("Photos restored to your library.");
+      await Promise.all([refresh(), loadRemoved()]);
+    } catch (error) { setError(error instanceof Error ? error.message : "Could not restore the photos."); }
+    finally { setBusy(false); }
+  }
   useEffect(() => {
     const cancel = new AbortController();
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(cancel.signal); }, 6000);
     return () => { cancel.abort(); window.clearInterval(timer); };
   }, [query]);
   useEffect(() => { setGallery(initial); }, [initial]);
+  useEffect(() => {
+    if (!consumed) return;
+    const ids = new Set(consumed);
+    setGallery((current) => ({ ...current, photos: current.photos.filter((photo) => !ids.has(photo.id)) }));
+    setSelection((current) => ({ base: new Set([...current.base].filter((id) => !ids.has(id))),
+      range: new Set([...current.range].filter((id) => !ids.has(id))), anchor: current.anchor && !ids.has(current.anchor) ? current.anchor : null }));
+    if (!ids.size) void refresh();
+  }, [consumed]);
   useEffect(() => {
     if (!scroll.current) return;
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
@@ -69,12 +103,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
     if (!inspecting) return;
     const abort = new AbortController();
     setDetail(null);
-    fetch("/api/library?asset=" + inspecting, { signal: abort.signal }).then(async (response) => {
+    fetch("/api/library?asset=" + inspecting + (project && !reuse ? "&project=" + project : ""), { signal: abort.signal }).then(async (response) => {
       if (response.ok) setDetail(await response.json());
       else setError("Could not open this photo.");
     }).catch(() => {});
     return () => abort.abort();
-  }, [inspecting]);
+  }, [inspecting, project, reuse]);
 
   const allSelected = useMemo(() => selectedIds(selection), [selection]);
   const visible = useMemo(() => gallery.photos.filter((photo) => (!day || photo.day === day)
@@ -126,16 +160,30 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
     setBusy(true);
     setError("");
     try {
-      const response = await libraryMutation({ op, assets: ids, ...extras });
+      const response = await libraryMutation({ op, assets: ids, ...(op === "correct" && project && !reuse ? { project } : {}), ...extras });
       if (op === "attach" && Array.isArray(response.assets) && response.assets.length && typeof response.revision === "number") {
-        setUndo({ project: String(extras.project), assets: response.assets, revision: response.revision });
-      }
-      setNotice(op === "attach" ? "Photos added to the book." : op === "remove" ? "Photos removed from this book." : "Photo details saved.");
+        setUndo({ op: "undoAttach", project: String(extras.project), assets: response.assets, revision: response.revision });
+      } else if (op === "correct" && typeof response.change === "string") {
+        setUndo({ op: "undoCorrection", change: response.change });
+      } else if (op === "trash" && typeof response.change === "string") {
+        setUndo({ op: "undoTrash", change: response.change });
+      } else setUndo(null);
+      setNotice(op === "attach" ? "Photos added to the book." : op === "remove" ? "Photos removed from this book."
+        : op === "trash" ? "Photos moved out of your library." : "Photo details saved.");
       clear();
       setInspecting(null);
       await refresh();
+      if (op === "trash" && removed) await loadRemoved();
     } catch (error) { setError(error instanceof Error ? error.message : "Could not save the change."); }
     finally { setBusy(false); }
+  }
+
+  async function assignSelected(memory: string | null) {
+    if (!assign || busy) return;
+    setBusy(true);
+    try {
+      if (await assign([...allSelected], memory)) { clear(); await refresh(); }
+    } finally { setBusy(false); }
   }
 
   return <section className="workspace-section wave-gallery" aria-label={reuse ? "Choose reusable photos" : "Photos"}
@@ -160,7 +208,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
     {gallery.truncated && <p>Showing up to 20,000 photos.</p>}
     {notice && <p role="status">{notice} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
-      try { await libraryMutation({ op: "undoAttach", ...undo }); setUndo(null); setNotice("Added photos removed from the book."); await refresh(); }
+      try {
+        await libraryMutation(undo);
+        setNotice(undo.op === "undoAttach" ? "Added photos removed from the book." : undo.op === "undoTrash" ? "Photos restored to your library."
+          : "Previous photo details restored.");
+        setUndo(null);
+        await refresh();
+      }
       catch (error) { setError(error instanceof Error ? error.message : "The book changed."); }
       finally { setBusy(false); }
     }}>Undo</button>}</p>}
@@ -189,12 +243,15 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
                 const current = photo.steps.find((step) => step.state === "running");
                 return <div className={checked ? "wave-tile chosen" : "wave-tile"} key={photo.id}>
                   <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(photo.id, button); else photoButtons.current.delete(photo.id); }}
-                    draggable aria-label={`Photo · ${dayLabel(photo.day)}${checked ? " · selected" : ""}`}
+                    draggable={photo.state === "ready"} aria-label={`Photo · ${dayLabel(photo.day)}${checked ? " · selected" : ""}`}
                     aria-pressed={selecting ? checked : undefined} onClick={(event) => choose(photo, event)}
                     onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = "copyMove";
-                      event.dataTransfer.setData(photoDragType, JSON.stringify(checked ? [...allSelected] : [photo.id]));
-                    }}
+                      const photos = checked ? visible.filter((item) => allSelected.has(item.id) && item.state === "ready").map((item) => item.id) : [photo.id];
+                      if (photos.length > 500) { event.preventDefault(); setError("Choose up to 500 photos for one drag."); return; }
+                      event.dataTransfer.effectAllowed = "copy";
+                      event.dataTransfer.setData(photoDragType, JSON.stringify(photos));
+                      onPhotoDrag?.(true);
+                    }} onDragEnd={() => onPhotoDrag?.(false)}
                     onKeyDown={(event) => {
                       if (event.key === " ") {
                         event.preventDefault(); setSelecting(true);
@@ -232,10 +289,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
     {allSelected.size > 0 && <div className="gallery-selection-bar" aria-label="Selected photo actions">
       <strong aria-live="polite">{allSelected.size} selected{hidden > 0 && ` · ${hidden} hidden by filters`}</strong>
       <button className="quiet" type="button" onClick={clear}>Clear</button>
-      {(!project || reuse) && <button type="button" onClick={() => setAction("attach")}>Add to book</button>}
+      {assign ? <button type="button" onClick={() => setAction("assign")}>Add to memory</button>
+        : (!project || reuse) && <button type="button" onClick={() => setAction("attach")}>Add to book</button>}
       {project && !reuse && <button className="quiet" type="button" onClick={() => setAction("remove")}>Remove from book</button>}
+      {!project && <button className="quiet" type="button" onClick={() => setAction("trash")}>Remove from library</button>}
       <button className="quiet" type="button" onClick={() => setAction("date")}>Set date</button>
       <button className="quiet" type="button" onClick={() => setAction("place")}>Set place</button>
+      {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
     </div>}
     {action && <div className="panel gallery-action" role="dialog" aria-label="Change selected photos">
       {hidden > 0 && <p>This applies to all {allSelected.size} selected photos, including {hidden} hidden by filters.</p>}
@@ -245,21 +305,48 @@ export function PhotoGallery({ initial, project, reuse = false, books = [] }: {
         {!project && books.length === 0 && <p><Link href="/">Make a book</Link> to add these photos.</p>}
         <button disabled={busy || !targetBook} onClick={() => void apply("attach", { project: targetBook })}>Add {allSelected.size} photos</button>
       </>}
+      {action === "assign" && <div className="photo-actions">
+        {memoryTargets?.map((memory) => <button className="quiet" key={memory.id} disabled={busy}
+          onClick={() => void assignSelected(memory.id)}>{memory.title}</button>)}
+        <button disabled={busy} onClick={() => void assignSelected(null)}>Make a new memory</button>
+      </div>}
       {action === "remove" && <button disabled={busy} onClick={() => void apply("remove", { project })}>Remove {allSelected.size} photos from this book</button>}
-      {action === "date" && <form onSubmit={(event) => {
-        event.preventDefault(); const day = new FormData(event.currentTarget).get("day");
-        void apply("correct", { fields: { day } });
-      }}><label>Capture day<input name="day" type="date" required /></label><button disabled={busy}>Save day</button></form>}
+      {action === "trash" && <>
+        <p>Removing these photos requires them to be clear of books and saved exports. You can restore a removal from Recently removed for 30 days.</p>
+        <button disabled={busy} onClick={() => void apply("trash", {})}>Remove selected photos</button>
+      </>}
+      {(action === "date" || action === "place") && <p>{allSelected.size} {allSelected.size === 1 ? "photo" : "photos"} {project && !reuse ? "in this book" : "in your library"}</p>}
+      {action === "date" && <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        const start = String(values.get("day") ?? "");
+        const end = String(values.get("end") ?? "");
+        if (end && end < start) { setError("Choose an end day on or after the first day."); return; }
+        void apply("correct", { fields: end && end !== start ? { dateRange: { start, end } } : { day: start } });
+      }}><label>Capture day<input name="day" type="date" required /></label>
+        <label>End day (optional)<input name="end" type="date" /></label>
+        <button disabled={busy}>Save dates</button></form>}
       {action === "place" && <PlacePicker save={(value) => void apply("correct", { fields: {
         placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null,
       } })} />}
       <button className="quiet" onClick={() => setAction(null)}>Cancel</button>
     </div>}
+    {!project && <details onToggle={(event) => { if (event.currentTarget.open) void loadRemoved(); }}>
+      <summary>Recently removed</summary>
+      {!removed ? <p>Loading removed photos…</p> : removed.length ? <ul className="activity-list">
+        {removed.map((item) => <li className="photo-actions" key={item.id}>
+          <span>{item.count} {item.count === 1 ? "photo" : "photos"} · {formatDate.format(new Date(item.removed_at))}</span>
+          <button type="button" className="quiet" disabled={busy} onClick={() => void restoreRemoved(item.id)}>Restore photos</button>
+        </li>)}
+      </ul> : <p>No recently removed photos.</p>}
+    </details>}
     {inspecting && <aside className="panel photo-inspector" role="dialog" aria-label="Photo details">
       <div className="section-heading"><h2>Photo</h2><button type="button" className="quiet" onClick={closeInspector}>Close</button></div>
       {selectedPhoto?.thumbnail && <img className="inspected-image" src={`/api/photos/${inspecting}/preview`} alt="" />}
       {detail ? <>
-        <p>{dayLabel(detail.metadata.localDate)} · {detail.metadata.label || (detail.metadata.place ? "Camera location available" : "Place unknown")}</p>
+        <p>{detail.metadata.localDate ? dayLabel(detail.metadata.localDate) : detail.metadata.dateRange
+          ? `${dayLabel(detail.metadata.dateRange.start)} – ${dayLabel(detail.metadata.dateRange.end)}` : "Date unknown"}
+        {" · "}{detail.metadata.label || (detail.metadata.place ? "Camera location available" : "Place unknown")}</p>
         {typeof detail.rating?.score === "number" && <p><strong>{detail.rating.score}/100</strong> · {String(detail.rating.positive ?? "Editorial rating")}</p>}
         {selectedPhoto && <ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>}
         <div className="photo-actions"><button className="quiet" onClick={() => { setSelection(toggleSelection(emptySelection(), focus)); setInspecting(null); setAction("date"); }}>Set date</button>

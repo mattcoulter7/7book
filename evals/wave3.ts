@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { pool, transaction } from "../packages/db";
+import { collectTrash } from "../packages/domain/asset-lifecycle";
+import { headBlob } from "../packages/storage";
 
 const origin = process.env.APP_ORIGIN;
 const key = process.env.BETTER_AUTH_SECRET;
@@ -151,7 +153,90 @@ async function test() {
     const individual = await context.request.get(baseExport + "page-2.png");
     assert.equal(individual.status(), 200);
     assert.equal((await context.request.get(baseExport + "pages.zip")).status(), 200);
+
+    const other = results.find((photo) => photo.id !== picked.id)!;
+    await page.goto(`/projects/${project}?view=memories`);
+    await page.getByRole("button", { name: "Add from library" }).click();
+    const sourceTile = page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${other.id}/thumbnail"]`) });
+    const targetRow = page.locator(`[data-drop="to-${memory}"]`);
+    await sourceTile.dragTo(targetRow);
+    await until("library membership after native drag", async () => (await pool.query(
+      "SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2 AND memory=$3", [project, other.id, memory])).rowCount, Boolean);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await until("library attachment undo", async () => (await pool.query(
+      "SELECT 1 FROM project_asset WHERE project=$1 AND asset=$2 AND included", [project, other.id])).rowCount, (count) => count === 0);
+    await sourceTile.waitFor();
+    await sourceTile.click({ modifiers: ["Control"] });
+    await page.getByRole("button", { name: "Add to memory" }).click();
+    await page.getByRole("button", { name: "The coast in December", exact: true }).click();
+    await until("library assignment without drag", async () => (await pool.query(
+      "SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2 AND memory=$3", [project, other.id, memory])).rowCount, Boolean);
+
+    await page.goto(`/projects/${project}?view=memories&memory=${memory}`);
+    for (const option of await page.getByLabel("Compare or move").all()) await option.check();
+    await page.getByRole("button", { name: "Different shots" }).click();
+    await page.getByRole("button", { name: "Undo stack change" }).waitFor();
+    assert.equal((await pool.query("SELECT together FROM stack_override WHERE memory=$1", [memory])).rows[0]?.together, false);
+    await page.getByRole("button", { name: "Undo stack change" }).click();
+    await until("stack override undo", async () => (await pool.query("SELECT 1 FROM stack_override WHERE memory=$1", [memory])).rowCount,
+      (count) => count === 0);
+    assert.equal((await pool.query("SELECT hero FROM memory WHERE id=$1", [memory])).rows[0]?.hero, picked.id);
+
+    await page.getByRole("link", { name: "All photos" }).click();
+    await page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${other.id}/thumbnail"]`) }).click({ modifiers: ["Control"] });
+    await page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${picked.id}/thumbnail"]`) }).click({ modifiers: ["Control"] });
+    await page.getByRole("button", { name: "Set date", exact: true }).click();
+    await page.getByLabel("Capture day").fill("2025-01-01");
+    await page.getByLabel("End day (optional)").fill("2025-01-20");
+    await page.getByRole("button", { name: "Save dates" }).click();
+    const metadata = async () => (await pool.query(`SELECT corrections,normalized FROM asset_metadata WHERE asset=ANY($1::uuid[])`, [[picked.id, other.id]])).rows;
+    const dates = await until("bulk date ranges", metadata, (rows) => rows.every(({ corrections }) => corrections.dateRange?.end === "2025-01-20"));
+    assert.ok(dates.some(({ normalized }) => normalized.localDate === null && normalized.instant === null));
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await until("bulk correction undo", metadata, (rows) => rows.every(({ corrections }) => !corrections.dateRange));
+
+    const localDate = await request({ op: "correct", project, assets: [picked.id], fields: { day: "2025-01-01" } });
+    assert.ok(localDate.ok(), await localDate.text());
+    assert.ok((await metadata()).every(({ corrections }) => !corrections.day));
+    assert.equal((await pool.query("SELECT overrides->>'day' AS day FROM project_asset WHERE project=$1 AND asset=$2", [project, picked.id])).rows[0]?.day, "2025-01-01");
+    await page.goto(`/projects/${project}?view=book`);
+    await page.getByText("Book settings", { exact: true }).click();
+    await page.getByRole("button", { name: "Archive book" }).click();
+    await page.getByRole("status").filter({ hasText: "Book archived" }).waitFor();
+    const libraryPhoto = await context.request.get(`/api/library?asset=${picked.id}`);
+    assert.ok(libraryPhoto.ok());
+    assert.ok((await context.request.get(baseExport + "book.pdf")).ok());
+    await page.getByText("Archived books", { exact: true }).click();
+    await page.getByRole("button", { name: "Restore", exact: true }).click();
+    await page.getByRole("heading", { name: "Melbourne weekend" }).waitFor();
+
+    const protectedPhoto = await request({ op: "trash", assets: [picked.id] });
+    assert.equal(protectedPhoto.status(), 409);
+    const removeFromBook = await request({ op: "remove", project, assets: [other.id] });
+    assert.ok(removeFromBook.ok(), await removeFromBook.text());
+    const trash = await request({ op: "trash", assets: [other.id] });
+    assert.ok(trash.ok(), await trash.text());
+    assert.equal((await context.request.get(`/api/library?asset=${other.id}`)).status(), 404);
+    await page.getByRole("link", { name: "All photos" }).click();
+    await page.getByText("Recently removed", { exact: true }).click();
+    await page.getByRole("button", { name: "Restore photos" }).click();
+    await until("restored library photo", () => context.request.get(`/api/library?asset=${other.id}`), (response) => response.ok());
+
+    const trashAgain = await request({ op: "trash", assets: [other.id] });
+    assert.ok(trashAgain.ok(), await trashAgain.text());
+    const { rows: [{ original_key: original }] } = await pool.query<{ original_key: string }>(
+      "UPDATE asset SET deleted_at=now()-interval '31 days' WHERE id=$1 AND owner=$2 RETURNING original_key", [other.id, owner]);
+    assert.ok(await headBlob(original));
+    await until("analysis ready to release its blob references", async () => (await pool.query(`SELECT 1 FROM processing_task
+      WHERE payload->>'asset'=$1 AND state='running'`, [other.id])).rowCount, (count) => count === 0, 180_000);
+    const trashReport = await collectTrash(1, true, other.id);
+    assert.equal(trashReport.failed, 0);
+    assert.equal(await headBlob(original), null);
+    assert.ok((await context.request.get(baseExport + "book.pdf")).ok());
+    assert.deepEqual(errors, []);
+
     console.log("Wave 3 browser flow passed: persistent shell, account upload, Kafka acceptance, sidecar recovery, drag, inline edits, private note, place search, mobile reflow and PDF/PNG/ZIP export");
+    console.log("Library drag, stack undo, scoped date corrections, book and photo restoration, and retention-safe purge passed");
     if (process.argv.includes("--models")) {
       const assessment = await until("real v3 rating via the configured proxy", async () => (await pool.query<{
         elapsed_ms: number; score: number; model: string;

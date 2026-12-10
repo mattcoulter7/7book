@@ -16,6 +16,7 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
   const [issue, setIssue] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const [suggestedLabel, setSuggestedLabel] = useState("");
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapInstance | null>(null);
   const marker = useRef<MapMarker | null>(null);
@@ -56,7 +57,7 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
           ] : []),
         ] };
         const instance = new library.Map({ container: container.current, style,
-          center: startPoint ? [startPoint.longitude, startPoint.latitude] : [144.963, -37.814], zoom: startPoint ? 11 : 9,
+          center: startPoint ? [startPoint.longitude, startPoint.latitude] : data.centre, zoom: startPoint ? 11 : 9,
           attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxZoom: 16 });
         map.current = instance;
         instance.addControl(new library.NavigationControl({ showCompass: false }), "top-right");
@@ -93,15 +94,27 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [search]);
 
+  useEffect(() => {
+    setSuggestedLabel("");
+    if (!chosen) return;
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch(`/api/map?lat=${chosen.latitude.toFixed(5)}&lon=${chosen.longitude.toFixed(5)}`, { signal: abort.signal }).then(async (response) => {
+        if (response.ok) setSuggestedLabel((await response.json())?.placeLabel ?? "");
+      }).catch(() => {});
+    }, 250);
+    return () => { abort.abort(); window.clearTimeout(timer); };
+  }, [chosen]);
+
   return <div className="place-picker">
     <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Try Melbourne or Fitzroy" /></label>
-    {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={item.placeLabel} type="button" className="quiet"
+    {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet"
       onClick={() => { setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]); map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: 11 }); }}>{item.placeLabel}</button>)}</div>}
     <div ref={container} className="interactive-map" aria-label="Click the map to place a pin. Use place search as a keyboard alternative." />
     {issue && <p>{issue}</p>}
-    <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={chosen ? "Name this spot" : "Add a place name"} /></label>
+    <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={suggestedLabel || (chosen ? "Name this spot" : "Add a place name")} /></label>
     <div className="photo-actions">
-      <button type="button" disabled={!label.trim() && !chosen} onClick={() => save({ placeLabel: label.trim(), ...chosen })}>Save place</button>
+      <button type="button" disabled={!label.trim() && !chosen} onClick={() => save({ placeLabel: label.trim() || suggestedLabel, ...chosen })}>Save place</button>
       {chosen && <button type="button" className="quiet" onClick={() => setChosen(null)}>Remove pin</button>}
       <button type="button" className="quiet" onClick={() => save({ placeLabel: "" })}>Leave unknown</button>
     </div>

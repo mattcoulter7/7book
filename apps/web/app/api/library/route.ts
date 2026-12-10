@@ -3,6 +3,7 @@ import { BookError, id } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { inspectAsset, readAccountGallery, updateGallery } from "@7book/domain/account-gallery";
 import { receiveSidecar } from "@7book/domain/metadata";
+import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
 
 function failure(error: unknown) {
   if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status });
@@ -16,7 +17,8 @@ export async function GET(request: Request) {
     const query = new URL(request.url).searchParams;
     const asset = id.optional().parse(query.get("asset") ?? undefined);
     const project = id.optional().parse(query.get("project") ?? undefined);
-    const result = asset ? await inspectAsset(user.id, asset) : await readAccountGallery(user.id, project, query.get("reuse") === "1");
+    const result = query.get("removed") === "1" ? await listLibraryRemovals(user.id)
+      : asset ? await inspectAsset(user.id, asset, project) : await readAccountGallery(user.id, project, query.get("reuse") === "1");
     return Response.json(result, { headers: { "cache-control": "private, no-store" } });
   } catch (error) { return failure(error); }
 }

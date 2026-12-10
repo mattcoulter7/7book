@@ -5,7 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { ZodError } from "zod";
 import { BookError, id, timezone } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
-import { createProject, saveProfile, saveProjectTimezone } from "@7book/domain/projects";
+import { archiveProject, createProject, saveProfile, saveProjectTimezone } from "@7book/domain/projects";
 
 export async function completeProfile(form: FormData) {
   const user = await account(await headers());
@@ -44,4 +44,12 @@ export async function makeBook(form: FormData) {
     throw error;
   }
   redirect("/projects/" + id);
+}
+
+export async function changeBookArchive(projectId: string, archive: boolean) {
+  const user = await account(await headers());
+  if (!user) redirect("/?signin=expired");
+  const project = id.safeParse(projectId);
+  if (!project.success || !await archiveProject(user.id, project.data, archive)) notFound();
+  redirect(archive ? "/?project=archived" : "/projects/" + project.data);
 }

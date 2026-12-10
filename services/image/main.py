@@ -32,7 +32,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 class ImageRequest(BaseModel):
     original: str
     prefix: str
-    operation: Literal["prepare", "print", "embedding"]
+    operation: Literal["prepare", "print", "embedding", "metadata"]
 
 
 def storage_path(key: str) -> Path:
@@ -180,6 +180,8 @@ def process(request: ImageRequest):
                 raise ValueError("Photo exceeds the 100 megapixel limit")
             if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1:
                 raise ValueError("This file is not a supported still photo")
+            if request.operation == "metadata":
+                return {"metadata": extract_metadata(original, raw)}
             mime = FORMATS[raw.format]
             metadata = extract_metadata(original, raw) if request.operation == "prepare" else {}
             image = upright_rgb(raw)

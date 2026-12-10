@@ -49,7 +49,8 @@ export async function editLibrary(owner: string, project: string, data: Exclude<
     }
     const assets = [...new Set(data.assets)];
     if (data.op === "attach") {
-      const { rows } = await tx.query<{ id: string }>(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[]) AND state='ready' AND deleted_at IS NULL`, [owner, assets]);
+      const { rows } = await tx.query<{ id: string }>(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[])
+        AND state='ready' AND deleted_at IS NULL ORDER BY id FOR KEY SHARE`, [owner, assets]);
       if (rows.length !== assets.length) throw new BookError("PHOTO_NOT_FOUND", "Some photos are unavailable in your library.", 404);
       const { rows: attached } = await tx.query<{ asset: string }>(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
         ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included RETURNING asset`, [project, owner, assets]);

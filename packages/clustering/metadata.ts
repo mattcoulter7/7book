@@ -53,23 +53,30 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
     parseCapture(raw["QuickTime:CreateDate"], "QuickTime creation"),
     parseCapture(raw["PNG:CreationTime"], "PNG creation"),
   ].filter((date): date is DateCandidate => date !== null);
-  const manualDate = corrections.capture === undefined && corrections.day === undefined ? undefined
+  const manualDate = corrections.capture == null && corrections.day == null ? null
     : parseCapture(corrections.capture ?? corrections.day, "Your correction");
-  const chosenDate = manualDate === undefined ? times.find((item) => item.instant) ?? times.find((item) => item.wall) ?? times[0] : manualDate;
+  const interval = record(corrections.dateRange);
+  const start = parseCapture(interval.start, "Your correction");
+  const end = parseCapture(interval.end, "Your correction");
+  const dateRange = !manualDate && start && end && !start.wall && !end.wall && start.day <= end.day
+    ? { start: start.day, end: end.day } : null;
+  const observed = times.find((item) => item.instant) ?? times.find((item) => item.wall) ?? times[0];
+  const outsideRange = Boolean(dateRange && observed && (observed.day < dateRange.start || observed.day > dateRange.end));
+  const chosenDate = manualDate ?? (outsideRange ? null : observed);
   const placeSources: PlaceCandidate[] = [];
   const addPlace = (value: Place | null, source: string) => { if (value) placeSources.push({ ...value, source }); };
   addPlace(point(raw["Composite:GPSLatitude"], raw["Composite:GPSLongitude"]), "Camera GPS");
   for (const source of sourceList) addPlace(point(source.latitude, source.longitude), String(source.source));
   const chosenPlace = "latitude" in corrections || "longitude" in corrections
     ? point(corrections.latitude, corrections.longitude, true) : placeSources[0] ?? null;
-  const dateConflict = manualDate === undefined && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
+  const dateConflict = outsideRange || !manualDate && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
       (candidate.instant && chosenDate.instant ? Math.abs(Date.parse(candidate.instant) - Date.parse(chosenDate.instant)) > 15 * 60_000 : true)));
   const placeConflict = !("latitude" in corrections) && Boolean(chosenPlace && placeSources.some((candidate) =>
     Math.abs(candidate.latitude - chosenPlace.latitude) > .025 || Math.abs(candidate.longitude - chosenPlace.longitude) > .025));
   return {
     instant: chosenDate?.instant ?? null, localDateTime: chosenDate?.wall ?? null, localDate: chosenDate?.day ?? null,
     precision: chosenDate?.instant ? "instant" : chosenDate?.wall ? "local_datetime" : chosenDate ? "day" : "unknown",
-    offset: chosenDate?.offset ?? null, dateSource: chosenDate?.source ?? null, dateConflict, placeConflict, place: chosenPlace,
+    offset: chosenDate?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,
     placeSource: "latitude" in corrections ? "Your correction" : placeSources[0]?.source ?? null,
     label: typeof corrections.placeLabel === "string" ? corrections.placeLabel : null, times, places: placeSources,
   };

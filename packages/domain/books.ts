@@ -6,6 +6,7 @@ import { BookError, id, revision } from "@7book/contracts";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
 import { fontHashes } from "../../packages/book/fonts";
+import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
 import { lockProject, touchBook } from "./memories";
 
@@ -65,7 +66,8 @@ export async function readBook(owner: string, project: string, coverOnly = false
     const data = await loadBook(tx, owner, project);
     if (!data) return null;
     const { book, stories, cover } = data;
-    const scene = layoutBook(book.title, book.revision, coverOnly ? [] : stories, !coverOnly && book.map, false, cover);
+    const scene = layoutBook(book.title, book.revision, coverOnly ? [] : stories, !coverOnly && book.map, false, cover,
+      !coverOnly && book.map ? await mapRegions() : undefined);
     if (coverOnly) return { ...data, scene, issues: [], warnings: [], manual: false, exports: [] };
     const preflight = await checkBook(tx, data);
     const { rows: exports } = await tx.query<ExportRecord>(`SELECT id,state,issue,created_at,expires_at,(artifact->>'pages')::int AS pages FROM export_job
@@ -97,7 +99,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
   if (pending.preparing) issues.push(`Wait for ${pending.preparing} photos being prepared.`);
   if (invalidCover) issues.push("The saved cover photo is unavailable. Confirm the suggested cover or choose another.");
   let scene;
-  try { scene = layoutBook(book.title, book.revision, stories, book.map, true, cover); }
+  try { scene = layoutBook(book.title, book.revision, stories, book.map, true, cover, book.map ? await mapRegions() : undefined); }
   catch (error) {
     if (!(error instanceof BookError)) throw error;
     issues.push(error.message);
@@ -135,7 +137,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (manual && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your manual photo and similarity review first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
     const { book, stories, cover } = content;
-    const scene = layoutBook(book.title, book.revision, stories, book.map, true, cover);
+    const scene = layoutBook(book.title, book.revision, stories, book.map, true, cover, book.map ? await mapRegions() : undefined);
     const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");
     const { rows: [snapshot] } = await tx.query<{ id: string }>(`INSERT INTO book_snapshot(project,owner,revision,content_hash,scene)

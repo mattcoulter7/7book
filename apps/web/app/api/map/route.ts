@@ -1,5 +1,8 @@
 import { requireAccount } from "@7book/domain/auth";
-import { interactiveWorld, localMap, mapAttribution, mapPlaces } from "@7book/book/regional-map";
+import { distanceKm } from "@7book/clustering";
+import { point } from "@7book/clustering/metadata";
+import { mapRegions } from "@7book/book/map-source";
+import { interactiveWorld, mapPlaces, regionPlaces } from "@7book/book/regional-map";
 
 export async function GET(request: Request) {
   if (!await requireAccount(request.headers).catch(() => null)) return new Response(null, { status: 401 });
@@ -17,9 +20,21 @@ export async function GET(request: Request) {
     }
     return new Response(response.body, { status: 206, headers: outgoing });
   }
+  const regions = await mapRegions();
   if (url.searchParams.has("q")) {
     const query = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
-    return Response.json(query.length < 2 ? [] : mapPlaces(query), { headers });
+    return Response.json(query.length < 2 ? [] : mapPlaces(query, regions), { headers });
   }
-  return Response.json({ world: interactiveWorld, local: localMap, attribution: mapAttribution, tiles: Boolean(process.env.MAP_PMTILES_URL) }, { headers });
+  if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
+    const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
+    if (!coordinate) return Response.json(null, { headers });
+    const nearest = regionPlaces(regions).map((place) => ({ place, distance: distanceKm(coordinate, place) }))
+      .reduce<{ place: { placeLabel: string }; distance: number } | null>((closest, item) =>
+        item.distance <= 2 && (!closest || item.distance < closest.distance) ? item : closest, null);
+    return Response.json(nearest?.place ?? null, { headers });
+  }
+  const [w, s, e, n] = regions[0].bounds;
+  const detailed = { type: "FeatureCollection", features: regions.flatMap((region) => region.features) };
+  return Response.json({ world: interactiveWorld, local: detailed, centre: [(w + e) / 2, (s + n) / 2],
+    attribution: [...new Set(regions.map((region) => region.attribution))].join(" · "), tiles: Boolean(process.env.MAP_PMTILES_URL) }, { headers });
 }

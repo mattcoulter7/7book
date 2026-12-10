@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { isDeepStrictEqual } from "node:util";
 import { BookError, id } from "@7book/contracts";
 import { normalizeMetadata, parseCapture, point } from "@7book/clustering/metadata";
-import { transaction, type Tx } from "@7book/db";
+import { pool, transaction, type Tx } from "@7book/db";
 import { queueGrouping } from "./memory-grouping";
 
 const sidecarName = /\.(?:json|xmp)$/iu;
@@ -49,12 +50,49 @@ export async function regroupAsset(tx: Tx, asset: string, owner: string) {
   for (const { project } of rows) await queueGrouping(tx, project, asset);
 }
 
-export async function refreshMetadata(tx: Tx, asset: string, sidecar: Record<string, unknown> = {}, changes?: Record<string, unknown>) {
+export const extractorVersion = 2;
+const extractedMetadata = z.object({ metadata: z.record(z.string(), z.unknown()) });
+
+export async function reextractMetadata(limit: number, after: string | null, write: boolean) {
+  const { rows } = await pool.query<{ id: string; owner: string; original_key: string }>(`SELECT a.id,a.owner,a.original_key
+    FROM asset a JOIN asset_metadata md ON md.asset=a.id WHERE a.state='ready' AND a.deleted_at IS NULL
+      AND md.extractor_version<$1 AND ($2::uuid IS NULL OR a.id>$2) ORDER BY a.id LIMIT $3`, [extractorVersion, after, limit]);
+  const report = { examined: rows.length, changed: 0, unchanged: 0, conflicted: 0, failed: 0, next: rows.at(-1)?.id ?? null, written: write };
+  for (const asset of rows) {
+    try {
+      const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
+        method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000),
+        body: JSON.stringify({ original: asset.original_key, prefix: "metadata", operation: "metadata" }),
+      });
+      if (!response.ok) throw new Error("Metadata scan failed");
+      const { metadata } = extractedMetadata.parse(await response.json());
+      await transaction(async (tx) => {
+        const { rows: [record] } = await tx.query<{ raw: Record<string, unknown>; sidecars: Record<string, unknown>; corrections: Record<string, unknown> }>(
+          `SELECT md.raw,md.sidecars,md.corrections FROM asset_metadata md JOIN asset a ON a.id=md.asset
+           WHERE md.asset=$1 AND a.deleted_at IS NULL AND md.extractor_version<$2 FOR UPDATE OF md`, [asset.id, extractorVersion]);
+        if (!record) return;
+        const raw = { ...metadata, "7book:Sidecars": record.sidecars, "7book:Corrections": record.corrections,
+          "7book:PreviousExtraction": Object.fromEntries(Object.entries(record.raw).filter(([key]) => !key.startsWith("7book:"))) };
+        const normalized = normalizeMetadata(raw);
+        const changed = !isDeepStrictEqual(normalized, normalizeMetadata(record.raw));
+        if (write) {
+          await tx.query("UPDATE asset_metadata SET extractor_version=$2,raw=$3,normalized=$4 WHERE asset=$1", [asset.id, extractorVersion, raw, normalized]);
+          if (changed) await regroupAsset(tx, asset.id, asset.owner);
+        }
+        if (changed) report.changed++; else report.unchanged++;
+        if (normalized.dateConflict || normalized.placeConflict) report.conflicted++;
+      });
+    } catch { report.failed++; }
+  }
+  return report;
+}
+
+export async function refreshMetadata(tx: Tx, asset: string, sidecar: Record<string, unknown> = {}, replacement?: Record<string, unknown>) {
   const { rows: [row] } = await tx.query<{ raw: Record<string, unknown>; sidecars: Record<string, unknown>; corrections: Record<string, unknown> }>(
     "SELECT raw,sidecars,corrections FROM asset_metadata WHERE asset=$1 FOR UPDATE", [asset]);
   if (!row) return;
   const sidecars = { ...row.sidecars, ...sidecar };
-  const corrections = { ...row.corrections, ...changes };
+  const corrections = replacement ?? row.corrections;
   const raw = { ...row.raw, "7book:Sidecars": sidecars, "7book:Corrections": corrections };
   await tx.query("UPDATE asset_metadata SET raw=$2,normalized=$3,sidecars=$4,corrections=$5 WHERE asset=$1",
     [asset, raw, normalizeMetadata(raw), sidecars, corrections]);

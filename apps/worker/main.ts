@@ -75,10 +75,18 @@ async function runTask(task: IngestionTask) {
 async function execute(kinds: IngestionTask["kind"][]) {
   while (!shutdown.signal.aborted) {
     try {
-      const { rows: [task] } = await pool.query<IngestionTask>(`WITH next AS (
-        SELECT id FROM processing_task WHERE kind=ANY($1::text[]) AND state='pending' AND available_at<=now()
-          AND generation=accepted_generation ORDER BY CASE kind WHEN 'story' THEN 0 WHEN 'suggest' THEN 2 ELSE 1 END,available_at,id
-          LIMIT 1 FOR UPDATE SKIP LOCKED)
+      const { rows: [task] } = await pool.query<IngestionTask>(`WITH eligible_owners AS (
+        SELECT DISTINCT owner FROM processing_task WHERE kind=ANY($1::text[]) AND state='pending' AND available_at<=now()
+          AND generation=accepted_generation AND owner IS NOT NULL
+      ), turns AS (
+        SELECT t.owner,count(*) FILTER (WHERE state='running') AS running,max(started_at) AS last_started
+        FROM processing_task t JOIN eligible_owners e ON e.owner=t.owner WHERE kind=ANY($1::text[]) GROUP BY t.owner
+      ), next AS (
+        SELECT candidate.id FROM processing_task candidate LEFT JOIN turns ON turns.owner=candidate.owner
+        WHERE candidate.kind=ANY($1::text[]) AND candidate.state='pending' AND candidate.available_at<=now()
+          AND candidate.generation=candidate.accepted_generation
+        ORDER BY CASE candidate.kind WHEN 'story' THEN 0 ELSE 1 END,coalesce(turns.running,0),turns.last_started NULLS FIRST,
+          candidate.available_at,candidate.id LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED)
         UPDATE processing_task t SET state='running',attempt=attempt+1,lease_token=gen_random_uuid(),
           lease_until=now()+interval '90 seconds' FROM next WHERE t.id=next.id
         RETURNING t.id,t.kind,t.attempt,t.max_attempts,t.input_key,t.lease_token,t.payload`, [kinds]);

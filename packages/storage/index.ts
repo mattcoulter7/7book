@@ -4,7 +4,7 @@ import { mkdir, link, rename, rm, stat, readdir, open } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 export const storageRoot = resolve(process.env.STORAGE_ROOT ?? ".local/storage");
 export function storagePath(key: string) {
@@ -116,11 +116,35 @@ export async function checksum(path: string) {
   return hash.digest("hex");
 }
 
-export async function immutableOriginal(owner: string, stagingPath: string) {
-  const sha = await checksum(stagingPath);
+export async function immutableOriginal(owner: string, stagingPath: string, knownChecksum?: string) {
+  const sha = knownChecksum ?? await checksum(stagingPath);
   const key = "originals/" + owner + "/" + sha;
   await target.put(key, stagingPath, { bytes: (await stat(stagingPath)).size, sha256: sha }, true);
   return { sha, key };
+}
+
+export async function purgePrivateObject(key: string) {
+  const path = storagePath(key);
+  if (client) {
+    const versions: { Key: string; VersionId?: string }[] = [];
+    let keyMarker: string | undefined;
+    let versionMarker: string | undefined;
+    do {
+      const page = await client.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key,
+        KeyMarker: keyMarker, VersionIdMarker: versionMarker }));
+      for (const item of [...page.Versions ?? [], ...page.DeleteMarkers ?? []]) {
+        if (item.Key === key) versions.push({ Key: key, VersionId: item.VersionId });
+      }
+      keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+      versionMarker = page.NextVersionIdMarker;
+    } while (keyMarker);
+    for (let index = 0; index < versions.length; index += 1000) {
+      const result = await client.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: versions.slice(index, index + 1000) } }));
+      if (result.Errors?.length) throw new Error("A private object version could not be deleted.");
+    }
+    if (!versions.length && await remote.head(key)) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+  }
+  await rm(path, { force: true });
 }
 
 export async function headBlob(key: string) { return (await locate(key))?.info ?? null; }
@@ -130,6 +154,29 @@ export async function readBlob(key: string) {
   return object.store.read(key);
 }
 export async function deleteBlobPrefix(key: string) { await target.deletePrefix(key); }
+
+export async function checkpointObject(key: string, path: string) {
+  storagePath(key);
+  if (!client) throw new Error("Select S3 before creating an object checkpoint.");
+  let version: string | null = null;
+  let source: Readable;
+  try {
+    const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    if (!(result.Body instanceof Readable)) throw new Error("Object stream was unavailable.");
+    source = result.Body;
+    version = result.VersionId ?? null;
+  } catch (error) {
+    if (!missing(error) || process.env.BLOB_LEGACY_READ === "0") throw error;
+    source = await local.read(key);
+  }
+  await pipeline(source, createWriteStream(path, { mode: 0o600, flags: "wx" }));
+  return { bytes: (await stat(path)).size, sha256: await checksum(path), version };
+}
+
+export async function restoreCheckpointObject(key: string, path: string, info: ObjectInfo) {
+  if (!client) throw new Error("Select S3 before restoring an object checkpoint.");
+  await remote.put(key, path, info, true);
+}
 
 export async function migrateBlob(key: string, dryRun = true) {
   if (!remoteMode) throw new Error("Select S3 before copying stored objects.");

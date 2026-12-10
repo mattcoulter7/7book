@@ -6,9 +6,12 @@ import type { FeatureCollection, GeoJsonProperties, Geometry, Point } from "geoj
 import type { ScenePath } from "./types";
 
 type Coordinate = { latitude: number; longitude: number };
+export type MapRegion = FeatureCollection<Geometry, GeoJsonProperties> & {
+  version: string; bounds: [number, number, number, number]; name: string; attribution: string;
+};
 const world = feature(land as unknown as Parameters<typeof feature>[0], "land") as unknown as FeatureCollection;
-export const localMap = melbourne as unknown as FeatureCollection<Geometry, GeoJsonProperties> & { version: string; bounds: [number, number, number, number] };
 export const mapAttribution = "Vicmap © State of Victoria · CC BY 4.0 · Natural Earth";
+export const localMap = { ...melbourne, name: "Melbourne", attribution: mapAttribution } as unknown as MapRegion;
 const cap = (y: number) => Math.max(-80, Math.min(80, y));
 const wrap = (x: number) => ((x + 540) % 360) - 180;
 
@@ -33,12 +36,17 @@ export function mapBounds(points: Coordinate[]) {
 }
 
 const mercator = (lat: number) => Math.log(Math.tan(Math.PI / 4 + cap(lat) * Math.PI / 360));
-export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 636, h: 392 }) {
+export function withinRegion(point: Coordinate, region: MapRegion) {
+  const [west, south, east, north] = region.bounds;
+  return point.longitude >= west && point.longitude <= east && point.latitude >= south && point.latitude <= north;
+}
+
+export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 636, h: 392 }, regions = [localMap]) {
   const fit = mapBounds(points);
   if (!fit) return null;
   const [lon, lat] = fit.centre;
-  const [west, south, east, north] = localMap.bounds;
-  const local = points.some((point) => point.longitude >= west && point.longitude <= east && point.latitude >= south && point.latitude <= north);
+  const matched = regions.filter((region) => points.some((point) => withinRegion(point, region)));
+  const nearby = matched.find((region) => withinRegion({ longitude: lon, latitude: lat }, region));
   const widthRadians = fit.width * Math.PI / 180;
   const heightRadians = Math.max(.001, mercator(fit.bounds[3]) - mercator(fit.bounds[1]));
   const scale = Math.min((panel.w - 62) / widthRadians, (panel.h - 62) / heightRadians);
@@ -46,21 +54,22 @@ export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 63
     .scale(scale).translate([panel.x + panel.w / 2, panel.y + panel.h / 2])
     .clipExtent([[panel.x, panel.y], [panel.x + panel.w, panel.y + panel.h]]);
   const path = geoPath(projection);
-  const useLocalLand = local && fit.width <= .65 && fit.height <= .48;
-  const shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#c7dcc6" }];
-  if (useLocalLand) {
-    shapes.length = 0;
-    for (const item of localMap.features.filter((item) => item.properties?.kind === "land")) {
-      const geo = path(item); if (geo) shapes.push({ path: geo, fill: "#d9e4ca" });
-    }
+  let shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#c7dcc6" }];
+  if (nearby && fit.width <= .65 && fit.height <= .48) {
+    const regionalLand = nearby.features.flatMap((item) => {
+      const geo = item.properties?.kind === "land" ? path(item) : null;
+      return geo ? [{ path: geo, fill: "#d9e4ca" }] : [];
+    });
+    if (regionalLand.length) shapes = regionalLand;
   }
-  if (local && fit.width < 12) {
-    for (const item of localMap.features.filter((item) => item.properties?.kind === "road")) {
+  const regionalFeatures = matched.flatMap((region) => region.features);
+  if (fit.width < 12) {
+    for (const item of regionalFeatures.filter((item) => item.properties?.kind === "road")) {
       const geo = path(item); if (geo) shapes.push({ path: geo, fill: "none", stroke: "#fff9ec" });
     }
   }
   const textPoints: { name: string; x: number; y: number }[] = [];
-  for (const item of localMap.features) {
+  for (const item of regionalFeatures) {
     if (item.properties?.kind !== "place" || typeof item.properties?.name !== "string") continue;
     const [x, y] = projection((item.geometry as Point).coordinates as [number, number]) ?? [-1, -1];
     if (x < panel.x + 34 || x > panel.x + panel.w - 74 || y < panel.y + 14 || y > panel.y + panel.h - 12) continue;
@@ -73,16 +82,22 @@ export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 63
     if (textPoints.length >= 14) break;
   }
   return { project: (point: Coordinate) => projection([point.longitude, cap(point.latitude)]), shapes, labels: textPoints,
-    source: local ? localMap.version : "natural-earth-50m", attribution: local ? mapAttribution : "Map data from Natural Earth",
-    local, bounds: fit.bounds, width: fit.width };
+    source: matched.length ? matched.map((region) => region.version).join(" + ") : "natural-earth-50m",
+    attribution: matched.length ? [...new Set(matched.map((region) => region.attribution))].join(" · ") : "Map data from Natural Earth",
+    local: matched.length > 0, area: nearby?.name, bounds: fit.bounds, width: fit.width };
 }
 
-export function mapPlaces(query: string) {
-  const needle = query.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
-  return localMap.features.filter((item) => item.properties?.kind === "place" && String(item.properties.name).toLowerCase().includes(needle))
-    .slice(0, 12).map((item) => {
-      const [longitude, latitude] = (item.geometry as Point).coordinates;
-      return { placeLabel: String(item.properties?.name), latitude, longitude };
-    });
+const keyFor = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+export function mapPlaces(query: string, regions = [localMap]) {
+  const needle = keyFor(query);
+  return regionPlaces(regions).filter((item) => keyFor(item.placeLabel).includes(needle)).slice(0, 12);
+}
+
+export function regionPlaces(regions: MapRegion[]) {
+  return regions.flatMap((region) => region.features).filter((item) => item.properties?.kind === "place").map((item) => {
+    const [longitude, latitude] = (item.geometry as Point).coordinates;
+    return { placeLabel: String(item.properties?.name), latitude, longitude };
+  });
 }
 export const interactiveWorld = world;

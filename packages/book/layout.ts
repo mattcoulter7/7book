@@ -1,4 +1,4 @@
-import { regionalMap } from "./regional-map";
+import { localMap, regionalMap, withinRegion, type MapRegion } from "./regional-map";
 import { BookError } from "../contracts";
 import { lineMetrics, measure } from "./fonts";
 import { ACCENTS, HEIGHT, INK, PAPER, STYLE, WIDTH, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
@@ -141,12 +141,13 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   return [left, right];
 }
 
-function mapSpread(stories: Story[]): Page[] {
+function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const left = blank(2, "Memory map", "#e5efe4");
   const right = blank(3, "Places in this book", "#e5efe4");
   const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1, label: story.location }] : []);
-  const map = regionalMap(mapped);
-  left.text.push({ x: 42, y: 75, size: 36, font: "title", text: map?.local && map.width < 2 ? "Around Melbourne" : "Places we remember" });
+  const map = regionalMap(mapped, undefined, regions);
+  const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
+  left.text.push({ x: 42, y: 75, size: 36, font: "title", text: measure(mapTitle, 36, "title") <= 636 ? mapTitle : "Places we remember" });
   right.text.push({ x: 48, y: 75, size: 34, font: "title", text: "Memory map" });
   if (!map) {
     left.text.push({ x: 42, y: 175, size: 17, font: "body", text: "There are no confirmed map locations in this book yet." });
@@ -189,13 +190,15 @@ function mapSpread(stories: Story[]): Page[] {
   if (groups.length > entries.length) {
     right.text.push({ x: 48, y: 489, size: 11, font: "body", text: (groups.length - entries.length) + " additional locations plotted" });
   }
-  const nearby = mapped.filter((item) => item.longitude > 144.72 && item.longitude < 145.24 && item.latitude > -38.08 && item.latitude < -37.62);
-  if (map.width > 18 && nearby.length > 1) {
-    const inset = regionalMap(nearby, { x: 453, y: 306, w: 214, h: 177 });
+  const insets = regions.map((region) => ({ region, nearby: mapped.filter((item) => withinRegion(item, region)) }));
+  const largest = insets.sort((a, b) => b.nearby.length - a.nearby.length)[0];
+  if (map.width > 18 && largest && largest.nearby.length > 1) {
+    const { region, nearby } = largest;
+    const inset = regionalMap(nearby, { x: 453, y: 306, w: 214, h: 177 }, [region]);
     if (inset) {
       left.paths.push({ path: "M448,289 H673 V488 H448 Z", fill: PAPER, stroke: INK },
         { path: "M453,306 H667 V483 H453 Z", fill: "#b9dfe5" }, ...inset.shapes);
-      left.text.push({ x: 455, y: 302, size: 9, font: "body", text: "Melbourne detail" });
+      left.text.push({ x: 455, y: 302, size: 9, font: "body", text: lines(region.name + " detail", 208, 9, "body")[0] });
       for (const item of nearby) {
         const local = inset.project(item);
         if (local) {
@@ -205,7 +208,9 @@ function mapSpread(stories: Story[]): Page[] {
       }
     }
   }
-  left.text.push({ x: 42, y: 525, size: 10, font: "body", text: map.attribution });
+  for (const [index, line] of lines(map.attribution, 636, 10, "body").entries()) {
+    left.text.push({ x: 42, y: 517 + index * 10, size: 10, font: "body", text: line });
+  }
   if (!map.local && map.width < 4) {
     left.text.push({ x: 42, y: 545, size: 10, font: "body", text: "Regional street detail is unavailable for this area." });
   }
@@ -235,9 +240,10 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
   return front;
 }
 
-export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false, cover?: AssetGeometry): Scene {
+export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false,
+  cover?: AssetGeometry, regions = [localMap]): Scene {
   const front = layoutCover(title, cover, strict);
-  const pages = [front, ...(withMap ? mapSpread(stories) : [])];
+  const pages = [front, ...(withMap ? mapSpread(stories, regions) : [])];
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict));
   const closing = blank(pages.length + 1, "Closing");
   closing.rectangles.push({ x: 315, y: 258, w: 90, h: 7, fill: ACCENTS[2] });

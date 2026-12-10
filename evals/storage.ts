@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
-import { CreateBucketCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import { fileResponse, headBlob, immutableOriginal, readBlob } from "../packages/storage";
+import { CreateBucketCommand, ListObjectsV2Command, PutBucketVersioningCommand, S3Client } from "@aws-sdk/client-s3";
+import { checkpointObject, fileResponse, headBlob, immutableOriginal, purgePrivateObject, readBlob, restoreCheckpointObject } from "../packages/storage";
 
 async function run() {
   const fixture = ".local/fixtures/rotated-complete.heic";
@@ -18,6 +20,7 @@ async function run() {
     await client.send(new CreateBucketCommand({ Bucket: bucket })).catch((error) => {
       if (error.name !== "BucketAlreadyOwnedByYou") throw error;
     });
+    await client.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: "Enabled" } }));
   }
   const originals = await Promise.all(Array.from({ length: 5 }, () => immutableOriginal(owner, fixture)));
   assert.equal(new Set(originals.map((item) => item.key)).size, 1);
@@ -31,6 +34,21 @@ async function run() {
   if (client) {
     const objects = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `originals/${owner}/` }));
     assert.equal(objects.KeyCount, 1);
+    const scratch = await mkdtemp(join(tmpdir(), "7book-object-fixture-"));
+    try {
+      const path = join(scratch, "object");
+      const saved = await checkpointObject(key, path);
+      assert.ok(saved.version);
+      assert.equal(saved.sha256, sum);
+      const restored = `checkpoint-fixture/${owner}/photo`;
+      await restoreCheckpointObject(restored, path, saved);
+      await restoreCheckpointObject(restored, path, saved);
+      assert.deepEqual(await buffer(await readBlob(restored)), data);
+      await purgePrivateObject(restored);
+      assert.equal(await headBlob(restored), null);
+      assert.equal((await headBlob(key))?.bytes, data.length);
+    } finally { await rm(scratch, { force: true, recursive: true }); }
+    console.log("Versioned S3 checkpoint and idempotent restore passed");
   }
   if (process.env.S3_IMAGE_TEST_URL) {
     const prefix = `derivatives/${owner}/fixture`;

@@ -30,6 +30,7 @@ x-app-env: &app-env
   LITELLM_KEY: ${LITELLM_KEY:-sk-${BETTER_AUTH_SECRET:-7book-private-compose}}
   AI_PRIVACY_MODE: ${AI_PRIVACY_MODE:-local}
   MAP_PMTILES_URL: ${MAP_PMTILES_URL:-}
+  MAP_REGION_FILES: ${MAP_REGION_FILES:-}
   ASSESSMENT_ROUTE_VERSION: ${ASSESSMENT_ROUTE_VERSION:-}
   COMPARISON_ROUTE_VERSION: ${COMPARISON_ROUTE_VERSION:-}
   OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-600000}
@@ -152,7 +153,7 @@ services:
     image: 7book-app:local
     build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
     environment: *app-env
-    volumes: ["storage:/data"]
+    volumes: ["storage:/data", "${MAP_REGION_DIRECTORY:-./packages/book/data}:/map-data:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
     restart: unless-stopped
@@ -210,7 +211,8 @@ services:
     environment:
       <<: *app-env
       AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:-}
-    volumes: ["storage:/data"]
+      SEVEN_BACKUP_NAME: ${SEVEN_BACKUP_NAME:-}
+    volumes: ["storage:/data", "./.local/backups:/backup"]
     command: ["npm","run","ops","--","doctor"]
     profiles: ["tools"]
   configure:
@@ -227,6 +229,7 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:-setup-required}
       AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-setup-required}
       SEVEN_BACKUP_NAME: ${SEVEN_BACKUP_NAME:-}
+      BLOB_BACKEND: ${BLOB_BACKEND:-local}
     volumes:
       - "./infra/ops:/ops:ro"
       - "./infra/authentik:/blueprints:ro"

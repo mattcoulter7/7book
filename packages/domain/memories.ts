@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { interpret } from "@7book/clustering";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
@@ -7,6 +8,7 @@ import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
 import { queueReadyComparisons } from "./comparison";
 import { newMemory } from "./memory-grouping";
+import { captureBoardChange, saveBoardChange } from "./board-history";
 
 export type Memory = {
   id: string; title: string; description: string; location: string; location_confirmed: boolean;
@@ -39,7 +41,7 @@ const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirme
   m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision`;
 
 export async function lockProject(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 FOR UPDATE", [project, owner]);
+  const { rows: [book] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   return book;
 }
@@ -223,12 +225,13 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
 
 export async function editMemory(owner: string, project: string, memory: string, data: MemoryEdit) {
   return transaction(async (tx) => {
-    await lockProject(tx, owner, project);
+    const book = await lockProject(tx, owner, project);
     const { rows: [record] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE m.id=$1 AND m.project=$2`, [memory, project]);
     if (!record) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
     if (record.revision !== ("fields" in data ? data.fields.revision : data.revision)) {
       throw new BookError("REVISION_CONFLICT", "This memory changed. Reload it before saving.", 409);
     }
+    const before = data.op === "stack" || data.op === "stackGroup" ? await captureBoardChange(tx, project, [memory], []) : null;
     if (data.op === "story") {
       const { fields } = data;
       const start = fields.startDate === undefined ? record.start_date : fields.startDate;
@@ -298,6 +301,10 @@ export async function editMemory(owner: string, project: string, memory: string,
       await tx.query("UPDATE memory SET revision=revision+1 WHERE id=$1", [memory]);
     }
     await touchBook(tx, project);
-    return { revision: record.revision + 1 };
+    const change = before ? randomUUID() : null;
+    if (before && change) await saveBoardChange(tx, owner, project, before, {
+      change, memory, revision: book.revision + 1, message: "Similar shots updated.",
+    });
+    return { revision: record.revision + 1, change };
   });
 }

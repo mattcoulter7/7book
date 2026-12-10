@@ -40,7 +40,7 @@ async function reconcile() {
 export async function runTransport(signal: AbortSignal) {
   while (!signal.aborted) {
     const producer = kafka.producer({ createPartitioner: Partitioners.DefaultPartitioner, allowAutoTopicCreation: false });
-    const consumer = kafka.consumer({ groupId: "7book-stage-acceptance-v1", allowAutoTopicCreation: false,
+    const consumer = kafka.consumer({ groupId: process.env.KAFKA_GROUP_ID ?? "7book-stage-acceptance-v1", allowAutoTopicCreation: false,
       retry: { restartOnFailure: async () => false } });
     const crash = new AbortController();
     const session = AbortSignal.any([signal, crash.signal]);
