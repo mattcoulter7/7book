@@ -3,6 +3,7 @@ import "@fontsource/fraunces/600.css";
 import "@fontsource/dm-sans/400.css";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import { UploadManager } from "./UploadManager";
 
 export const metadata: Metadata = {
   title: "7book",
@@ -10,5 +11,5 @@ export const metadata: Metadata = {
 };
 
 export default function Layout({ children }: { children: ReactNode }) {
-  return <html lang="en"><body><main>{children}</main></body></html>;
+  return <html lang="en"><body><UploadManager><main>{children}</main></UploadManager></body></html>;
 }

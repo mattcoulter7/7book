@@ -14,7 +14,7 @@ function Invoke-Compose {
 }
 
 function Start-Book {
-    Invoke-Compose up -d --build --wait --wait-timeout 600 gateway web authentik authentik-worker redis
+    Invoke-Compose up -d --build --wait --wait-timeout 600 gateway web authentik authentik-worker worker
 }
 
 Push-Location (Split-Path -Parent $PSScriptRoot)

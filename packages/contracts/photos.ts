@@ -1,0 +1,26 @@
+export const maxPhotoBytes = 100 * 1024 * 1024;
+export const photoAccept = ".jpg,.jpeg,.png,.webp,.heic,.heif";
+export const uploadLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+export const photoPageSize = 24;
+
+export function hasPhotoExtension(name: string) {
+  const extension = name.slice(name.lastIndexOf(".")).toLowerCase();
+  return photoAccept.split(",").includes(extension);
+}
+
+export type BookPhotos = {
+  total: number;
+  ready: number;
+  queued: number;
+  failed: number;
+  transferring: number;
+  next: string | null;
+  photos: Array<{
+    id: string;
+    name: string;
+    state: "queued" | "ready" | "failed";
+    thumbnail: boolean;
+    issue: string | null;
+    reasons: string[];
+  }>;
+};

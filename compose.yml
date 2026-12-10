@@ -80,6 +80,7 @@ services:
       AUTHENTIK_HOST: ${AUTH_ORIGIN:-http://auth.7book.localhost:8080}
       SEVEN_OIDC_SECRET: ${AUTH_CLIENT_SECRET:-setup-required}
       SEVEN_OIDC_CALLBACK: ${APP_ORIGIN:-http://7book.localhost:8080}/api/auth/oidc/callback
+      SEVEN_OIDC_START: ${APP_ORIGIN:-http://7book.localhost:8080}/api/auth/oidc/start
     depends_on:
       auth-db: {condition: service_healthy}
     volumes: ["auth_data:/data", "./infra/authentik:/blueprints/custom:ro"]
@@ -107,6 +108,8 @@ services:
     volumes: ["storage:/data"]
     depends_on:
       migrate: {condition: service_completed_successfully}
+      image: {condition: service_healthy}
+      redis: {condition: service_started}
     restart: unless-stopped
   renderer:
     image: 7book-renderer:local
@@ -125,6 +128,11 @@ services:
       HF_HOME: /models
       HF_HUB_OFFLINE: "1"
     volumes: ["storage:/data", "embeddings:/models"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
     restart: unless-stopped
   ollama:
     image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd

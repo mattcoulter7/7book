@@ -88,6 +88,12 @@ entries:
   - model: authentik_stages_user_login.userloginstage
     id: login
     identifiers: {name: 7book-login-owner}
+  - model: authentik_stages_redirect.redirectstage
+    id: open_7book
+    identifiers: {name: 7book-open-app-after-enrollment}
+    attrs:
+      mode: static
+      target_static: !Env SEVEN_OIDC_START
   - model: authentik_flows.flowstagebinding
     identifiers: {target: !KeyOf enrollment, stage: !KeyOf invitation, order: 0}
   - model: authentik_flows.flowstagebinding
@@ -96,3 +102,5 @@ entries:
     identifiers: {target: !KeyOf enrollment, stage: !KeyOf write, order: 20}
   - model: authentik_flows.flowstagebinding
     identifiers: {target: !KeyOf enrollment, stage: !KeyOf login, order: 30}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf enrollment, stage: !KeyOf open_7book, order: 40}

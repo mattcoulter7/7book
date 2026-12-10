@@ -26,13 +26,19 @@ Docker Desktop reserved TCP 56379 on this machine. The development override defa
 
 SQL migration checksums use LF line endings. Existing databases with a Windows CRLF checksum are updated to the equivalent LF checksum under the migration lock. This supports rerunning migrations when restoring onto a different host OS.
 
-M0 still needs platform checks on macOS and Linux arm64, representative phone-photo and print review, and a labelled held-out corpus for quality thresholds. M1 starts with the signed-in dashboard, profile, owner-scoped project creation, and partial Compose operations. The later ingestion, editing, and export milestones remain open.
+M0 still needs platform checks on macOS and Linux arm64, representative phone-photo and print review, and a labelled held-out corpus for quality thresholds. M1 starts with the signed-in dashboard, profile, owner-scoped project creation, and partial Compose operations. The book uploader and photo gallery are the first M2 slice. The account photo-library picker, memory editing, and production export remain open.
 
 ## Start the foundation stack
 
-Start Docker Desktop and run `./scripts/7book.ps1 setup` from PowerShell on a fresh Windows checkout. The matching Make target is `make setup`. Setup creates the local secrets file once, starts the database, app, gateway, Redis, and authentik, and prints a one-use owner enrollment link. After enrolling through that link, sign in to [7book](http://7book.localhost:8080) with the new identity and choose a timezone.
+Start Docker Desktop and run `./scripts/7book.ps1 setup` from PowerShell on a fresh Windows checkout. The matching Make target is `make setup`. Setup creates the local secrets file once, starts the database, app, gateway, Redis, and authentik, and prints a one-use owner enrollment link. The enrollment flow opens 7book sign-in automatically. Choose your timezone when the profile form appears. If an earlier enrollment opened the authentik dashboard and showed a permission error, use the account you already created to [sign in to 7book](http://7book.localhost:8080/api/auth/oidc/start).
 
 Use `up`, `down`, `logs`, and `doctor` with either wrapper. `down` keeps the named volumes. On the reference machine, `.env` points the app and doctor at the native Ollama service via `http://host.docker.internal:11434`. The local server startup command is below.
+
+## Upload photos to a book
+
+Open a book and use **Choose photos**, **Choose folder**, or the drop area under **Upload photos**. 7book accepts JPEG, PNG, WebP, HEIC and HEIF up to 100 MiB per file. Choose the same files again to resume interrupted transfers within seven days. The upload manager continues transfers during navigation within 7book. Closing the browser pauses transfer of any bytes still on the device.
+
+PostgreSQL records the upload before the first chunk. BullMQ runs the durable ingestion tasks and the image service creates private thumbnails and derivatives. Files whose bytes match an existing asset in the same account reuse that asset. The worker can finish a saved upload after the browser closes, and removes completed staging links after one day. **Profile** sets the default timezone for new books. Each book has its own **Photo timezone** control for camera timestamps without an offset.
 
 ## Re-run the proofs on Windows
 

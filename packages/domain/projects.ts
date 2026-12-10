@@ -1,5 +1,6 @@
 import { BookError, profileInput, projectInput } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
+import { updatePhotoExceptions } from "./photos";
 
 type Project = { id: string; title: string; timezone: string; memories: number; photos: number };
 
@@ -20,6 +21,22 @@ export async function saveProfile(owner: string, input: unknown) {
   const { displayName, timezone } = profileInput.parse(input);
   await pool.query("UPDATE app_profile SET display_name=$2,timezone=$3,onboarded=true WHERE id=$1 AND enabled",
     [owner, displayName, timezone]);
+}
+
+export async function saveProjectTimezone(owner: string, project: string, timezone: string) {
+  return transaction(async (tx) => {
+    const { rows: [book] } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean }>(
+      `UPDATE project SET timezone=$3,timezone_confirmed=true,revision=revision+1,updated_at=now()
+       WHERE id=$1 AND owner=$2 RETURNING id,timezone,timezone_confirmed`, [project, owner, timezone],
+    );
+    if (!book) return false;
+    const { rows: photos } = await tx.query<{ asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> }>(
+      `SELECT pa.asset,am.raw,pa.overrides FROM project_asset pa JOIN asset_metadata am ON am.asset=pa.asset
+       WHERE pa.project=$1 AND pa.owner=$2 AND pa.included`, [project, owner],
+    );
+    await updatePhotoExceptions(tx, book, photos);
+    return true;
+  });
 }
 
 export async function createProject(owner: string, input: unknown) {

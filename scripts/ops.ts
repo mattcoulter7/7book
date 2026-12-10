@@ -67,7 +67,6 @@ async function enrollOwner() {
     await tx.query("INSERT INTO service_setting(key,value) VALUES ('owner_invitation_issued','true') ON CONFLICT DO NOTHING");
     const link = new URL(`/if/flow/${flowSlug}/`, authority);
     link.searchParams.set("itoken", invitation.pk);
-    link.searchParams.set("next", process.env.APP_ORIGIN ?? "http://7book.localhost:8080");
     console.log(`Open this one-use owner enrollment link in your browser\n${link.href}`);
   });
 }

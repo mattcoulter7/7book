@@ -3,8 +3,9 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { account } from "@7book/domain/auth";
 import { listProjects } from "@7book/domain/projects";
-import { completeProfile, makeBook } from "./actions";
-import { SignOut } from "./SignOut";
+import { makeBook } from "./actions";
+import { AccountHeader } from "./AccountHeader";
+import { ProfileForm } from "./ProfileForm";
 
 const signInMessages: Record<string, string> = {
   expired: "Your sign-in expired. Sign in again.",
@@ -17,20 +18,14 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const { signin, profile, project } = await searchParams;
   const message = typeof signin === "string" && Object.hasOwn(signInMessages, signin) ? signInMessages[signin] : null;
   return <>
-    <header><Link className="wordmark" href="/">7book</Link>{user && <SignOut />}</header>
+    <AccountHeader signedIn={Boolean(user)} showProfile={Boolean(user?.onboarded)} />
     {!user ? <section className="welcome">
       <h1>Your memories.<br />Seven photos or fewer.</h1>
       {message && <p role="alert">{message}</p>}
       <a className="button" href="/api/auth/oidc/start">Sign in</a>
     </section> : !user.onboarded ? <section className="panel narrow">
       <h1>Set up your profile</h1>
-      <form action={completeProfile}>
-        <label>Display name<input name="displayName" required defaultValue={user.display_name} autoComplete="nickname" /></label>
-        <label>Default timezone<input name="timezone" required defaultValue={user.timezone} aria-describedby="timezone-help" /></label>
-        <p id="timezone-help">Use an IANA timezone such as Australia/Sydney. 7book suggests it for photos without a timezone.</p>
-        {profile === "invalid" && <p role="alert">Enter a display name and a valid timezone.</p>}
-        <button className="button">Save profile</button>
-      </form>
+      <ProfileForm name={user.display_name} timezone={user.timezone} status={profile} />
     </section> : <>
       <section className="panel dashboard">
         <h1>Your books</h1>

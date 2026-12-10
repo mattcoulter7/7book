@@ -1,22 +1,35 @@
 "use server";
 
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ZodError } from "zod";
-import { BookError } from "@7book/contracts";
+import { BookError, id, timezone } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
-import { createProject, saveProfile } from "@7book/domain/projects";
+import { createProject, saveProfile, saveProjectTimezone } from "@7book/domain/projects";
 
 export async function completeProfile(form: FormData) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
+  const settings = form.get("settings") === "profile";
   try {
     await saveProfile(user.id, { displayName: form.get("displayName"), timezone: form.get("timezone") });
   } catch (error) {
-    if (error instanceof ZodError) redirect("/?profile=invalid");
+    if (error instanceof ZodError) redirect(settings ? "/profile?profile=invalid" : "/?profile=invalid");
     throw error;
   }
-  redirect("/");
+  redirect(settings ? "/profile?profile=saved" : "/");
+}
+
+export async function changeProjectTimezone(projectId: string, form: FormData) {
+  const user = await account(await headers());
+  if (!user) redirect("/?signin=expired");
+  const project = id.safeParse(projectId);
+  if (!project.success) notFound();
+  const path = "/projects/" + project.data;
+  const selected = timezone.safeParse(form.get("timezone"));
+  if (!selected.success) redirect(path + "?timezone=invalid");
+  if (!await saveProjectTimezone(user.id, project.data, selected.data)) notFound();
+  redirect(path + "?timezone=saved");
 }
 
 export async function makeBook(form: FormData) {

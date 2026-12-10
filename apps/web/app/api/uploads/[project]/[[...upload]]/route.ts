@@ -1,0 +1,91 @@
+import { randomUUID } from "node:crypto";
+import { FileStore } from "@tus/file-store";
+import { Server } from "@tus/server";
+import { BookError, id } from "@7book/contracts";
+import { hasPhotoExtension, maxPhotoBytes, uploadLifetimeMs } from "@7book/contracts/photos";
+import { pool } from "@7book/db";
+import { origin, requireAccount, requireOrigin } from "@7book/domain/auth";
+import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "@7book/domain/photo-ingestion";
+import { storagePath } from "@7book/storage";
+
+export const runtime = "nodejs";
+
+type UploadRequest = { owner: string; project: string; upload?: string };
+const requests = new WeakMap<Request, UploadRequest>();
+let server: Server | undefined;
+
+function uploadServer() {
+  if (server) return server;
+  const datastore = new FileStore({ directory: storagePath(photoStaging), expirationPeriodInMilliseconds: uploadLifetimeMs });
+  datastore.extensions = ["creation", "expiration"];
+  server = new Server({
+    path: "/api/uploads",
+    datastore,
+    maxSize: maxPhotoBytes,
+    allowedOrigins: [origin],
+    namingFunction: () => randomUUID(),
+    getFileIdFromRequest: (request) => requests.get(request)?.upload,
+    generateUrl: (request, { id }) => `/api/uploads/${requests.get(request)!.project}/${id}`,
+    async onUploadCreate(request, upload) {
+      const { owner, project } = requests.get(request)!;
+      const batch = id.safeParse(upload.metadata?.batch);
+      const name = upload.metadata?.name?.replace(/[/\\\p{Cc}]/gu, "").trim() ?? "";
+      if (!batch.success || !upload.size || !hasPhotoExtension(name) || Array.from(name).length > 255) {
+        throw new BookError("INVALID_PHOTO", "Choose a JPEG, PNG, WebP, HEIC or HEIF photo.", 400);
+      }
+      await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size });
+      return { metadata: { name } };
+    },
+    async onUploadFinish(_request, upload) {
+      await expeditePhotoUpload(upload.id).catch(() => console.warn("Photo completion will be reconciled by the worker"));
+      return {};
+    },
+    onResponseError(_request, error) {
+      if (error instanceof BookError) return { status_code: error.status, body: error.message };
+      if ("status_code" in error && error.status_code < 500) return undefined;
+      console.warn("Photo transfer failed", error instanceof Error ? error.name : "Tus error");
+      return { status_code: 500, body: "7book could not save this transfer. Try again." };
+    },
+  });
+  return server;
+}
+
+type Context = { params: Promise<{ project: string; upload?: string[] }> };
+
+async function handle(request: Request, { params }: Context) {
+  const headers = { "Tus-Resumable": "1.0.0", "Cache-Control": "no-store" };
+  try {
+    if (request.method === "POST" || request.method === "PATCH") requireOrigin(request);
+    const user = await requireAccount(request.headers);
+    const { project, upload = [] } = await params;
+    const creation = request.method === "POST";
+    const options = request.method === "OPTIONS";
+    if (!id.safeParse(project).success || upload.length > 1 || (creation && upload.length) ||
+      ((upload.length || (!creation && !options)) && !id.safeParse(upload[0]).success)) {
+      throw new BookError("TRANSFER_NOT_FOUND", "Transfer not found.", 404);
+    }
+    if (upload.length) {
+      const result = await pool.query(`SELECT 1 FROM upload_session WHERE id=$1 AND project=$2 AND owner=$3
+        AND state IN ('transferring','uploaded')`, [upload[0], project, user.id]);
+      if (!result.rowCount) throw new BookError("TRANSFER_NOT_FOUND", "Transfer not found.", 404);
+    }
+    if (creation && (!/^[1-9]\d*$/.test(request.headers.get("upload-length") ?? "") ||
+      request.headers.get("content-type")?.startsWith("application/offset+octet-stream"))) {
+      throw new BookError("INVALID_PHOTO_LENGTH", "Choose a photo with a known size.", 400);
+    }
+    requests.set(request, { owner: user.id, project, upload: upload[0] });
+    return await uploadServer().handleWeb(request);
+  } catch (error) {
+    const message = error instanceof BookError ? error.message : "7book could not open this transfer. Try again.";
+    return new Response(request.method === "HEAD" ? null : message, {
+      status: error instanceof BookError ? error.status : 500, headers,
+    });
+  } finally {
+    requests.delete(request);
+  }
+}
+
+export const POST = handle;
+export const HEAD = handle;
+export const PATCH = handle;
+export const OPTIONS = handle;
