@@ -1,0 +1,31 @@
+# Product and interaction standard
+
+## 1. What we are making
+A customer dumps photos into 7book, watches meaningful memories emerge, makes small editorial decisions and exports a beautiful print-ready book. They should never need design skills. AI should feel like quiet assistance, not a task management system. The app should be as effortless as a consumer photo library and have its own cute, chunky personality. “Easy to implement” is not a reason to make a customer fill out a form.
+
+## 2. Hierarchy of decisions
+Security, truthful billing, privacy, accessibility and user intent take precedence over visual minimalism. Then prefer: content before controls; direct manipulation before action menus; contextual action before persistent button; sensible defaults before configuration; autosave before save; real feedback before invented progress. Use an explicit form when data genuinely needs structured entry, such as login, payment, legal consent or a multi-field account setting. Keep visible text for consequential or unfamiliar actions. A recognizable icon still needs an accessible name, a tooltip when useful and a discoverable touch/keyboard alternative.
+
+## 3. Visual language
+- Preserve established chunky display typography, warm paper background, deep plum ink and deliberate coral, butter, lilac and mint accent pairs. Titan One and DM Sans were proposed in Wave 2; use the actual approved fonts and tokens in the repository. No silent rebrand. Only the brand headings and select expressive moments use display type. Body, dates, metadata and controls use readable sans-serif.
+- Use consistent spacing, radius, outline and offset-shadow/hover treatments. Reuse approved tokens. Audit contrast across every foreground/background pairing; do not rely on color alone. No random gradients, gratuitous badges or endless nested bordered panels.
+- Page hierarchy: persistent shell, clear page identity, one primary action where needed, then actual content. Avoid redundant titles and parallel navigation that compete. A sparse collection should look deliberately compact, not stretch to fill a huge empty card. Dense does not mean crowded.
+- One shared content-width strategy for each surface. Galleries exploit available space; editorial details have readable measure. Do not render a one-photo day as a huge fixed-height container. Make intentional whitespace in printed book spreads distinct from accidental dead space in the app.
+- Use stable skeletons and reserved media dimensions to prevent jumping. Keep selection indicators, photo aspect, date text and action overlays independent of layout.
+
+## 4. Motion and feedback
+Motion explains cause and effect. A memory expands from its card, neighbors make space, drag previews physically move, overlays emerge from their trigger. No unnecessary full-screen transitions or delayed interactivity. Use existing animation primitives; proposed starting durations 120–180 ms for microinteractions, 180–280 ms for layout and 220–350 ms for memory expansion. Tune by observing rather than enforcing arbitrary milliseconds. Interruptible transitions, immediate pointer feedback and reduced-motion alternatives are required. Avoid layout animation that shifts a focused element unpredictably. Preserve scroll position and return focus when an overlay closes.
+
+## 5. Accessibility and input
+Target WCAG 2.2 AA; automated tools catch only part of it. Keyboard focus visible and not obscured; semantic names, roles and states; logical focus order; dialogs trap and restore focus when modal; nonmodal activity does not trap. Offer an equivalent single-pointer/keyboard action for dragging; place it in a contextual menu or accessible interaction, not permanent Earlier/Later buttons. On touch, controls must be available without hover. Prefer 44 CSS px hit targets where practical; comply with applicable 24 CSS px minimum/spacing criteria. No interaction depends only on color, animation, fine motor precision, hovering or Shift. Selection mode works on touch. Support zoom/reflow and reduced motion. Do not hide actionable content behind non-interactive hover previews.
+
+## 6. Consumer language and trust
+Use “memories”, “photos”, “picks”, “making your book”, “writing your story”, “ready to export”. Use factual and calm explanations; no technical model, Kafka, embedding, worker, blob, internal IDs or raw exception messages in consumer UI. Developer and operator consoles may show technical details with appropriate authorization. File name and detailed metadata are available on demand, not primary content.
+
+Processing state is not photo quality, and photo quality is not personal meaning. A poor score must not shame users or imply their memory is inferior. Show the assessment as a suggestion with a brief reason and clear opportunity to override within the seven-distinct-shot rule. Never make up capture times, locations or personal stories. Distinguish estimated context from confirmed metadata; respect manual corrections. No AI results silently replace edited titles, descriptions, picks or context.
+
+## 7. Book invariants
+One style, one landscape page size (the established 10 × 8-inch contract), two facing pages per included memory and at most seven distinct selected shots. Memories, not individual book pages, are editable. Preview and export must share layout, text, crop and fonts. Automatic cropping; optional visual repositioning only if necessary and explicitly designed, not X/Y sliders. Verify long titles, accents, one-to-seven images, portrait/landscape/panorama and page parity. Map frames the actual region, not a default world map for a city trip. No silently clipped writing or false export-ready state. Never regress print quality to improve web performance.
+
+## 8. SaaS surfaces
+Self-hosted architecture must not leak into customer experience. Pricing and credit limits are clear before consumption. Account, billing, cancellation, archive, restore and deletion are reachable and understandable. Important irreversible or financial actions require meaningful text and intentional confirmation. No dark patterns, surprise charges, forced upsells or inaccessible cancellation. Provider configuration belongs to server/admin. Use established approved Wave 4 policy/ledger; this suite does not set prices or retention laws independently.

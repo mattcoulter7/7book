@@ -1,0 +1,30 @@
+# INACTIVE TEMPLATE: adapt actual package manager, services, commands and artifact paths.
+# Do not rename to .yml until real scripts exist and negative controls prove failure.
+name: 7book UX gate
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ux-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      # Replace with repo-pinned setup, lockfile install, isolated test services and fixtures.
+      - name: Run required UX checks
+        run: |
+          echo 'Template not integrated. Replace with verified repository commands.'
+          exit 1
+      # Once integrated: build/typecheck, targeted tests, Playwright matrix, evidence upload.
+      - name: Upload browser artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ux-evidence
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: warn
+          retention-days: 7

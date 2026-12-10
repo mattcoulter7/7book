@@ -1,0 +1,13 @@
+# Required browser test bindings
+
+Implement with actual seeded routes, auth helper and stable locators. These are requirements, not already implemented specs.
+
+1. `gallery-geometry`: fixture five sparse dates with portrait/landscape, plus dense group. For every viewport, open authenticated gallery, await stable media/fonts, call expectDisjoint and expectTilesDisjoint on rendered groups; check document overflow; scroll to virtualized groups and repeat; resize and repeat. Include valid intentional overlay case. Check exact header and tab count. Use screenshot comparisons after approved baseline exists.
+2. `gallery-selection`: click check, shift across range, add second disjoint range, select/partially select day, clear with Escape, touch and keyboard alternatives. Assert exact IDs and count; no tile resize. Click photo when not selecting, verify lightbox and focus restore.
+3. `memory-drag-live`: record sibling position and scroll coordinates, pointer down on real drag target, move in multiple steps into insertion zone, assert visible overlay and expected sibling displacement before mouse-up; capture screenshot. Release and verify exact order/membership, persist through reload. Repeat cross-memory, new memory and multi-photo; cancel and rollback. Assert expected direction and destination, not movement alone. Test auto-scroll separately to avoid false-positive displacement from scrolling.
+4. `memory-inline`: title/description edit, thought cloud context save, regeneration race, no obsolete form controls, restore after failure, automatic text fit, cap and stack behavior.
+5. `activity`: seed real job events, verify exact stage/counts and indeterminate semantics, retry/reconnect, overlay position and persistence, notifications; test actual upload/worker integration separately.
+6. `shell-accessibility`: profile and navigation persistence, icons accessible, visible focus, touch/reduced-motion, axe scans on populated states, no accidental overflow. Verify billing and destructive actions use clear labels.
+7. `book-preview-export`: use real existing renderer and test print geometry, resolution and parity when affected. Do not substitute UI snapshots for PDF checks.
+
+For each spec, fail if fixture is empty unexpectedly, and check state after reload. Use isolated test accounts and non-production services; avoid arbitrary sleeps, wait for observable state. Test fixtures must not require customer data. Store baseline screenshots under version control only after approval; temporary artifacts go to test output. Use trace/video for active interactions and screenshots at rest. Configure full matrix for core shared surfaces; targeted checks for small changes.

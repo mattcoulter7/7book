@@ -1,0 +1,5 @@
+# Integration starters — not installed CI
+
+Map these helpers to the actual 7book Playwright harness and its seeded routes. Do not copy a second test framework into the repo. The geometry helper uses explicit locators; no speculative production selectors. Add stable test IDs only where semantic roles are insufficient. Test clipped virtualized content in each scrolled viewport, not invisible DOM. The helper throws for empty sets; deliberately empty states should use dedicated assertions.
+
+`playwright/ux-geometry.ts` is reusable TypeScript for Playwright. `playwright/FIXTURE-CONTRACT.md` describes the actual integration specs Codex must write. `ci/ux-gate.yml.template` is an intentionally inactive GitHub Actions outline; adapt package installation, service startup, fixtures, Playwright config and artifact paths, and rename/merge only after testing. Do not run production Stripe, OAuth or AI against untrusted PRs. Test credentials must be isolated, with secrets unavailable to fork jobs. Configure required check and review rules separately.
