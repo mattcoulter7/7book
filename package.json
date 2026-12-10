@@ -1,0 +1,59 @@
+{
+  "name": "7book",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "dev": "next dev apps/web",
+    "build": "next build apps/web",
+    "start": "next start apps/web",
+    "worker": "tsx apps/worker/main.ts",
+    "renderer": "tsx apps/renderer/main.ts",
+    "migrate": "tsx packages/db/migrate.ts",
+    "test": "tsx --test packages/**/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "proof": "tsx evals/proof.ts",
+    "eval": "tsx evals/models.ts",
+    "ops": "tsx scripts/ops.ts"
+  },
+  "dependencies": {
+    "@fontsource/dm-sans": "5.3.1",
+    "@fontsource/fraunces": "5.3.1",
+    "@tanstack/react-query": "5.90.12",
+    "@tus/file-store": "2.1.2",
+    "@tus/server": "2.4.7",
+    "@uppy/core": "6.3.2",
+    "@uppy/tus": "6.0.1",
+    "archiver": "7.0.1",
+    "better-auth": "1.7.30",
+    "bullmq": "5.66.4",
+    "d3-geo": "3.1.1",
+    "drizzle-orm": "0.45.4",
+    "fontkit": "2.0.4",
+    "ioredis": "5.8.2",
+    "lucide-react": "0.468.0",
+    "next": "15.5.29",
+    "openid-client": "6.8.1",
+    "pg": "8.16.3",
+    "playwright": "1.56.1",
+    "react": "19.1.4",
+    "react-dom": "19.1.4",
+    "topojson-client": "3.1.0",
+    "tsx": "4.21.0",
+    "world-atlas": "2.0.2",
+    "zod": "4.3.4"
+  },
+  "devDependencies": {
+    "@types/archiver": "6.0.3",
+    "@types/d3-geo": "3.1.0",
+    "@types/fontkit": "2.0.8",
+    "@types/node": "22.19.3",
+    "@types/pg": "8.15.6",
+    "@types/react": "19.1.17",
+    "@types/react-dom": "19.1.11",
+    "@types/topojson-client": "3.1.5",
+    "typescript": "5.9.3"
+  }
+}

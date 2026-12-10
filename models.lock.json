@@ -1,0 +1,18 @@
+{
+  "vision": {
+    "provider": "Ollama",
+    "tag": "qwen3-vl:4b-instruct-q4_K_M",
+    "digest": "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318",
+    "promptVersion": 1,
+    "schemaVersion": 1
+  },
+  "embedding": {
+    "repository": "google/siglip2-base-patch16-224",
+    "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+    "processorRevision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+    "feature": "Siglip2Model.get_image_features",
+    "normalization": "L2",
+    "dimension": 768
+  },
+  "preprocessingVersion": 1
+}

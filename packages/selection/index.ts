@@ -1,0 +1,118 @@
+import { BookError } from "../contracts";
+
+export type Candidate = {
+  id: string; stack?: string; at?: number | null; excluded?: boolean;
+  hash?: string | null; vector?: number[] | null; quality?: number | null; type?: string;
+};
+export type Override = { left: string; right: string; together: boolean };
+export type Pick = { asset: string; pinned: boolean };
+export const pairKey = (a: string, b: string) => a < b ? a + ":" + b : b + ":" + a;
+
+export function similarity(a: number[], b: number[]) {
+  return a.length === b.length ? a.reduce((total, value, index) => total + value * b[index], 0) : 0;
+}
+
+function hashDistance(a?: string | null, b?: string | null) {
+  if (!a || !b) return 64;
+  let bits = BigInt("0x" + a) ^ BigInt("0x" + b);
+  let distance = 0;
+  while (bits) {
+    bits &= bits - 1n;
+    distance++;
+  }
+  return distance;
+}
+
+export function duplicate(a: Candidate, b: Candidate) {
+  const hash = hashDistance(a.hash, b.hash);
+  const close = a.at != null && b.at != null && Math.abs(a.at - b.at) <= 10_000;
+  const visual = a.vector && b.vector ? similarity(a.vector, b.vector) : null;
+  if (visual === null) return close && hash <= 2;
+  return (hash <= 4 && visual >= 0.97) || (close && hash <= 10 && visual >= 0.985);
+}
+
+export function stacks(photos: Candidate[], overrides: Override[], detect = true) {
+  const sorted = [...photos].sort((a, b) => a.id.localeCompare(b.id));
+  const apart = new Set(overrides.filter((pair) => !pair.together).map((pair) => pairKey(pair.left, pair.right)));
+  const groups = new Map(sorted.map((photo) => [photo.id, [photo]]));
+  const membership = new Map(sorted.map((photo) => [photo.id, photo.id]));
+  function merge(left: string, right: string) {
+    const a = membership.get(left);
+    const b = membership.get(right);
+    if (!a || !b || a === b) return;
+    const key = a < b ? a : b;
+    const joined = [...groups.get(a)!, ...groups.get(b)!];
+    groups.delete(a);
+    groups.delete(b);
+    groups.set(key, joined);
+    for (const photo of joined) membership.set(photo.id, key);
+  }
+  for (const pair of overrides) if (pair.together) merge(pair.left, pair.right);
+  for (const pair of overrides) {
+    if (!pair.together && membership.has(pair.left) && membership.get(pair.left) === membership.get(pair.right)) {
+      throw new BookError("STACK_CONFLICT", "These stack corrections disagree. Change one of the marked pairs.", 409);
+    }
+  }
+  if (detect) {
+    const clustered: Candidate[][] = [];
+    const candidates = Array.from(groups.values());
+    for (const group of candidates) {
+      const target = clustered.find((previous) => previous.every((a) => group.every((b) =>
+        !apart.has(pairKey(a.id, b.id)) && duplicate(a, b),
+      )));
+      if (target) {
+        merge(target[0].id, group[0].id);
+        target.push(...group);
+      } else clustered.push([...group]);
+    }
+  }
+  return Object.fromEntries(membership);
+}
+
+export function validateSelection(picks: Pick[], hero: string | null, candidates: Candidate[]) {
+  if (picks.length > 7) throw new BookError("SELECTION_LIMIT", "Replace a selected photo to make room for this one.", 409);
+  if (hero && !picks.some((pick) => pick.asset === hero)) throw new BookError("INVALID_HERO", "Choose a hero from the selected photos.");
+  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const used = new Set<string>();
+  for (const pick of picks) {
+    const candidate = byId.get(pick.asset);
+    if (!candidate || candidate.excluded) throw new BookError("INVALID_SELECTION", "This photo is unavailable in this memory.", 409);
+    const stack = candidate.stack ?? candidate.id;
+    if (used.has(stack)) throw new BookError("STACK_CONFLICT", "Choose one photo from each stack or mark the shots as different.", 409);
+    used.add(stack);
+  }
+}
+
+export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]) {
+  validateSelection(pins, null, photos);
+  const apart = new Set(overrides.filter((pair) => !pair.together).map((pair) => pairKey(pair.left, pair.right)));
+  const byId = new Map(photos.map((photo) => [photo.id, photo]));
+  const selected = pins.map((pin) => byId.get(pin.asset)!);
+  const explanations = new Map<string, string>();
+  for (const item of selected) explanations.set(item.id, "Pinned by you");
+  const stackOf = (photo: Candidate) => photo.stack ?? photo.id;
+  const used = new Set(selected.map(stackOf));
+  while (selected.length < 7) {
+    const ranked = photos.flatMap((photo) => {
+      if (photo.excluded || used.has(stackOf(photo)) || (photo.quality ?? 0.5) < 0.32) return [];
+      if (selected.some((item) => !apart.has(pairKey(item.id, photo.id)) && duplicate(item, photo))) return [];
+      const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
+      const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
+      const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
+      return [{ photo, value: 0.7 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.1 * coverage, coverage }];
+    }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
+    const next = ranked[0];
+    if (!next) break;
+    selected.push(next.photo);
+    used.add(stackOf(next.photo));
+    const alternatives = photos.filter((photo) => stackOf(photo) === stackOf(next.photo)).length;
+    explanations.set(next.photo.id, alternatives > 1 ? "Pick from " + alternatives + " similar shots" :
+      next.coverage && next.photo.type ? "Adds a " + next.photo.type + " view" : "Adds a distinct shot");
+  }
+  const hero = [...selected].sort((a, b) => (b.quality ?? 0.5) - (a.quality ?? 0.5) || a.id.localeCompare(b.id))[0];
+  return {
+    picks: selected.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.id.localeCompare(b.id))
+      .map((photo) => ({ asset: photo.id, pinned: pins.some((pin) => pin.asset === photo.id) })),
+    hero: hero?.id ?? null, explanations: Object.fromEntries(explanations),
+  };
+}

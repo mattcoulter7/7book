@@ -1,0 +1,153 @@
+name: 7book
+x-app-env: &app-env
+  DATABASE_URL: postgresql://seven:${APP_DB_PASSWORD:-setup-required}@db/seven
+  REDIS_URL: redis://redis:6379
+  STORAGE_ROOT: /data
+  APP_ORIGIN: ${APP_ORIGIN:-http://7book.localhost:8080}
+  AUTH_ISSUER: ${AUTH_ISSUER:-http://auth.7book.localhost:8080/application/o/7book/}
+  AUTH_CLIENT_ID: ${AUTH_CLIENT_ID:-7book}
+  AUTH_CLIENT_SECRET: ${AUTH_CLIENT_SECRET:-setup-required}
+  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-setup-required}
+  IMAGE_SERVICE_URL: http://image:8000
+  OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+  PYTHON_BIN: python3
+x-ak-env: &ak-env
+  AUTHENTIK_POSTGRESQL__HOST: auth-db
+  AUTHENTIK_POSTGRESQL__NAME: authentik
+  AUTHENTIK_POSTGRESQL__USER: authentik
+  AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTH_DB_PASSWORD:-setup-required}
+  AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-setup-required}
+  AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+  AUTHENTIK_WEB__BASE_URL: ${AUTH_ORIGIN:-http://auth.7book.localhost:8080}
+services:
+  gateway:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      WEB_UPSTREAM: ${WEB_UPSTREAM:-web:3000}
+    volumes: ["./infra/Caddyfile:/etc/caddy/Caddyfile:ro"]
+    networks:
+      default:
+        aliases: [7book.localhost, auth.7book.localhost]
+    restart: unless-stopped
+  db:
+    image: pgvector/pgvector:0.8.1-pg16-bookworm@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
+    environment:
+      POSTGRES_USER: seven
+      POSTGRES_DB: seven
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-setup-required}
+    volumes: ["database:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "seven", "-d", "seven"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  auth-db:
+    image: pgvector/pgvector:0.8.1-pg16-bookworm@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_DB: authentik
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-setup-required}
+    volumes: ["auth_database:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "authentik", "-d", "authentik"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  redis:
+    image: redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    command: ["redis-server","--appendonly","yes","--maxmemory-policy","noeviction"]
+    volumes: ["redis:/data"]
+    restart: unless-stopped
+  authentik:
+    image: ghcr.io/goauthentik/server:2026.11.0@sha256:2621c13c611ef730d1c8bbc807bd4d7e2e786738347352f1c9cc05dcbd005398
+    command: server
+    environment: *ak-env
+    depends_on:
+      auth-db: {condition: service_healthy}
+    volumes: ["auth_data:/data"]
+    restart: unless-stopped
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:2026.11.0@sha256:2621c13c611ef730d1c8bbc807bd4d7e2e786738347352f1c9cc05dcbd005398
+    command: worker
+    environment:
+      <<: *ak-env
+      AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:-}
+      AUTHENTIK_BOOTSTRAP_PASSWORD_HASH: ${AUTHENTIK_BOOTSTRAP_PASSWORD_HASH:-}
+      AUTHENTIK_HOST: ${AUTH_ORIGIN:-http://auth.7book.localhost:8080}
+      SEVEN_OIDC_SECRET: ${AUTH_CLIENT_SECRET:-setup-required}
+      SEVEN_OIDC_CALLBACK: ${APP_ORIGIN:-http://7book.localhost:8080}/api/auth/oidc/callback
+    depends_on:
+      auth-db: {condition: service_healthy}
+    volumes: ["auth_data:/data", "./infra/authentik:/blueprints/custom:ro"]
+    restart: unless-stopped
+  migrate:
+    image: 7book-app:local
+    build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
+    command: ["npm","run","migrate"]
+    environment: *app-env
+    depends_on:
+      db: {condition: service_healthy}
+  web:
+    image: 7book-app:local
+    build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
+    environment: *app-env
+    volumes: ["storage:/data"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  worker:
+    image: 7book-app:local
+    build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
+    command: ["npm","run","worker"]
+    environment: *app-env
+    volumes: ["storage:/data"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  renderer:
+    image: 7book-renderer:local
+    build: {context: ., dockerfile: infra/app.Dockerfile, target: renderer}
+    environment: *app-env
+    volumes: ["storage:/data"]
+    shm_size: 256mb
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  image:
+    image: 7book-image:local
+    build: {context: ., dockerfile: infra/image.Dockerfile}
+    environment:
+      STORAGE_ROOT: /data
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+    volumes: ["storage:/data", "embeddings:/models"]
+    restart: unless-stopped
+  ollama:
+    image: ollama/ollama:0.40.21
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NO_CLOUD: "1"
+    volumes: ["ollama:/root/.ollama"]
+    profiles: ["local-ai"]
+    restart: unless-stopped
+  ops:
+    image: 7book-app:local
+    build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
+    environment:
+      <<: *app-env
+      AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:-}
+    volumes: ["storage:/data"]
+    command: ["npm","run","ops","--","doctor"]
+    profiles: ["tools"]
+volumes:
+  database:
+  auth_database:
+  auth_data:
+  redis:
+  storage:
+  embeddings:
+  ollama:

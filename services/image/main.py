@@ -1,0 +1,190 @@
+import hashlib
+import io
+import json
+import os
+import re
+import resource
+import shutil
+import subprocess
+import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from fastapi import FastAPI, HTTPException
+from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
+from pydantic import BaseModel
+
+register_heif_opener()
+Image.MAX_IMAGE_PIXELS = 100_000_000
+ROOT = Path(os.getenv("STORAGE_ROOT", ".local/storage")).resolve()
+LOCK = json.loads((Path(__file__).resolve().parents[2] / "models.lock.json").read_text())
+SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "HEIF": "image/heif"}
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class ImageRequest(BaseModel):
+    original: str
+    prefix: str
+    operation: Literal["prepare", "print", "embedding"]
+
+
+def storage_path(key: str) -> Path:
+    if not re.fullmatch(r"[a-zA-Z0-9_./-]+", key):
+        raise ValueError("Invalid storage key")
+    result = (ROOT / key).resolve()
+    if not result.is_relative_to(ROOT) or result == ROOT:
+        raise ValueError("Invalid storage key")
+    return result
+
+
+def gps_number(parts, reference):
+    if len(parts) != 3 or reference not in ("N", "S", "E", "W"):
+        return None
+    degrees, minutes, seconds = map(float, parts)
+    return (degrees + minutes / 60 + seconds / 3600) * (-1 if reference in ("S", "W") else 1)
+
+
+def extract_metadata(path, image):
+    tool = shutil.which("exiftool")
+    if tool:
+        try:
+            values = json.loads(subprocess.check_output(
+                [tool, "-json", "-G1", "-n", "-EXIF:all", "-XMP:all", "-Composite:GPSLatitude",
+                 "-Composite:GPSLongitude", str(path)], timeout=20, stderr=subprocess.DEVNULL
+            ))[0]
+            values.pop("SourceFile", None)
+            return values
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError):
+            pass
+    exif = image.getexif()
+    tags = exif.get_ifd(ExifTags.IFD.Exif)
+    gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+    raw = {}
+    for name, tag in (("DateTimeOriginal", 36867), ("OffsetTimeOriginal", 36881), ("SubSecTimeOriginal", 37521)):
+        value = tags.get(tag, exif.get(tag))
+        if value is not None:
+            raw["ExifIFD:" + name] = str(value)
+    for name, coord, ref in (("GPSLatitude", 2, 1), ("GPSLongitude", 4, 3)):
+        try:
+            if coord in gps and ref in gps:
+                raw["Composite:" + name] = gps_number(gps[coord], gps[ref])
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+    return raw
+
+
+def upright_rgb(image):
+    profile = image.info.get("icc_profile")
+    upright = ImageOps.exif_transpose(image)
+    alpha = upright.convert("RGBA").getchannel("A") if "A" in upright.getbands() or "transparency" in upright.info else None
+    source = upright if upright.mode in ("RGB", "L", "CMYK", "LAB") else upright.convert("RGB")
+    if profile:
+        try:
+            rgb = ImageCms.profileToProfile(source, io.BytesIO(profile), SRGB, outputMode="RGB")
+        except (ImageCms.PyCMSError, OSError, ValueError) as error:
+            raise ValueError("Unusable embedded color profile") from error
+    else:
+        rgb = source.convert("RGB")
+    if alpha is not None:
+        paper = Image.new("RGB", rgb.size, "#fff8ef")
+        paper.paste(rgb, mask=alpha)
+        rgb = paper
+    # A new image drops EXIF, gain maps, and ancillary source chunks.
+    rgb.info.clear()
+    return rgb
+
+
+def derivative(image, prefix, kind, size=None):
+    key = prefix + "/" + kind + ".jpg"
+    target = storage_path(key)
+    target.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    result = image.copy() if size else image
+    if size:
+        result.thumbnail((size, size), Image.Resampling.LANCZOS)
+    temporary = target.with_name(target.name + "." + os.urandom(8).hex() + ".tmp")
+    try:
+        result.save(temporary, format="JPEG", quality=94 if kind == "print" else 87,
+                    subsampling=0, icc_profile=SRGB.tobytes())
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    with target.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"key": key, "width": result.width, "height": result.height, "checksum": checksum}
+
+
+def technical(image):
+    small = image.resize((64, 64), Image.Resampling.LANCZOS).convert("L")
+    pixels = np.asarray(small, dtype=np.float32)
+    laplacian = 4 * pixels[1:-1, 1:-1] - pixels[:-2, 1:-1] - pixels[2:, 1:-1] - pixels[1:-1, :-2] - pixels[1:-1, 2:]
+    comparison = np.asarray(image.convert("L").resize((9, 8), Image.Resampling.LANCZOS))
+    bits = (comparison[:, 1:] > comparison[:, :-1]).flatten()
+    return {
+        "sharpness": float(laplacian.var()), "dark": float((pixels < 12).mean()),
+        "light": float((pixels > 245).mean()),
+        "hash": format(sum(int(bit) << index for index, bit in enumerate(bits)), "016x"),
+    }
+
+
+@lru_cache(maxsize=1)
+def encoder():
+    import torch
+    from transformers import AutoProcessor, Siglip2Model
+
+    spec = LOCK["embedding"]
+    torch.set_num_threads(int(os.getenv("EMBEDDING_THREADS", "2")))
+    options = {"revision": spec["revision"], "local_files_only": True}
+    processor = AutoProcessor.from_pretrained(spec["repository"], **options)
+    model = Siglip2Model.from_pretrained(spec["repository"], **options).eval()
+    return torch, processor, model
+
+
+def embed(image):
+    torch, processor, model = encoder()
+    inputs = processor(images=image, return_tensors="pt").pixel_values
+    with torch.inference_mode():
+        features = model.get_image_features(pixel_values=inputs)
+        if not isinstance(features, torch.Tensor):
+            features = features.pooler_output
+        vector = torch.nn.functional.normalize(features.float(), dim=-1)[0].tolist()
+    if len(vector) != 768 or not np.isfinite(vector).all() or abs(np.linalg.norm(vector) - 1) > 0.00001:
+        raise ValueError("Invalid embedding vector")
+    return vector
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "formats": list(FORMATS), "exiftool": bool(shutil.which("exiftool"))}
+
+
+@app.post("/process")
+def process(request: ImageRequest):
+    start = time.perf_counter()
+    try:
+        original = storage_path(request.original)
+        with Image.open(original) as raw:
+            if raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError("Photo exceeds the 100 megapixel limit")
+            if request.operation == "embedding":
+                return {"vector": embed(raw.convert("RGB")), "elapsedMs": round((time.perf_counter() - start) * 1000),
+                        "peakRss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
+            if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1:
+                raise ValueError("This file is not a supported still photo")
+            mime = FORMATS[raw.format]
+            metadata = extract_metadata(original, raw) if request.operation == "prepare" else {}
+            image = upright_rgb(raw)
+        if request.operation == "print":
+            return derivative(image, request.prefix, "print")
+        files = {kind: derivative(image, request.prefix, kind, size) for kind, size in (
+            ("thumb", 320), ("preview", 2048), ("analysis", 1536)
+        )}
+        return {"metadata": metadata, "width": image.width, "height": image.height, "mime": mime,
+                "derivatives": files, "technical": technical(image)}
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as error:
+        code = 503 if request.operation == "embedding" else 422
+        info = str(error) if isinstance(error, ValueError) else "The photo or required local model could not be opened"
+        raise HTTPException(code, info[:180]) from error

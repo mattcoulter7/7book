@@ -1,0 +1,96 @@
+version: 1
+metadata:
+  name: 7book local identity
+  labels:
+    blueprints.goauthentik.io/instantiate: "true"
+entries:
+  - model: authentik_core.group
+    id: owners
+    identifiers: {name: 7book-owners}
+  - model: authentik_core.group
+    id: members
+    identifiers: {name: 7book-members}
+  - model: authentik_providers_oauth2.oauth2provider
+    id: provider
+    identifiers: {name: 7book}
+    attrs:
+      client_type: confidential
+      client_id: 7book
+      client_secret: !Env SEVEN_OIDC_SECRET
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      sub_mode: user_uuid
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, profile]]
+      redirect_uris:
+        - matching_mode: strict
+          url: !Env SEVEN_OIDC_CALLBACK
+  - model: authentik_core.application
+    id: application
+    identifiers: {slug: 7book}
+    attrs:
+      name: 7book
+      provider: !KeyOf provider
+      policy_engine_mode: any
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf application, group: !KeyOf owners, order: 0}
+  - model: authentik_policies.policybinding
+    identifiers: {target: !KeyOf application, group: !KeyOf members, order: 1}
+  - model: authentik_flows.flow
+    id: enrollment
+    identifiers: {slug: 7book-owner-enrollment}
+    attrs:
+      name: 7book owner enrollment
+      title: Create your 7book account
+      designation: enrollment
+      authentication: require_unauthenticated
+  - model: authentik_stages_invitation.invitationstage
+    id: invitation
+    identifiers: {name: 7book-owner-invitation}
+    attrs: {continue_flow_without_invitation: false}
+  - model: authentik_stages_prompt.prompt
+    id: username
+    identifiers: {name: 7book-username}
+    attrs: {field_key: username, label: Username, type: username, required: true, order: 0}
+  - model: authentik_stages_prompt.prompt
+    id: email
+    identifiers: {name: 7book-email}
+    attrs: {field_key: email, label: Email, type: email, required: true, order: 1}
+  - model: authentik_stages_prompt.prompt
+    id: name
+    identifiers: {name: 7book-name}
+    attrs: {field_key: name, label: Display name, type: text, required: true, order: 2}
+  - model: authentik_stages_prompt.prompt
+    id: password
+    identifiers: {name: 7book-password}
+    attrs: {field_key: password, label: Password, type: password, required: true, order: 3}
+  - model: authentik_stages_prompt.prompt
+    id: confirm
+    identifiers: {name: 7book-password-confirm}
+    attrs: {field_key: password_repeat, label: Confirm password, type: password, required: true, order: 4}
+  - model: authentik_stages_prompt.promptstage
+    id: prompt
+    identifiers: {name: 7book-owner-details}
+    attrs:
+      fields: [!KeyOf username, !KeyOf email, !KeyOf name, !KeyOf password, !KeyOf confirm]
+  - model: authentik_stages_user_write.userwritestage
+    id: write
+    identifiers: {name: 7book-create-owner}
+    attrs:
+      user_creation_mode: always_create
+      create_users_group: !KeyOf owners
+  - model: authentik_stages_user_login.userloginstage
+    id: login
+    identifiers: {name: 7book-login-owner}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf enrollment, stage: !KeyOf invitation, order: 0}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf enrollment, stage: !KeyOf prompt, order: 10}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf enrollment, stage: !KeyOf write, order: 20}
+  - model: authentik_flows.flowstagebinding
+    identifiers: {target: !KeyOf enrollment, stage: !KeyOf login, order: 30}
