@@ -1,5 +1,7 @@
 # 7book implementation notes
 
+See [Wave 2](wave-2.md) for the beta workflow, verification and original-plan audit. This document preserves the initial integration results.
+
 ## M0 integration results
 
 Reference machine, 10 December 2026. Windows x64 on a Razer Blade 14 with a Ryzen 9 6900HX, 16 GB RAM, and an RTX 3070 Ti Laptop GPU with 8 GiB VRAM. Running Docker Desktop with WSL 2.4.13.0 and Docker Engine 28.0.4. Container and model pins live in the Compose files, Dockerfiles, package lock, Python requirements, and model lock.
