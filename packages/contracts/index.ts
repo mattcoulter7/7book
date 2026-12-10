@@ -14,10 +14,16 @@ const bounded = (limit: number) => z.string().max(limit * 16).trim().refine(
 export const id = z.uuid();
 export const ids = z.array(id).min(1).max(500);
 export const revision = z.number().int().positive();
-export const timezone = z.string().max(100).refine((value) => {
-  try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
-}, "Choose a valid IANA timezone.");
-export const projectInput = z.object({ title: bounded(100).refine(Boolean), requestKey: id.optional() });
+export const timezone = z.string().max(100).transform((value, ctx) => {
+  try {
+    if (!value.includes("/") && value.toUpperCase() !== "UTC") throw new RangeError();
+    return new Intl.DateTimeFormat("en", { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    ctx.addIssue({ code: "custom", message: "Choose a valid IANA timezone." });
+    return z.NEVER;
+  }
+});
+export const projectInput = z.object({ title: bounded(100).refine(Boolean), requestKey: id.optional(), timezone: timezone.optional() });
 export const profileInput = z.object({ displayName: bounded(80).refine(Boolean), timezone });
 export const memoryInput = z.object({
   revision,

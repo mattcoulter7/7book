@@ -2,7 +2,7 @@ import { geoNaturalEarth1, geoPath } from "d3-geo";
 import { feature } from "topojson-client";
 import land from "world-atlas/land-110m.json";
 import { BookError } from "../contracts";
-import { measure } from "./fonts";
+import { lineMetrics, measure } from "./fonts";
 import { ACCENTS, HEIGHT, INK, PAPER, STYLE, WIDTH, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
 
 function blank(number: number, label: string, background = PAPER): Page {
@@ -37,25 +37,30 @@ function lines(text: string, width: number, size: number, font: "title" | "body"
 
 function storyText(page: Page, story: Story, limit: number) {
   const x = 42;
-  let y = 75;
-  const add = (text: string, size: number, spacing: number, font: "title" | "body", width: number, field: string) => {
+  let y = 65;
+  const add = (text: string, size: number, gap: number, font: "title" | "body", width: number, field: string) => {
     if (!text) return;
     const wrapped = lines(text, width, size, font);
-    if (y + spacing * (wrapped.length - 1) > limit) {
+    const { ascent, descent } = lineMetrics(size, font);
+    const height = ascent + descent;
+    if (y + height * wrapped.length > limit || wrapped.some((line) => measure(line, size, font) > width)) {
       throw new BookError("TEXT_OVERFLOW", "Shorten the " + field + " in “" + story.title + "” to fit its page.", 409, { memory: story.id, field });
     }
     for (const line of wrapped) {
-      page.text.push({ x, y, size, font, text: line });
-      y += spacing;
+      if (line) page.text.push({ x, y: y + ascent, size, font, text: line, bounds: { x, y, w: measure(line, size, font), h: height } });
+      y += height;
     }
+    y += gap;
   };
-  add(story.dates, 10, 18, "body", 590, "dates");
-  y += 8;
-  add(story.title || "Untitled memory", 37, 42, "title", 600, "title");
-  add(story.location, 13, 20, "body", 590, "location");
-  y += 9;
-  add(story.description, 12, 17, "body", 595, "description");
+  add(story.dates, 11, 10, "body", 620, "dates");
+  add(story.title || "Untitled memory", 36, 5, "title", 620, "title");
+  add(story.location, 11, 13, "body", 620, "location");
+  add(story.description, 13, 0, "body", 600, "description");
   return y;
+}
+
+export function checkStoryFit(story: Pick<Story, "id" | "title" | "description" | "location" | "dates">, photoCount: number) {
+  return storyText(blank(2, story.title), { ...story, accent: 0, hero: null, photos: [], coordinates: null }, photoCount > 1 ? 346 : 510);
 }
 
 function frame(asset: AssetGeometry, bounds: Rect) {
@@ -103,9 +108,9 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   try {
     end = storyText(left, story, count > 1 ? 346 : 510);
   } catch (error) {
-    if (strict) throw error;
-    left.text.push({ x: 42, y: 305, size: 12, font: "body", text: "Shorten the memory text to finish this spread." });
-    end = 326;
+    if (strict || !(error instanceof BookError)) throw error;
+    left.text.push({ x: 42, y: 369, size: 12, font: "body", text: "Shorten the memory text to finish this spread." });
+    end = 382;
   }
   if (!count) {
     right.text.push({ x: 70, y: 282, size: 24, font: "title", text: "Choose photos for this memory" });
@@ -184,15 +189,31 @@ function mapSpread(stories: Story[]): Page[] {
   return [left, right];
 }
 
-export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false): Scene {
+export function layoutCover(title: string, cover?: AssetGeometry, strict = false): Page {
   const front = blank(1, "Title", INK);
-  front.rectangles.push({ x: 58, y: 74, w: 72, h: 7, fill: ACCENTS[0] });
-  const titleLines = lines(title, 600, 52, "title");
-  if (strict && titleLines.length > 7) throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its title page.", 409);
-  for (const [index, text] of titleLines.slice(0, 7).entries()) {
-    front.text.push({ x: 58, y: 142 + index * 54, text, size: 52, font: "title", color: PAPER });
+  front.rectangles.push({ x: 44, y: 66, w: 72, h: 8, fill: ACCENTS[0] });
+  if (cover) {
+    front.rectangles.push({ x: 353, y: 0, w: 367, h: HEIGHT, fill: ACCENTS[0] });
+    front.frames.push(frame(cover, { x: 374, y: 31, w: 315, h: 514 }));
   }
-  front.text.push({ x: 58, y: 521, text: "7book", size: 19, font: "title", color: PAPER });
+  const size = cover ? 38 : 52;
+  const width = cover ? 296 : 625;
+  const { ascent, descent } = lineMetrics(size, "title");
+  const height = ascent + descent;
+  const titleLines = lines(title, width, size, "title");
+  const maximum = Math.floor(390 / height);
+  if (strict && (titleLines.length > maximum || titleLines.some((line) => measure(line, size, "title") > width))) {
+    throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
+  }
+  for (const [index, text] of titleLines.slice(0, maximum).entries()) {
+    front.text.push({ x: 44, y: 97 + ascent + index * height, text, size, font: "title", color: PAPER });
+  }
+  front.text.push({ x: 44, y: 521, text: "7book", size: 23, font: "title", color: PAPER });
+  return front;
+}
+
+export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false, cover?: AssetGeometry): Scene {
+  const front = layoutCover(title, cover, strict);
   const pages = [front, ...(withMap ? mapSpread(stories) : [])];
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict));
   const closing = blank(pages.length + 1, "Closing");

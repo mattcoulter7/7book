@@ -1,10 +1,9 @@
 import { interpret } from "@7book/clustering";
-import { photoPageSize, uploadLifetimeMs, type BookPhotos } from "@7book/contracts/photos";
+import { embeddingSpace, lock } from "@7book/ai";
+import { editorialVersion, rubric } from "@7book/ai/editorial";
+import { photoPageSize, uploadLifetimeMs, type BookPhotos, type PhotoFilter } from "@7book/contracts/photos";
 import { pool, type Tx } from "@7book/db";
-import versions from "../../models.lock.json";
-
-type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
-type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> };
+import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
   if (!photos.length) return;
@@ -20,35 +19,61 @@ export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: Pho
     WHERE clustering_exception.resolution IS NULL AND clustering_exception.suggestion IS NULL`, [book.id, JSON.stringify(input)]);
 }
 
-export async function readBookPhotos(owner: string, project: string, after?: string): Promise<BookPhotos | null> {
-  const { rows: [counts] } = await pool.query<Omit<BookPhotos, "next" | "photos">>(`SELECT
-    count(a.id)::int AS total,
-    count(*) FILTER (WHERE a.state='ready')::int AS ready,
-    count(*) FILTER (WHERE a.state='queued')::int AS queued,
-    count(*) FILTER (WHERE a.state='failed')::int AS failed,
-    (SELECT count(*)::int FROM upload_session s WHERE s.project=p.id AND s.owner=p.owner
-      AND s.state='transferring' AND s.created_at>now()-($3::bigint * interval '1 millisecond')) AS transferring
-    FROM project p LEFT JOIN project_asset pa ON pa.project=p.id AND pa.owner=p.owner AND pa.included
-    LEFT JOIN asset a ON a.id=pa.asset AND a.owner=p.owner AND a.deleted_at IS NULL
-    WHERE p.id=$1 AND p.owner=$2 GROUP BY p.id`, [project, owner, uploadLifetimeMs]);
-  if (!counts) return null;
-
-  const { rows } = await pool.query<BookPhotos["photos"][number]>(`SELECT a.id,a.name,a.state,a.issue,
-    (d.asset IS NOT NULL) AS thumbnail,coalesce(e.reasons,'{}') AS reasons
+export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all"): Promise<BookPhotos | null> {
+  const { rows: [book] } = await pool.query("SELECT id FROM project WHERE id=$1 AND owner=$2", [project, owner]);
+  if (!book) return null;
+  const { rows: [result] } = await pool.query<Omit<BookPhotos, "next" | "transfers">>(`WITH gallery AS (
+    SELECT a.id,a.name,a.state,pa.imported_at,(d.asset IS NOT NULL) AS thumbnail,ma.memory,
+      coalesce(e.reasons,'{}') AS reasons,
+      (CASE WHEN md.asset IS NULL THEN 0 ELSE 15 END + CASE WHEN d.asset IS NULL THEN 0 ELSE 15 END
+        + CASE WHEN ae.asset IS NULL THEN 0 ELSE 25 END + CASE WHEN aa.asset IS NULL THEN 0 ELSE 45 END)::int AS progress,
+      CASE WHEN a.state='failed' THEN a.issue
+        WHEN v.state='failed' OR t.state='failed' THEN 'Photo analysis needs a retry.'
+        ELSE NULL END AS issue,
+      CASE WHEN a.state='failed' OR v.state='failed' OR t.state='failed' THEN 'failed'
+        WHEN a.state='queued' OR v.state IN ('pending','running') OR t.state IN ('pending','running') THEN 'processing'
+        WHEN ma.asset IS NULL THEN 'unassigned' ELSE 'ready' END AS status,
+      CASE WHEN a.state='queued' THEN 'Reading photo'
+        WHEN v.state='running' THEN 'Judging photo'
+        WHEN t.state='running' THEN 'Comparing photos'
+        WHEN v.state='pending' THEN 'Awaiting rating'
+        WHEN t.state='pending' THEN 'Awaiting comparison'
+        WHEN aa.asset IS NULL THEN 'Not rated yet' ELSE 'Rated' END AS stage
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner
+    LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='thumb' AND d.preprocess_version=$5
+    LEFT JOIN asset_derivative analysis ON analysis.asset=a.id AND analysis.purpose='analysis' AND analysis.preprocess_version=$5
+    LEFT JOIN processing_task v ON v.kind='vision' AND v.input_key=a.id || ':' || $6 || ':' || analysis.checksum
+    LEFT JOIN processing_task t ON t.kind='embedding' AND t.input_key=a.id || ':' || $7 || ':' || analysis.checksum
+    LEFT JOIN asset_analysis aa ON aa.asset=a.id AND aa.kind=$8 AND aa.version=$6 AND aa.input_checksum=analysis.checksum
+    LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$7 AND ae.preprocess_version=$5 AND ae.input_checksum=analysis.checksum
+    LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
     LEFT JOIN clustering_exception e ON e.project=pa.project AND e.asset=a.id AND e.resolution IS NULL
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included AND a.deleted_at IS NULL
-      AND ($3::uuid IS NULL OR (pa.imported_at,pa.asset) < (SELECT cursor.imported_at,cursor.asset
-        FROM project_asset cursor WHERE cursor.project=$1 AND cursor.owner=$2 AND cursor.asset=$3))
-    ORDER BY pa.imported_at DESC,pa.asset DESC LIMIT $4`, [project, owner, after ?? null, photoPageSize + 1, versions.preprocessingVersion]);
-  return { ...counts, photos: rows.slice(0, photoPageSize), next: rows.length > photoPageSize ? rows[photoPageSize - 1].id : null };
+  ), windowed AS (
+    SELECT * FROM gallery WHERE ($9='all' OR status=$9 OR ($9='unassigned' AND state='ready' AND memory IS NULL))
+      AND ($3::uuid IS NULL OR (imported_at,id)<(SELECT imported_at,asset FROM project_asset WHERE project=$1 AND owner=$2 AND asset=$3))
+    ORDER BY imported_at DESC,id DESC LIMIT $4
+  )
+  SELECT count(*)::int AS total, count(*) FILTER(WHERE status='ready')::int AS ready,
+    count(*) FILTER(WHERE status='processing')::int AS queued, count(*) FILTER(WHERE status='failed')::int AS failed,
+    (SELECT count(*)::int FROM upload_session WHERE project=$1 AND owner=$2 AND state='transferring'
+      AND created_at>now()-($10::bigint * interval '1 millisecond')) AS transferring,
+    coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.imported_at DESC,w.id DESC) FROM windowed w),'[]') AS photos
+  FROM gallery`,
+  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs]);
+  const { rows: transfers } = await pool.query<BookPhotos["transfers"][number]>(`SELECT s.id,s.name,t.state='failed' AS failed
+    FROM upload_session s JOIN processing_task t ON t.kind='complete' AND t.input_key=s.id::text
+    WHERE s.project=$1 AND s.owner=$2 AND s.state='transferring' AND s.created_at>now()-interval '7 days'
+    ORDER BY t.state='failed' DESC,s.created_at DESC LIMIT 12`, [project, owner]);
+  return { ...result, transfers, photos: result.photos.slice(0, photoPageSize),
+    next: result.photos.length > photoPageSize ? result.photos[photoPageSize - 1].id : null };
 }
 
-export async function findPhotoThumbnail(owner: string, asset: string) {
+export async function findPhotoThumbnail(owner: string, asset: string, purpose = "thumb") {
   const { rows: [thumbnail] } = await pool.query<{ storage_key: string }>(`SELECT d.storage_key
     FROM asset_derivative d JOIN asset a ON a.id=d.asset
     WHERE a.id=$1 AND a.owner=$2 AND a.deleted_at IS NULL AND a.state='ready'
-      AND d.purpose='thumb' AND d.preprocess_version=$3`, [asset, owner, versions.preprocessingVersion]);
+      AND d.purpose=$4 AND d.preprocess_version=$3`, [asset, owner, lock.preprocessingVersion, purpose]);
   return thumbnail?.storage_key;
 }

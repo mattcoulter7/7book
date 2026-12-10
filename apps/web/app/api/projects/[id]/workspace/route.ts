@@ -1,0 +1,91 @@
+import { z } from "zod";
+import { BookError, id, timezone } from "@7book/contracts";
+import { requireAccount, requireOrigin } from "@7book/domain/auth";
+import { bookAction, editBook } from "@7book/domain/books";
+import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
+import { assignPhotos, editMemory, editMemorySchema, readMemory } from "@7book/domain/memories";
+import { retryPhoto } from "@7book/domain/photo-analysis";
+import { getProject, previewTimezone, saveProjectTimezone } from "@7book/domain/projects";
+import { editStory, storyAction } from "@7book/domain/stories";
+import { checkStoryFit } from "@7book/book/layout";
+
+type Context = { params: Promise<{ id: string }> };
+const operation = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("assign"), input: z.unknown() }),
+  z.object({ type: z.literal("memory"), memory: id, input: editMemorySchema }),
+  z.object({ type: z.literal("story"), memory: id, input: storyAction }),
+  z.object({ type: z.literal("book"), input: bookAction }),
+  z.object({ type: z.literal("library"), input: libraryAction }),
+  z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
+  z.object({ type: z.literal("textFit"), memory: id, input: z.object({
+    title: z.string().max(1120), description: z.string().max(9600), location: z.string().max(1600),
+    start: z.iso.date().nullable(), end: z.iso.date().nullable(), picks: z.number().int().min(0).max(7),
+  }) }),
+]);
+
+function failure(error: unknown) {
+  if (error instanceof BookError) return Response.json({ code: error.code, message: error.message }, { status: error.status });
+  if (error instanceof z.ZodError || error instanceof SyntaxError) {
+    return Response.json({ code: "INVALID_INPUT", message: "Check the values you entered and try again." }, { status: 400 });
+  }
+  throw error;
+}
+
+export async function GET(request: Request, { params }: Context) {
+  try {
+    const user = await requireAccount(request.headers);
+    const project = id.parse((await params).id);
+    if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+    const query = new URL(request.url).searchParams;
+    const memory = query.get("memory");
+    const zone = query.get("timezone");
+    if (memory) {
+      const result = await readMemory(user.id, project, id.parse(memory));
+      if (!result) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
+      return Response.json(result, { headers: { "cache-control": "private, no-store" } });
+    }
+    if (zone) return Response.json(await previewTimezone(user.id, project, timezone.parse(zone)), { headers: { "cache-control": "private, no-store" } });
+    return Response.json(await readLibrary(user.id, project, id.optional().parse(query.get("after") ?? undefined)),
+      { headers: { "cache-control": "private, no-store" } });
+  } catch (error) { return failure(error); }
+}
+
+export async function POST(request: Request, { params }: Context) {
+  try {
+    requireOrigin(request);
+    const user = await requireAccount(request.headers);
+    const project = id.parse((await params).id);
+    if (Number(request.headers.get("content-length")) > 64_000) throw new BookError("REQUEST_SIZE", "The edit is too large.", 413);
+    const reader = request.body?.getReader();
+    if (!reader) throw new BookError("REQUEST_BODY", "Enter an edit.");
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let json = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > 64_000) { await reader.cancel(); throw new BookError("REQUEST_SIZE", "The edit is too large.", 413); }
+      json += decoder.decode(chunk.value, { stream: true });
+    }
+    const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });
+    if (data.type === "textFit") {
+      if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      const { title, description, location, start, end, picks } = data.input;
+      const dates = start && end && start !== end ? start + " – " + end : start || end || "";
+      checkStoryFit({ id: data.memory, title: title || "Untitled memory", description, location, dates }, picks);
+      return Response.json({ ok: true });
+    }
+    if (data.type === "memory") await editMemory(user.id, project, data.memory, data.input);
+    if (data.type === "story") await editStory(user.id, project, data.memory, data.input);
+    if (data.type === "book") return Response.json({ job: await editBook(user.id, project, data.input) });
+    if (data.type === "library") {
+      const { input } = data;
+      if (input.op === "timezone") await saveProjectTimezone(user.id, project, timezone.parse(input.timezone), input.revision);
+      else await editLibrary(user.id, project, input);
+    }
+    if (data.type === "analysis") await retryPhoto(user.id, project, data.asset, data.mode);
+    return Response.json({ ok: true });
+  } catch (error) { return failure(error); }
+}

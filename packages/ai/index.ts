@@ -51,24 +51,33 @@ export class OllamaVision implements VisionProvider {
   }
 
   async assess(image: string) {
+    const { value, elapsedMs } = await this.structured(assessmentSchema, prompt, [(await readFile(image)).toString("base64")]);
+    return { assessment: value, elapsedMs };
+  }
+
+  async structured<T>(schema: z.ZodType<T>, content: string, images: string[], temperature = 0, signal?: AbortSignal) {
     await this.verifyModel();
     const start = performance.now();
+    const configuredTimeout = Number(process.env.OLLAMA_TIMEOUT_MS);
+    const timeout = Number.isFinite(configuredTimeout) && configuredTimeout >= 30_000 ? configuredTimeout : 600_000;
     const response = await fetch(this.base + "/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(240_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
       body: JSON.stringify({
         model: lock.vision.tag, stream: false, keep_alive: "90s",
-        format: z.toJSONSchema(assessmentSchema),
-        options: { temperature: 0, num_ctx: 4096, num_predict: 650, ...(this.cpuOnly ? { num_gpu: 0 } : {}) },
-        messages: [{ role: "user", content: prompt, images: [(await readFile(image)).toString("base64")] }],
+        format: z.toJSONSchema(schema),
+        options: { temperature, num_ctx: 4096, num_predict: 650, ...(this.cpuOnly ? { num_gpu: 0 } : {}) },
+        messages: [{ role: "user", content, ...(images.length ? { images } : {}) }],
       }),
     });
     if (!response.ok) throw new Error("Local vision assessment failed (" + response.status + ")");
     const output = await response.json();
-    const assessment = assessmentSchema.safeParse(JSON.parse(output.message?.content ?? "null"));
+    const contentJson = output.message?.content;
+    if (typeof contentJson !== "string" || contentJson.length > 16_384) throw new Error("Local model returned invalid JSON");
+    const assessment = schema.safeParse(JSON.parse(contentJson));
     if (!assessment.success) throw new Error("Local vision returned an invalid assessment");
-    return { assessment: assessment.data, elapsedMs: Math.round(performance.now() - start) };
+    return { value: assessment.data, elapsedMs: Math.round(performance.now() - start) };
   }
 }
 

@@ -39,9 +39,14 @@ export function interpret(raw: Record<string, unknown>, overrides: Record<string
   else if (typeof offset === "string" && /^[+-]\d\d:\d\d$/.test(offset)) at = Date.parse(wall + offset);
   else if (!confirmed) reasons.push("Confirm the camera timezone");
   else {
-    const candidates = utcFromWall(wall, zone);
-    if (candidates.length === 1) at = candidates[0];
-    else reasons.push("Ambiguous camera time");
+    try {
+      const candidates = utcFromWall(wall, zone);
+      if (candidates.length === 1) at = candidates[0];
+      else reasons.push(candidates.length ? "Ambiguous camera time" : "Camera time does not exist in this timezone");
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      reasons.push("Choose a valid camera timezone");
+    }
   }
   if (!Number.isFinite(at) && !reasons.some((reason) => /time/i.test(reason))) reasons.push("Missing capture time");
   return { reasons, at: Number.isFinite(at) ? at : null, point, capture: point && Number.isFinite(at) ? { ...point, at, day } : null };

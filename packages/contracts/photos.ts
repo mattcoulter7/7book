@@ -2,6 +2,8 @@ export const maxPhotoBytes = 100 * 1024 * 1024;
 export const photoAccept = ".jpg,.jpeg,.png,.webp,.heic,.heif";
 export const uploadLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 export const photoPageSize = 24;
+export const photoFilters = ["all", "processing", "unassigned", "ready", "failed"] as const;
+export type PhotoFilter = typeof photoFilters[number];
 
 export function hasPhotoExtension(name: string) {
   const extension = name.slice(name.lastIndexOf(".")).toLowerCase();
@@ -14,6 +16,7 @@ export type BookPhotos = {
   queued: number;
   failed: number;
   transferring: number;
+  transfers: { id: string; name: string; failed: boolean }[];
   next: string | null;
   photos: Array<{
     id: string;
@@ -22,5 +25,9 @@ export type BookPhotos = {
     thumbnail: boolean;
     issue: string | null;
     reasons: string[];
+    status: Exclude<PhotoFilter, "all">;
+    progress: number;
+    stage: string;
+    memory: string | null;
   }>;
 };

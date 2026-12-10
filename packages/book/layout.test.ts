@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { layoutBook, layoutMemory } from "./layout";
+import { ACCENTS, INK, PAPER, type AssetGeometry, type Story } from "./types";
+import { suggestCover } from "../domain/books";
+
+const photos: AssetGeometry[] = Array.from({ length: 7 }, (_, index) => ({
+  id: String(index), width: [4032, 2600, 4032][index % 3], height: [3024, 3900, 1320][index % 3],
+  focalX: 0.8, focalY: 0.2, alt: "Fixture",
+}));
+const memory: Story = {
+  id: "memory", title: "À l’heure dorée sur les falaises et les plages de l’Atlantique",
+  description: "We took the coast path to the beach and sat on the rocks until the tide came in. ".repeat(3).trim(),
+  dates: "16 January 2025", location: "São Paulo", accent: 2, hero: "1", coordinates: null, photos,
+};
+
+test("all photo counts retain two facing pages with measured text clear of photos", () => {
+  for (let count = 1; count <= 7; count++) {
+    const spread = layoutMemory({ ...memory, photos: photos.slice(0, count) }, 2, true);
+    assert.deepEqual(spread.map((page) => page.side), ["left", "right"]);
+    assert.equal(new Set(spread.flatMap((page) => page.frames.map((item) => item.asset))).size, count);
+    const text = spread[0].text.flatMap((row) => row.bounds ? [row.bounds] : []);
+    for (const [index, box] of text.entries()) {
+      assert.ok(box.y >= (index ? text[index - 1].y + text[index - 1].h : 48));
+      assert.ok(box.y + box.h < Math.min(576, ...spread[0].frames.map((frame) => frame.y)));
+    }
+    for (const frame of spread.flatMap((page) => page.frames)) {
+      assert.ok(frame.crop.x >= 0 && frame.crop.y >= 0);
+      assert.ok(frame.crop.x + frame.crop.w <= frame.width + 1e-8 && frame.crop.y + frame.crop.h <= frame.height + 1e-8);
+    }
+  }
+  assert.throws(() => layoutMemory({ ...memory, description: "abc\n".repeat(90) }, 2, true), { code: "TEXT_OVERFLOW" });
+});
+
+test("adding the offline map preserves memory parity and the cover uses the highest rated pick", () => {
+  const candidates = [{ ...photos[0], score: 92 }, { ...photos[1], score: 90 }];
+  const cover = suggestCover(candidates, ["1"]);
+  assert.equal(cover?.id, "0");
+  assert.equal(suggestCover(candidates.map((p) => ({ ...p, score: null })), ["1"])?.id, "1");
+  const normal = layoutBook("À la mer", 1, [memory], false, true, cover);
+  const mapped = layoutBook("À la mer", 1, [memory], true, true, cover);
+  assert.deepEqual([mapped.width, mapped.height], [720, 576]);
+  assert.equal(mapped.pages.length, normal.pages.length + 2);
+  assert.deepEqual(mapped.pages.filter((page) => page.memory).map((page) => page.side), ["left", "right"]);
+  assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
+});
+
+test("paper, accents and keyboard focus meet the intended contrast targets", () => {
+  const luminance = (hex: string) => {
+    const channels = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
+    const [r, g, b] = channels.map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const surface of [PAPER, ...ACCENTS, "#a9e0e6"]) {
+    assert.ok((luminance(surface) + 0.05) / (luminance(INK) + 0.05) >= 4.5, surface);
+  }
+  assert.ok((luminance(PAPER) + 0.05) / (luminance("#534282") + 0.05) >= 3);
+});

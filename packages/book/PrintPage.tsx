@@ -13,6 +13,6 @@ export function PrintPage({ page, source }: { page: Page; source: (asset: string
       <image href={source(frame.asset)} width={frame.width} height={frame.height} preserveAspectRatio="none" />
     </svg>)}
     {page.text.map((line, index) => <text key={index} x={line.x} y={line.y} fill={line.color ?? INK} fontSize={line.size}
-      fontFamily={(line.font === "title" ? "'7book Title'" : "'7book Body'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}
+      fontFamily={(line.font === "title" ? "'7book Title', 'Titan One'" : "'7book Body', 'DM Sans'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}
   </svg>;
 }

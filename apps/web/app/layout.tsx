@@ -1,5 +1,5 @@
 import "./styles.css";
-import "@fontsource/fraunces/600.css";
+import "@fontsource/titan-one/400.css";
 import "@fontsource/dm-sans/400.css";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";

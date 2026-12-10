@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pikepdf
 import pypdfium2
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 
 def inspect(root: Path):
@@ -17,12 +17,13 @@ def inspect(root: Path):
     image_sizes = set()
     embedded_fonts = set()
     preview_differences = []
+    thumbnails = []
     dimensions = [0, 0, 720, 576]
     with (pikepdf.Pdf.open(file) as pdf, pypdfium2.PdfDocument(file) as rasterizer,
           Image.open(root / "preview.png") as screenshot):
-        assert len(pdf.pages) == len(rasterizer) == len(scene["pages"]) == 10
+        assert len(pdf.pages) == len(rasterizer) == len(scene["pages"])
         width, height = dimensions[2:]
-        assert screenshot.size == (2 * width, 6 * height), screenshot.size
+        assert screenshot.size == (2 * width, (len(scene["pages"]) + 2) // 2 * height), screenshot.size
         comparison_size = (width // 2, height // 2)
         for index, (page, expected) in enumerate(zip(pdf.pages, scene["pages"], strict=True)):
             assert list(page.mediabox) == list(page.cropbox) == dimensions, (index + 1, page.mediabox, page.cropbox)
@@ -42,6 +43,7 @@ def inspect(root: Path):
                 with closing(raster_page.render(scale=1)) as bitmap:
                     rendered = bitmap.to_pil().convert("RGB")
                     rendered.save(root / f"page-{index + 1:02}.png")
+                    thumbnails.append(ImageOps.contain(rendered, (300, 240), Image.Resampling.LANCZOS))
                     row, column = divmod(index + 1, 2)
                     x, y = column * width, row * height
                     preview = screenshot.crop((x, y, x + width, y + height)).convert("RGB")
@@ -52,8 +54,13 @@ def inspect(root: Path):
                     difference = max(ImageStat.Stat(comparison).mean)
                     assert difference < 3, (index + 1, difference)
                     preview_differences.append(round(difference, 3))
-    assert any("Fraunces" in font for font in embedded_fonts), embedded_fonts
+    assert any("TitanOne" in font or "Fraunces" in font for font in embedded_fonts), embedded_fonts
     assert any("DMSans" in font for font in embedded_fonts), embedded_fonts
+    contact = Image.new("RGB", (4 * 308 + 8, ((len(thumbnails) + 4) // 4) * 248 + 8), "#ded5d2")
+    for index, thumbnail in enumerate(thumbnails, start=1):
+        row, column = divmod(index, 4)
+        contact.paste(thumbnail, (8 + column * 308, 8 + row * 248))
+    contact.save(root / "contact.png")
     print(json.dumps({"pages": len(scene["pages"]), "points": dimensions[2:], "embeddedFonts": sorted(embedded_fonts),
                       "embeddedImageSizes": sorted(image_sizes),
                       "maxMeanPreviewDifference": max(preview_differences)}, indent=2))

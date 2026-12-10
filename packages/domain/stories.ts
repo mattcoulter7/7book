@@ -1,0 +1,80 @@
+import { z } from "zod";
+import { editorialVersion, rubric, storyDraftSchema, writeStory } from "@7book/ai/editorial";
+import { lock } from "@7book/ai";
+import { BookError, id, revision } from "@7book/contracts";
+import { pool, transaction } from "@7book/db";
+import { lockProject, touchBook } from "./memories";
+import { finishIngestionTask, lockIngestionTask, type IngestionTask } from "./task-state";
+
+export const storyAction = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("request"), revision, context: z.string().trim().max(2600) }),
+  z.object({ op: z.literal("discard"), draft: id }),
+  z.object({ op: z.literal("apply"), revision, draft: id, title: z.string().trim().min(1).max(70).optional(), description: z.string().trim().min(1).max(600).optional() }),
+]);
+
+export async function editStory(owner: string, project: string, memory: string, data: z.infer<typeof storyAction>) {
+  await transaction(async (tx) => {
+    await lockProject(tx, owner, project);
+    const { rows: [record] } = await tx.query<{ revision: number; title: string; description: string; location: string | null; dates: string | null; book: string }>(
+      `SELECT m.revision,m.title,m.description,CASE WHEN m.location_confirmed THEN m.location END AS location,
+        CASE WHEN m.protected THEN m.start_date::text END AS dates,p.title AS book
+       FROM memory m JOIN project p ON p.id=m.project WHERE m.id=$1 AND m.project=$2`, [memory, project]);
+    if (!record) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
+    if ("revision" in data && data.revision !== record.revision) throw new BookError("REVISION_CONFLICT", "Reload the memory before continuing.", 409);
+    if (data.op === "request") {
+      await tx.query("DELETE FROM memory_story_draft WHERE memory=$1", [memory]);
+      const { rows } = await tx.query<{ observation: string | null; sceneTags: string[] | null }>(`SELECT
+        aa.result->>'observation' AS observation,aa.result->'sceneTags' AS "sceneTags"
+        FROM selection_item s
+        LEFT JOIN asset_derivative d ON d.asset=s.asset AND d.purpose='analysis' AND d.preprocess_version=$4
+        LEFT JOIN asset_analysis aa ON aa.asset=s.asset AND aa.kind=$2 AND aa.version=$3 AND aa.input_checksum=d.checksum
+        WHERE s.memory=$1 ORDER BY s.position`, [memory, rubric, editorialVersion, lock.preprocessingVersion]);
+      if (!rows.some((photo) => photo.observation) && !data.context && !record.description) {
+        throw new BookError("STORY_CONTEXT", "Add a few words about the memory or wait for a selected photo to be rated.");
+      }
+      const input = { promptVersion: 2, project: record.book, title: record.title, existingStory: record.description, dates: record.dates,
+        location: record.location, photos: rows.filter((photo) => photo.observation), personalContext: data.context };
+      const { rows: [draft] } = await tx.query<{ id: string }>(`INSERT INTO memory_story_draft(memory,revision,context,input)
+        VALUES ($1,$2,$3,$4) RETURNING id`, [memory, record.revision, data.context, input]);
+      await tx.query("INSERT INTO processing_task(kind,input_key,payload) VALUES ('story',$1,$2)", [draft.id, { draft: draft.id }]);
+      return;
+    }
+    if (data.op === "discard") {
+      const removed = await tx.query("DELETE FROM memory_story_draft WHERE memory=$1 AND id=$2", [memory, data.draft]);
+      if (!removed.rowCount) throw new BookError("DRAFT_NOT_FOUND", "Draft not found.", 404);
+      return;
+    }
+    if (!data.title && !data.description) throw new BookError("EMPTY_DRAFT", "Choose which parts of the draft to apply.");
+    const applied = await tx.query(`UPDATE memory_story_draft SET state='applied'
+      WHERE memory=$1 AND id=$2 AND state='ready'`, [memory, data.draft]);
+    if (!applied.rowCount) throw new BookError("DRAFT_UNAVAILABLE", "This draft is unavailable.", 409);
+    await tx.query(`UPDATE memory SET title=coalesce($2,title),description=coalesce($3,description),
+      protected=true,revision=revision+1 WHERE id=$1`, [memory, data.title ?? null, data.description ?? null]);
+    await touchBook(tx, project);
+  });
+}
+
+export async function runStory(task: IngestionTask) {
+  const { draft } = z.object({ draft: id }).parse(task.payload);
+  const { rows: [record] } = await pool.query<{ input: unknown }>("SELECT input FROM memory_story_draft WHERE id=$1 AND state='pending'", [draft]);
+  if (!record) return transaction((tx) => finishIngestionTask(tx, task));
+  const cancelled = new AbortController();
+  const watch = setInterval(() => {
+    void pool.query("SELECT 1 FROM memory_story_draft WHERE id=$1 AND state='pending'", [draft])
+      .then(({ rowCount }) => { if (!rowCount) cancelled.abort(); }).catch(() => {});
+  }, 2000);
+  let result;
+  try {
+    result = storyDraftSchema.parse(await writeStory(record.input, cancelled.signal));
+  } catch (error) {
+    if (cancelled.signal.aborted) return transaction((tx) => finishIngestionTask(tx, task));
+    throw error;
+  } finally {
+    clearInterval(watch);
+  }
+  await transaction(async (tx) => {
+    if (!await lockIngestionTask(tx, task)) return;
+    await tx.query("UPDATE memory_story_draft SET state='ready',output=$2 WHERE id=$1 AND state='pending'", [draft, result]);
+    await finishIngestionTask(tx, task);
+  });
+}

@@ -3,9 +3,12 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { account } from "@7book/domain/auth";
 import { listProjects } from "@7book/domain/projects";
+import { readBook } from "@7book/domain/books";
+import { PrintPage } from "../../../packages/book/PrintPage";
 import { makeBook } from "./actions";
 import { AccountHeader } from "./AccountHeader";
 import { ProfileForm } from "./ProfileForm";
+import { TimezoneSelect } from "./TimezoneSelect";
 
 const signInMessages: Record<string, string> = {
   expired: "Your sign-in expired. Sign in again.",
@@ -28,10 +31,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       <ProfileForm name={user.display_name} timezone={user.timezone} status={profile} />
     </section> : <>
       <section className="panel dashboard">
-        <h1>Your books</h1>
+        <h1>My books</h1>
         <form className="create" action={makeBook}>
           <input type="hidden" name="requestKey" value={randomUUID()} />
-          <label>Working title<input name="title" required maxLength={200} /></label>
+          <label>Book title<input name="title" required maxLength={200} placeholder="Give your book a name" /></label>
+          <fieldset><legend>Photo timezone</legend><TimezoneSelect value={user.timezone} /></fieldset>
           <button className="button">Make a book</button>
           {project === "invalid" && <p role="alert">Enter a book title of up to 100 characters.</p>}
         </form>
@@ -43,11 +47,19 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
 
 async function Projects({ owner }: { owner: string }) {
   const projects = await listProjects(owner);
-  if (!projects.length) return <p className="empty">Your books will appear here.</p>;
-  return <ul className="books">{projects.map((project, index) => <li key={project.id}>
+  if (!projects.length) return <div className="empty-block"><h2>Make your first book</h2><p>Start with a title, then add the photos you want to remember.</p></div>;
+  const cards = [];
+  for (let start = 0; start < projects.length; start += 8) {
+    cards.push(...await Promise.all(projects.slice(start, start + 8).map(async (project) => ({
+      project, cover: (await readBook(owner, project.id, true))?.scene.pages[0],
+    }))));
+  }
+  return <ul className="books">{cards.map(({ project, cover }) => <li key={project.id}>
     <Link href={"/projects/" + project.id}>
-      <span className={`cover cover-${index % 4}`}><strong>{project.title}</strong></span>
+      {cover && <span className="cover"><PrintPage page={cover} source={(asset) => `/api/photos/${asset}/thumbnail`} /></span>}
+      <strong>{project.title}</strong>
       <span className="counts">{project.memories} memories · {project.photos} photos</span>
+      <span className="pill">{project.processing ? `${project.processing} processing` : !project.photos ? "Add photos" : "Open workspace"}</span>
     </Link>
   </li>)}</ul>;
 }

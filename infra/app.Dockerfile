@@ -16,7 +16,7 @@ FROM source AS renderer
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN npx playwright install --with-deps chromium && apt-get update && \
     apt-get install -y --no-install-recommends python3 python3-venv fonts-noto-cjk && \
-    python3 -m venv /opt/pdf && /opt/pdf/bin/pip install --no-cache-dir pikepdf==10.0.2 pypdfium2==5.1.0 && \
+    python3 -m venv /opt/pdf && /opt/pdf/bin/pip install --no-cache-dir pikepdf==10.0.2 pypdfium2==5.1.0 Pillow==12.2.0 && \
     rm -rf /var/lib/apt/lists/*
 ENV PYTHON_BIN=/opt/pdf/bin/python
 USER node

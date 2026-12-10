@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('setup', 'up', 'down', 'logs', 'doctor')]
-    [string]$Operation
+    [ValidateSet('setup', 'up', 'down', 'logs', 'doctor', 'backup', 'restore')]
+    [string]$Operation,
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,80}$')]
+    [string]$BackupName
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +16,7 @@ function Invoke-Compose {
 }
 
 function Start-Book {
-    Invoke-Compose up -d --build --wait --wait-timeout 600 gateway web authentik authentik-worker worker
+    Invoke-Compose up -d --build --wait --wait-timeout 600 gateway web authentik authentik-worker worker renderer
 }
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -29,6 +31,32 @@ try {
         'down' { Invoke-Compose down }
         'logs' { Invoke-Compose logs -f }
         'doctor' { Invoke-Compose run --rm --no-deps ops }
+        'backup' {
+            $env:SEVEN_BACKUP_NAME = if ($BackupName) { $BackupName } else { (Get-Date -Format 'yyyyMMdd-HHmmss') }
+            $writers = @(Invoke-Compose ps --services --status running web worker renderer authentik authentik-worker)
+            Invoke-Compose up -d --wait db auth-db
+            try {
+                if ($writers.Count) { Invoke-Compose stop @writers }
+                Invoke-Compose run --rm --no-deps backup-files backup
+            } finally {
+                if ($writers.Count) { Invoke-Compose start @writers }
+            }
+        }
+        'restore' {
+            if (!$BackupName) { throw 'Provide the backup name to restore into a fresh installation.' }
+            $config = Join-Path (Get-Location) ".local/backups/$BackupName/settings.env"
+            if (!(Test-Path -LiteralPath $config -PathType Leaf)) { throw 'The backup configuration is missing.' }
+            if (!(Test-Path -LiteralPath '.env')) { Copy-Item -LiteralPath $config -Destination '.env' }
+            if ((Get-FileHash -LiteralPath '.env').Hash -ne (Get-FileHash -LiteralPath $config).Hash) {
+                throw 'Restore needs the configuration from the backup. Use a fresh checkout or retain your current configuration separately.'
+            }
+            $writers = @(Invoke-Compose ps --services --status running web worker renderer authentik authentik-worker)
+            if ($writers.Count) { throw 'Restore requires the application and authentik services to be stopped.' }
+            $env:SEVEN_BACKUP_NAME = $BackupName
+            Invoke-Compose up -d --wait db auth-db
+            Invoke-Compose run --rm --no-deps backup-files restore
+            Start-Book
+        }
     }
 } finally {
     Pop-Location

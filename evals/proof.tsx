@@ -23,14 +23,17 @@ async function proof() {
     description: "We followed the coast above a quiet bay. The sun set on the way home.",
     location: "São Paulo", dates: "16 January 2025", coordinates: null,
   };
-  const stories: Story[] = ["First light", "The headland", "Clifftop walk", "À l’heure dorée"].map((title, index) => ({
-    ...base, id: `memory-${index}`, title, accent: index, hero: photos[index % 2].id, photos: photos.slice(0, [1, 2, 3, 7][index]),
+  const stories: Story[] = ["First light", "The headland", "Clifftop walk", "À l’heure dorée",
+    "The long way down to the little beach at the far end", "Look back at the cliffs", "One last swim"].map((title, index) => ({
+    ...base, id: `memory-${index}`, title, accent: index % 4, hero: photos[index % 2].id, photos: photos.slice(0, index + 1),
   }));
+  stories[3].coordinates = { latitude: -23.55, longitude: -46.63 };
+  stories[4].description = "We took the coast path back to the beach and sat on the warm rocks until the tide came in. Someone had packed a spare towel and biscuits. I can still hear the waves slipping between the stones. After the walk we stopped just long enough to look back at the cliffs.";
   if (includeApollo) {
     stories[0] = { ...stories[0], title: "Apollo 11", dates: "20 July 1969", location: "Sea of Tranquility",
       description: "Neil Armstrong photographed Buzz Aldrin during their first moonwalk. Photograph courtesy of NASA." };
   }
-  const scene = layoutBook("Postcards from the coast", 1, stories, false, true);
+  const scene = layoutBook("Postcards from the coast", 1, stories, true, true, photos[includeApollo ? 0 : 1]);
   for (const story of stories) {
     const spread = scene.pages.filter((page) => page.memory === story.id);
     assert.deepEqual(spread.map((page) => page.side), ["left", "right"]);
@@ -55,7 +58,7 @@ async function proof() {
     const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, offline: true });
     // Data URLs and inline fonts keep both outputs independent of the network.
     const page = await context.newPage();
-    await page.setContent(html, { waitUntil: "load" });
+    await page.setContent(html, { waitUntil: "load", timeout: 120_000 });
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: resolve(output, "preview.png"), fullPage: true });
     await page.pdf({ path: resolve(output, "book.pdf"), preferCSSPageSize: true, printBackground: true });

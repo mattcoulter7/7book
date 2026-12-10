@@ -3,41 +3,65 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { id } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
+import { readBook } from "@7book/domain/books";
+import { listMemories, readMemory } from "@7book/domain/memories";
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
 import { AccountHeader } from "../../AccountHeader";
-import { changeProjectTimezone } from "../../actions";
-import { TimezoneSelect } from "../../TimezoneSelect";
 import { BookPhotos } from "./BookPhotos";
+import { MemoryList } from "./MemoryList";
+import { MemoryEditor } from "./MemoryEditor";
+import { BookPreview } from "./BookPreview";
+import { ProjectTimezone, WorkspaceRefresh } from "./WorkspaceControls";
 
 export default async function ProjectPage({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ timezone?: string | string[] }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string }>;
 }) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
   const key = id.safeParse((await params).id);
   if (!key.success) notFound();
-  const [project, photos] = await Promise.all([getProject(user.id, key.data), readBookPhotos(user.id, key.data)]);
-  if (!project || !photos) notFound();
-  const timezoneStatus = (await searchParams).timezone;
-
+  const query = await searchParams;
+  const view = query.view === "memories" || query.view === "book" ? query.view : "photos";
+  const project = await getProject(user.id, key.data);
+  if (!project) notFound();
+  const path = "/projects/" + project.id;
+  const [photos, collection, book] = await Promise.all([
+    view === "photos" ? readBookPhotos(user.id, project.id) : null,
+    view === "memories" ? listMemories(user.id, project.id) : null,
+    view === "book" ? readBook(user.id, project.id) : null,
+  ]);
+  const selection = id.safeParse(query.memory);
+  if (query.memory && !selection.success) notFound();
+  const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
+  if (view === "memories" && query.memory && !selected) notFound();
+  const exporting = book?.exports.some((job) => job.state === "pending" || job.state === "running") ?? false;
   return <>
     <AccountHeader signedIn />
-    <section className="panel book-intro">
-      <Link href="/">All books</Link>
-      <h1>{project.title}</h1>
-      <p>{project.memories} {project.memories === 1 ? "memory" : "memories"}</p>
-      <details open={timezoneStatus === "saved" || timezoneStatus === "invalid"}>
-        <summary>Photo timezone <strong>{project.timezone}</strong></summary>
-        <form className="timezone-form" action={changeProjectTimezone.bind(null, project.id)}>
-          <label>Timezone for this book<TimezoneSelect value={project.timezone} description="book-timezone-help" /></label>
-          <p id="book-timezone-help" className="field-help">Use the timezone your camera was set to for photos without a camera offset.</p>
-          <button className="quiet">Save timezone</button>
-          {timezoneStatus === "saved" && <p role="status">Timezone saved.</p>}
-          {timezoneStatus === "invalid" && <p role="alert">Select a timezone.</p>}
-        </form>
-      </details>
+    <section className="project-head">
+      <div>
+        <Link href="/" className="back-link">← My books</Link>
+        <h1>{project.title}</h1>
+        <p className="summary">{project.photos} {project.photos === 1 ? "photo" : "photos"} · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
+      </div>
+      <div className="photo-actions">
+        <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>
+        <Link className="quiet" href={path + "?view=book"}>Preview &amp; export</Link>
+      </div>
+      <nav className="project-tabs" aria-label="Book workspace">
+        {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
+          aria-current={view === tab ? "page" : undefined}>
+          {tab === "photos" ? `Photos · ${project.photos}` : tab === "memories" ? `Memories · ${project.memories}` : "Book"}</Link>)}
+      </nav>
     </section>
-    <BookPhotos project={project.id} initial={photos} />
+    <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
+    {view === "photos" && photos && <>
+      <BookPhotos project={project.id} initial={photos} />
+      <ProjectTimezone project={project.id} timezone={project.timezone} />
+    </>}
+    {view === "memories" && collection && (selected
+      ? <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />
+      : <MemoryList project={project.id} revision={project.revision} {...collection} />)}
+    {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page} zoom={query.zoom === "1"} />}
   </>;
 }

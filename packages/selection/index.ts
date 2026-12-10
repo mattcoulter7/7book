@@ -94,12 +94,12 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
   const used = new Set(selected.map(stackOf));
   while (selected.length < 7) {
     const ranked = photos.flatMap((photo) => {
-      if (photo.excluded || used.has(stackOf(photo)) || (photo.quality ?? 0.5) < 0.32) return [];
+      if (photo.excluded || used.has(stackOf(photo))) return [];
       if (selected.some((item) => !apart.has(pairKey(item.id, photo.id)) && duplicate(item, photo))) return [];
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
-      return [{ photo, value: 0.7 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.1 * coverage, coverage }];
+      return [{ photo, value: 0.75 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.05 * coverage, coverage }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];
     if (!next) break;

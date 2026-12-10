@@ -3,9 +3,12 @@ import { z } from "zod";
 import versions from "../../models.lock.json";
 import { BookError } from "@7book/contracts";
 import { uploadLifetimeMs } from "@7book/contracts/photos";
-import { pool, transaction, type Tx } from "@7book/db";
+import { pool, transaction } from "@7book/db";
 import { immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
+import { queueAnalysis } from "./photo-analysis";
+import { queueGrouping } from "./memory-grouping";
+import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 
 export const photoStaging = "uploads";
 
@@ -13,6 +16,11 @@ export async function registerPhotoUpload(input: {
   upload: string; project: string; owner: string; batch: string; name: string; bytes: number;
 }) {
   await transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
+    const { rows: [quota] } = await tx.query<{ bytes: string }>(`SELECT coalesce((SELECT sum(bytes) FROM asset WHERE owner=$1 AND deleted_at IS NULL),0)
+      + coalesce((SELECT sum(bytes) FROM upload_session WHERE owner=$1 AND state='transferring' AND created_at>now()-interval '7 days'),0) AS bytes`, [input.owner]);
+    const limit = Number(process.env.PHOTO_QUOTA_BYTES) || 50 * 1024 ** 3;
+    if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
     const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key)
       SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2
       ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL RETURNING id`, [input.project, input.owner, input.batch]);
@@ -28,25 +36,6 @@ export async function registerPhotoUpload(input: {
 export async function expeditePhotoUpload(upload: string) {
   await pool.query(`UPDATE processing_task SET available_at=now(),dispatched_at=NULL
     WHERE kind='complete' AND input_key=$1 AND state='pending'`, [upload]);
-}
-
-export type IngestionTask = { id: string; kind: "complete" | "prepare"; attempt: number; lease_token: string; payload: unknown };
-
-export async function lockIngestionTask(tx: Tx, task: IngestionTask) {
-  const result = await tx.query(`SELECT 1 FROM processing_task WHERE id=$1 AND state='running' AND lease_token=$2 FOR UPDATE`,
-    [task.id, task.lease_token]);
-  return Boolean(result.rowCount);
-}
-
-export async function finishIngestionTask(tx: Tx, task: IngestionTask) {
-  await tx.query(`UPDATE processing_task SET state='done',lease_until=NULL,lease_token=NULL,error=NULL
-    WHERE id=$1 AND lease_token=$2`, [task.id, task.lease_token]);
-}
-
-async function releaseIngestionTask(task: IngestionTask, seconds: number, countAttempt: boolean) {
-  await pool.query(`UPDATE processing_task SET state='pending',available_at=now()+($3::int * interval '1 second'),
-    dispatched_at=NULL,lease_until=NULL,lease_token=NULL,attempt=attempt-$4
-    WHERE id=$1 AND lease_token=$2`, [task.id, task.lease_token, seconds, countAttempt ? 0 : 1]);
 }
 
 async function clearStaging(upload: string) {
@@ -108,6 +97,7 @@ async function completeUpload(task: IngestionTask, upload: string) {
          WHERE pa.project=$1 AND pa.asset=$2`, [book.id, asset.id],
       );
       await updatePhotoExceptions(tx, book, rows);
+      await queueGrouping(tx, book.id, asset.id);
     }
     await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now() WHERE id=$1", [upload]);
     await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS
@@ -161,11 +151,14 @@ async function preparePhoto(task: IngestionTask, id: string) {
           storage_key=excluded.storage_key,width=excluded.width,height=excluded.height,checksum=excluded.checksum`,
         [id, purpose, versions.preprocessingVersion, file.key, file.width, file.height, file.checksum]);
       }
-      const { rows: books } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean; overrides: Record<string, unknown> }>(
-        `SELECT p.id,p.timezone,p.timezone_confirmed,pa.overrides FROM project_asset pa JOIN project p ON p.id=pa.project
-         WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included ORDER BY p.id FOR SHARE OF p`, [id, asset.owner],
+      const { rows: books } = await tx.query<{ id: string }>(
+        `SELECT project AS id FROM project_asset WHERE asset=$1 AND owner=$2 AND included ORDER BY project`, [id, asset.owner],
       );
-      for (const book of books) await updatePhotoExceptions(tx, book, [{ asset: id, raw: photo.metadata, overrides: book.overrides }]);
+      for (const book of books) await queueGrouping(tx, book.id, id);
+      await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "embedding");
+      if (!(await tx.query("SELECT 1 FROM asset_analysis WHERE asset=$1 AND kind<>'instagram_worthiness_v2' LIMIT 1", [id])).rowCount) {
+        await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "vision");
+      }
     }
     await finishIngestionTask(tx, task);
   });
@@ -179,13 +172,13 @@ export async function runIngestionTask(task: IngestionTask) {
     if (task.kind === "complete") return await completeUpload(task, uploadPayload.parse(task.payload).upload);
     return await preparePhoto(task, preparePayload.parse(task.payload).asset);
   } catch (error) {
-    if (!(error instanceof UnreadablePhoto) && !(error instanceof z.ZodError) && (task.kind === "complete" || task.attempt < 4)) {
+    if (!(error instanceof UnreadablePhoto) && !(error instanceof z.ZodError) && task.attempt < 4) {
       // A fully transferred file stays recoverable when the database or disk is briefly unavailable.
       console.warn("Photo ingestion will retry", task.kind, error instanceof Error ? error.name : "Error");
       await releaseIngestionTask(task, Math.min(60, 5 * Math.max(task.attempt, 1)), true);
       return;
     }
-    const issue = error instanceof UnreadablePhoto ? error.message : "7book could not prepare this photo. Try adding another copy.";
+    const issue = error instanceof UnreadablePhoto ? error.message : "7book could not prepare this photo. Try again.";
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       const asset = preparePayload.safeParse(task.payload);
@@ -199,10 +192,10 @@ export async function runIngestionTask(task: IngestionTask) {
 }
 
 export async function cleanFinishedUploads() {
-  const { rows } = await pool.query<{ id: string }>(`SELECT id FROM upload_session WHERE state='uploaded'
+  const { rows } = await pool.query<{ id: string }>(`SELECT id FROM upload_session WHERE state IN ('uploaded','excluded')
     AND updated_at<now()-interval '1 day' ORDER BY updated_at LIMIT 100`);
   for (const { id } of rows) {
     await clearStaging(id);
-    await pool.query("DELETE FROM upload_session WHERE id=$1 AND state='uploaded'", [id]);
+    await pool.query("DELETE FROM upload_session WHERE id=$1 AND state IN ('uploaded','excluded')", [id]);
   }
 }
