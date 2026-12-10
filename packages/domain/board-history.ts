@@ -1,13 +1,13 @@
 import type { Tx } from "@7book/db";
 
-export type BoardBefore = { memories: { id: string; hero: string | null; selection_accepted: boolean; protected: boolean }[];
+export type BoardBefore = { memories: { id: string; hero: string | null; selection_accepted: boolean; protected: boolean; automatic_picks?: boolean }[];
   positions: { id: string; position: number }[]; items: unknown[]; picks: unknown[]; stacks: unknown[]; exceptions: unknown[];
   photos: string[]; created?: string; attachments?: { asset: string; imported_at: string | null }[];
   photoPositions?: { asset: string; board_position: number | null }[] };
 
 export async function captureBoardChange(tx: Tx, project: string, memories: string[], photos: string[]): Promise<BoardBefore> {
   const [{ rows: active }, { rows: positions }, { rows: items }, { rows: picks }, { rows: stacks }, { rows: exceptions }] = await Promise.all([
-    tx.query("SELECT id,hero,selection_accepted,protected FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, memories]),
+    tx.query("SELECT id,hero,selection_accepted,protected,automatic_picks FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, memories]),
     tx.query("SELECT id,position FROM memory WHERE project=$1 ORDER BY position,start_date NULLS LAST,id", [project]),
     tx.query("SELECT * FROM memory_asset WHERE project=$1 AND memory=ANY($2::uuid[])", [project, memories]),
     tx.query("SELECT * FROM selection_item WHERE memory=ANY($1::uuid[])", [memories]),

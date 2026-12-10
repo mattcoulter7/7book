@@ -1,0 +1,122 @@
+import { embeddingSpace, lock } from "@7book/ai";
+import { editorialVersion } from "@7book/ai/editorial";
+import { pool, transaction, type Tx } from "@7book/db";
+import { hosted, lockBilling, reserveCredit, settleCredit } from "./credits";
+import { queueAnalysis } from "./analysis-queue";
+import { lockIngestionTask, type IngestionTask } from "./task-state";
+import { notify } from "./notifications";
+import { lockOriginal } from "./asset-lifecycle";
+
+type Stage = "vision" | "embedding";
+const generation = [lock.preprocessingVersion, editorialVersion, embeddingSpace].join(":");
+
+export async function admitPhotoAnalysis(tx: Tx, owner: string, asset: string, checksum: string, retry = false) {
+  await lockBilling(tx, owner);
+  if (!(await tx.query("SELECT 1 FROM asset WHERE id=$1 AND owner=$2 AND processing_canceled_at IS NULL AND deleted_at IS NULL",
+    [asset, owner])).rowCount) return;
+  const { rows: [request] } = await tx.query<{ state: string; vision_done: boolean; embedding_done: boolean }>(
+    "SELECT state,vision_done,embedding_done FROM photo_processing_request WHERE owner=$1 AND asset=$2 AND generation=$3",
+    [owner, asset, generation]);
+  if (request && (request.state === "reserved" || request.state === "consumed" || request.state === "failed" && !retry)) return;
+  const reservation = await reserveCredit(tx, owner);
+  await tx.query(`INSERT INTO photo_processing_request(owner,asset,generation,checksum,state,reservation) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT(owner,asset,generation) DO UPDATE SET state=excluded.state,reservation=excluded.reservation`,
+  [owner, asset, generation, checksum, reservation ? "reserved" : "waiting", reservation]);
+  await tx.query("UPDATE asset SET issue=$2 WHERE id=$1", [asset, reservation ? null : "Waiting for available photo credits."]);
+  if (!reservation && !request) {
+    const month = new Date().toISOString().slice(0, 7);
+    await notify(tx, owner, "credits_waiting", "credits-waiting:" + month);
+  }
+  if (reservation) {
+    if (!request?.embedding_done) await queueAnalysis(tx, asset, checksum, "embedding", true);
+    if (!request?.vision_done) await queueAnalysis(tx, asset, checksum, "vision", true);
+  }
+}
+
+export async function resumeWaitingPhotoAnalysis() {
+  if (!hosted) return;
+  const { rows } = await pool.query<{ owner: string; asset: string; checksum: string }>(`SELECT DISTINCT ON (r.owner)
+    r.owner,r.asset,r.checksum FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
+      JOIN billing_account b ON b.owner=r.owner
+    WHERE r.state='waiting' AND r.generation=$1 AND a.deleted_at IS NULL AND NOT b.frozen AND b.inactive_at IS NULL
+    ORDER BY r.owner,r.created_at LIMIT 100`, [generation]);
+  for (const row of rows) {
+    for (let i = 0; i < 10; i++) {
+      const progressed = await transaction(async (tx) => {
+        const { rows: [photo] } = await tx.query<{ asset: string; checksum: string; sha256: string }>(`SELECT r.asset,r.checksum,a.sha256
+          FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
+          WHERE r.owner=$1 AND r.generation=$2 AND r.state='waiting' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+          ORDER BY r.created_at LIMIT 1`,
+        [row.owner, generation]);
+        if (!photo) return false;
+        await lockOriginal(tx, row.owner, photo.sha256);
+        await admitPhotoAnalysis(tx, row.owner, photo.asset, photo.checksum);
+        return Boolean((await tx.query(`SELECT 1 FROM photo_processing_request
+          WHERE owner=$1 AND asset=$2 AND generation=$3 AND state='reserved'`, [row.owner, photo.asset, generation])).rowCount);
+      });
+      if (!progressed) break;
+    }
+  }
+}
+
+export async function beginHostedAnalysis(task: IngestionTask, asset: string, checksum: string) {
+  return transaction(async (tx) => {
+    if (!await lockIngestionTask(tx, task)) return "ineligible";
+    const { rows: [row] } = await tx.query<{ owner: string }>(`SELECT r.owner FROM photo_processing_request r
+      JOIN asset a ON a.id=r.asset AND a.owner=r.owner WHERE r.asset=$1 AND r.generation=$2 AND r.checksum=$3
+        AND r.state='reserved' AND a.deleted_at IS NULL`,
+    [asset, generation, checksum]);
+    if (!row) return "ineligible";
+    const account = await lockBilling(tx, row.owner);
+    if (account.frozen || account.inactive_at || (await tx.query(`SELECT 1 FROM account_data_request
+      WHERE owner=$1 AND kind='close' AND state='requested'`, [row.owner])).rowCount) return "paused";
+    const maximum = Number(process.env.HOSTED_MAX_ANALYSIS_ATTEMPTS_PER_DAY);
+    if (!Number.isSafeInteger(maximum) || maximum < 1) return "paused";
+    const { rowCount } = await tx.query(`INSERT INTO provider_usage_daily(day,kind,count) VALUES ((now() AT TIME ZONE 'UTC')::date,$1,1)
+      ON CONFLICT(day,kind) DO UPDATE SET count=provider_usage_daily.count+1 WHERE provider_usage_daily.count<$2 RETURNING count`,
+    [task.kind, maximum]);
+    return rowCount ? "admitted" : "paused";
+  });
+}
+
+export async function takeHostedProviderBudget(task: IngestionTask) {
+  if (!hosted) return true;
+  const maximum = Number(process.env.HOSTED_MAX_EDITORIAL_ATTEMPTS_PER_DAY);
+  if (!Number.isSafeInteger(maximum) || maximum < 1) return false;
+  return transaction(async (tx) => {
+    if (!await lockIngestionTask(tx, task)) return false;
+    const { rowCount } = await tx.query(`INSERT INTO provider_usage_daily(day,kind,count) VALUES ((now() AT TIME ZONE 'UTC')::date,$1,1)
+      ON CONFLICT(day,kind) DO UPDATE SET count=provider_usage_daily.count+1 WHERE provider_usage_daily.count<$2 RETURNING count`,
+    [task.kind, maximum]);
+    return Boolean(rowCount);
+  });
+}
+
+export async function finishHostedAnalysis(tx: Tx, asset: string, checksum: string, stage: Stage) {
+  if (!hosted) return;
+  const { rows: [photo] } = await tx.query<{ id: string; name: string; owner: string; deleted_at: Date | null }>(
+    "SELECT id,name,owner,deleted_at FROM asset WHERE id=$1", [asset]);
+  if (!photo) return;
+  await lockBilling(tx, photo.owner);
+  const { rows: [request] } = await tx.query<{ reservation: string; vision_done: boolean; embedding_done: boolean }>(
+    `UPDATE photo_processing_request SET ${stage === "vision" ? "vision_done" : "embedding_done"}=true
+    WHERE owner=$1 AND asset=$2 AND generation=$3 AND checksum=$4 AND state='reserved'
+    RETURNING reservation,vision_done,embedding_done`, [photo.owner, asset, generation, checksum]);
+  if (!request || !request.vision_done || !request.embedding_done) return;
+  const spent = await settleCredit(tx, photo.owner, request.reservation, !photo.deleted_at, new Date(), photo);
+  await tx.query("UPDATE photo_processing_request SET state=$4 WHERE owner=$1 AND asset=$2 AND generation=$3",
+    [photo.owner, asset, generation, spent ? "consumed" : "failed"]);
+}
+
+export async function failHostedAnalysis(tx: Tx, asset: string, checksum: string) {
+  if (!hosted) return;
+  const { rows: [photo] } = await tx.query<{ owner: string }>("SELECT owner FROM asset WHERE id=$1", [asset]);
+  if (!photo) return;
+  await lockBilling(tx, photo.owner);
+  const { rows: [request] } = await tx.query<{ reservation: string }>(`UPDATE photo_processing_request SET state='failed'
+    WHERE owner=$1 AND asset=$2 AND generation=$3 AND checksum=$4 AND state='reserved' RETURNING reservation`,
+  [photo.owner, asset, generation, checksum]);
+  if (!request) return;
+  await settleCredit(tx, photo.owner, request.reservation, false);
+  await tx.query("UPDATE asset SET issue='Photo assessment is paused. Try again when you are ready.' WHERE id=$1", [asset]);
+}

@@ -3,6 +3,7 @@ import { BookError, correction, id, ids, revision } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
 import { queueGrouping } from "./memory-grouping";
+import { cancelActivity } from "./cancel-activity";
 
 export async function readLibrary(owner: string, project: string, after?: string) {
   const { rows } = await pool.query<{ id: string; name: string }>(`SELECT a.id,a.name FROM asset a
@@ -19,19 +20,18 @@ export const libraryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("cancel"), upload: id }),
   z.object({ op: z.literal("retryUpload"), upload: id }),
   z.object({ op: z.literal("correctMetadata"), asset: id, revision, fields: correction }),
-  z.object({ op: z.literal("timezone"), revision, timezone: z.string() }),
 ]);
 
-export async function editLibrary(owner: string, project: string, data: Exclude<z.infer<typeof libraryAction>, { op: "timezone" }>) {
+export async function editLibrary(owner: string, project: string, data: z.infer<typeof libraryAction>) {
+  if (data.op === "cancel") return cancelActivity(owner, { project, upload: data.upload });
   return transaction(async (tx) => {
-    if (data.op === "cancel" || data.op === "retryUpload") {
+    if (data.op === "retryUpload") {
       const { rows: [task] } = await tx.query<{ id: string }>(`SELECT id FROM processing_task WHERE kind='complete' AND input_key=$1 FOR UPDATE`, [data.upload]);
-      const changed = await tx.query(`UPDATE upload_session SET state=$4,updated_at=now()
-        WHERE id=$1 AND project=$2 AND owner=$3 AND state='transferring'`,
-      [data.upload, project, owner, data.op === "cancel" ? "excluded" : "transferring"]);
+      const changed = await tx.query(`SELECT 1 FROM upload_session
+        WHERE id=$1 AND project=$2 AND owner=$3 AND state='transferring'`, [data.upload, project, owner]);
       if (!changed.rowCount || !task) throw new BookError("UPLOAD_UNAVAILABLE", "This transfer has already finished or is unavailable.", 409);
-      await tx.query(`UPDATE processing_task SET state=$2,lease_token=NULL,lease_until=NULL,
-        dispatched_at=NULL,error=NULL,attempt=0,available_at=now() WHERE id=$1`, [task.id, data.op === "cancel" ? "done" : "pending"]);
+      await tx.query(`UPDATE processing_task SET state='pending',lease_token=NULL,lease_until=NULL,
+        dispatched_at=NULL,error=NULL,attempt=0,available_at=now() WHERE id=$1`, [task.id]);
       return;
     }
     const current = await lockProject(tx, owner, project);

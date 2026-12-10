@@ -6,9 +6,10 @@ export type PhotoBook = { id: string; timezone: string; timezone_confirmed: bool
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> };
 
 export async function queueGrouping(tx: Tx, project: string, asset: string) {
-  await tx.query(`INSERT INTO processing_task(kind,input_key,payload) VALUES ('group',$1,$2)
+  await tx.query(`INSERT INTO processing_task(kind,input_key,payload)
+    SELECT 'group',$1,$2 FROM asset WHERE id=$3 AND processing_canceled_at IS NULL AND deleted_at IS NULL
     ON CONFLICT (kind,input_key) DO UPDATE SET state='pending',attempt=0,available_at=now(),dispatched_at=NULL
-    WHERE processing_task.state IN ('done','failed')`, [project + ":" + asset, { project, asset }]);
+    WHERE processing_task.state IN ('done','failed','canceled')`, [project + ":" + asset, { project, asset }, asset]);
 }
 
 export async function newMemory(tx: Tx, project: string, title = "Untitled memory") {
@@ -20,7 +21,7 @@ export async function newMemory(tx: Tx, project: string, title = "Untitled memor
 }
 
 export async function groupPhoto(tx: Tx, book: PhotoBook, photo: PhotoMetadata) {
-  const interpreted = interpret(photo.raw, photo.overrides, book.timezone, book.timezone_confirmed);
+  const interpreted = interpret(photo.raw, photo.overrides);
   const { capture, reasons } = interpreted;
   let suggestion: string | null = null;
   if (capture) {
@@ -32,7 +33,7 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, photo: PhotoMetadata) 
       WHERE ma.project=$1 AND m.included AND NOT ma.excluded AND pa.included`, [book.id]);
     const groups = new Map<string, { captures: Capture[]; protected: boolean }>();
     for (const member of rows) {
-      const parsed = interpret(member.raw, member.overrides, book.timezone, book.timezone_confirmed).capture;
+      const parsed = interpret(member.raw, member.overrides).capture;
       if (!parsed) continue;
       const group = groups.get(member.memory) ?? { captures: [], protected: member.protected };
       group.captures.push(parsed);

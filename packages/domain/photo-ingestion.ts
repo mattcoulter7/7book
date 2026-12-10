@@ -1,32 +1,51 @@
-import { stat, rm } from "node:fs/promises";
+import { readFile, rename, stat, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import versions from "../../models.lock.json";
 import { BookError } from "@7book/contracts";
-import { uploadLifetimeMs } from "@7book/contracts/photos";
+import { isPhotoArchive, uploadLifetimeMs } from "@7book/contracts/photos";
 import { pool, transaction } from "@7book/db";
 import { checksum, immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { directoryName, extractorVersion, reconcileSidecars } from "./metadata";
+import { directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
+import { hosted, originalPhotoLimit, takeHostedUsage } from "./credits";
+import { admitPhotoAnalysis } from "./hosted-processing";
+import { InvalidPhotoArchive, scanPhotoArchive } from "./photo-archive";
+import { notify } from "./notifications";
 
 export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
-  upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string;
+  upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string; device?: boolean;
 }) {
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
-    const { rows: [quota] } = await tx.query<{ bytes: string }>(`SELECT coalesce((SELECT sum(bytes) FROM asset WHERE owner=$1 AND deleted_at IS NULL),0)
-      + coalesce((SELECT sum(bytes) FROM upload_session WHERE owner=$1 AND state='transferring' AND created_at>now()-interval '7 days'),0) AS bytes`, [input.owner]);
-    const limit = Number(process.env.PHOTO_QUOTA_BYTES) || 50 * 1024 ** 3;
+    if ((await tx.query("SELECT 1 FROM canceled_transfer WHERE id=$1 AND owner=$2", [input.upload, input.owner])).rowCount ||
+      input.archive && !(await tx.query("SELECT 1 FROM upload_session WHERE id=$1 AND owner=$2 AND state='transferring'",
+        [input.archive, input.owner])).rowCount) throw new BookError("TRANSFER_CANCELED", "This transfer was canceled.", 409);
+    if ((await tx.query("SELECT 1 FROM upload_session WHERE id=$1 AND owner=$2", [input.upload, input.owner])).rowCount) {
+      if (input.device) throw new BookError("TRANSFER_EXISTS", "This transfer already exists.", 409);
+      return;
+    }
+    if (hosted) {
+      await takeHostedUsage(tx, input.owner, "upload", 2000);
+      await tx.query("UPDATE billing_account SET last_active_at=now() WHERE owner=$1 AND last_active_at<now()-interval '1 hour'", [input.owner]);
+    }
+    const { rows: [quota] } = await tx.query<{ bytes: string }>(`SELECT
+      coalesce((SELECT sum(bytes) FROM asset WHERE owner=$1 AND ($2::boolean OR deleted_at IS NULL)),0)
+      + coalesce((SELECT sum(bytes) FROM upload_session WHERE owner=$1 AND state='transferring'
+        AND created_at>now()-interval '7 days' AND id IS DISTINCT FROM $3),0) AS bytes`,
+    [input.owner, hosted, input.archive ?? null]);
+    const limit = originalPhotoLimit();
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
     const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key)
-      SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2
-      ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL RETURNING id`, [input.project, input.owner, input.batch]);
+      SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
+      ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [input.upload, input.owner, input.project, batch.id, input.name, input.bytes, input.relative ? directoryName(input.relative, input.name) : ""]);
@@ -45,7 +64,65 @@ async function clearStaging(upload: string) {
   await Promise.all(["", ".json"].map((suffix) => rm(storagePath(`${photoStaging}/${upload}${suffix}`), { force: true })));
 }
 
-async function completeUpload(task: IngestionTask, upload: string) {
+async function completeArchive(task: IngestionTask, upload: string, staged: string,
+  session: { owner: string; project: string; batch: string }, signal?: AbortSignal) {
+  const { rows: [batch] } = await pool.query<{ client_key: string }>("SELECT client_key FROM import_batch WHERE id=$1 AND owner=$2",
+    [session.batch, session.owner]);
+  if (!batch) return transaction((tx) => finishIngestionTask(tx, task));
+  let invalid = false;
+  let skipped = 0;
+  try {
+    ({ skipped } = await scanPhotoArchive(staged, async (file) => {
+      signal?.throwIfAborted();
+      const { rows: [entry] } = await pool.query<{ upload: string; state: string }>(`INSERT INTO archive_import_entry(archive,path,owner)
+        VALUES ($1,$2,$3) ON CONFLICT(archive,path) DO UPDATE SET path=excluded.path RETURNING upload,state`,
+      [upload, file.relative, session.owner]);
+      if (entry.state !== "pending") return;
+      if ((await pool.query("SELECT 1 FROM upload_session WHERE id=$1 AND owner=$2 AND state='uploaded'", [entry.upload, session.owner])).rowCount) {
+        await pool.query("UPDATE archive_import_entry SET state='queued' WHERE archive=$1 AND path=$2", [upload, file.relative]);
+        return;
+      }
+      const target = storagePath(`${photoStaging}/${entry.upload}`);
+      const temporary = target + "." + randomUUID() + ".part";
+      let state = "queued";
+      try {
+        await file.extract(temporary);
+        if (file.sidecar) {
+          await receiveSidecar(session.owner, session.project, { batch: batch.client_key, filename: file.name,
+            relative: file.relative, text: await readFile(temporary, "utf8") });
+        } else {
+          await rename(temporary, target);
+          await registerPhotoUpload({ ...session, batch: batch.client_key, upload: entry.upload, name: file.name,
+            bytes: file.bytes, relative: file.relative, archive: upload });
+          await expeditePhotoUpload(entry.upload);
+        }
+      } catch (error) {
+        if (!(error instanceof InvalidPhotoArchive) && !(error instanceof z.ZodError) &&
+          !(error instanceof BookError && error.status >= 400 && error.status < 500)) throw error;
+        state = "skipped";
+        if (!file.sidecar) await clearStaging(entry.upload);
+      } finally { await rm(temporary, { force: true }); }
+      await pool.query("UPDATE archive_import_entry SET state=$3 WHERE archive=$1 AND path=$2", [upload, file.relative, state]);
+    }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000)));
+  } catch (error) {
+    if (!(error instanceof InvalidPhotoArchive)) throw error;
+    invalid = true;
+  }
+  const committed = await transaction(async (tx) => {
+    if (!await lockIngestionTask(tx, task)) return false;
+    await tx.query("UPDATE upload_session SET state=$2,updated_at=now() WHERE id=$1", [upload, invalid ? "excluded" : "uploaded"]);
+    const { rows: [counts] } = await tx.query<{ ready: number; rejected: number }>(`SELECT
+      count(*) FILTER(WHERE state='queued')::int AS ready,count(*) FILTER(WHERE state='skipped')::int AS rejected
+      FROM archive_import_entry WHERE archive=$1`, [upload]);
+    await notify(tx, session.owner, invalid ? "archive_import_failed" : "archive_import_scanned", "archive-import:" + upload,
+      { imported: counts.ready, skipped: counts.rejected + skipped });
+    await finishIngestionTask(tx, task);
+    return true;
+  });
+  if (committed) await clearStaging(upload);
+}
+
+async function completeUpload(task: IngestionTask, upload: string, signal?: AbortSignal) {
   const { rows: [session] } = await pool.query<{
     owner: string; project: string; batch: string; name: string; bytes: string; created_at: Date; state: string; relative_dir: string;
   }>(`SELECT owner,project,batch,name,bytes,created_at,state,relative_dir FROM upload_session WHERE id=$1`, [upload]);
@@ -72,15 +149,20 @@ async function completeUpload(task: IngestionTask, upload: string) {
     return;
   }
 
+  if (isPhotoArchive(session.name)) return completeArchive(task, upload, staged, session, signal);
   const sha = await checksum(staged);
   await transaction(async (tx) => {
     if (!await lockIngestionTask(tx, task)) return;
     await lockOriginal(tx, session.owner, sha);
     await clearPendingPurge(tx, session.owner, sha);
     const original = await immutableOriginal(session.owner, staged, sha);
-    const { rows: [asset] } = await tx.query<{ id: string; state: string }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL
-      RETURNING id,state`, [session.owner, original.sha, original.key, session.bytes, session.name]);
+    const { rows: [previous] } = await tx.query<{ canceled: boolean }>(`SELECT processing_canceled_at IS NOT NULL AS canceled
+      FROM asset WHERE owner=$1 AND sha256=$2 FOR UPDATE`, [session.owner, sha]);
+    const { rows: [asset] } = await tx.query<{ id: string; state: string; created: boolean }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name)
+      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL,
+        state=CASE WHEN asset.processing_canceled_at IS NOT NULL AND asset.state='failed' THEN 'queued' ELSE asset.state END,
+        issue=CASE WHEN asset.processing_canceled_at IS NOT NULL THEN NULL ELSE asset.issue END,processing_canceled_at=NULL
+      RETURNING id,state,(xmax=0) AS created`, [session.owner, original.sha, original.key, session.bytes, session.name]);
     const { rows: [book] } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean; library_import: boolean }>(
       `SELECT id,timezone,timezone_confirmed,library_import FROM project WHERE id=$1 AND owner=$2 FOR UPDATE`, [session.project, session.owner],
     );
@@ -98,9 +180,10 @@ async function completeUpload(task: IngestionTask, upload: string) {
     }
     if (asset.state === "queued") {
       await tx.query(`INSERT INTO processing_task(kind,input_key,payload) VALUES ('prepare',$1,$2)
-        ON CONFLICT (kind,input_key) DO NOTHING`, [`${asset.id}:${versions.preprocessingVersion}`, { asset: asset.id }]);
+        ON CONFLICT (kind,input_key) DO UPDATE SET state='pending',attempt=0,available_at=now(),error=NULL,dispatched_at=NULL
+        WHERE processing_task.state='canceled' AND $3`, [`${asset.id}:${versions.preprocessingVersion}`, { asset: asset.id }, !!previous?.canceled]);
     }
-    if (asset.state === "ready" && attached.rowCount && !book.library_import) {
+    if (asset.state === "ready" && (attached.rowCount || previous?.canceled) && !book.library_import) {
       const { rows } = await tx.query<{ asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> }>(
         `SELECT pa.asset,m.raw,pa.overrides FROM project_asset pa JOIN asset_metadata m ON m.asset=pa.asset
          WHERE pa.project=$1 AND pa.asset=$2`, [book.id, asset.id],
@@ -108,7 +191,17 @@ async function completeUpload(task: IngestionTask, upload: string) {
       await updatePhotoExceptions(tx, book, rows);
       await queueGrouping(tx, book.id, asset.id);
     }
-    await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now() WHERE id=$1", [upload]);
+    if (asset.state === "ready" && previous?.canceled) {
+      const { rows: [analysis] } = await tx.query<{ checksum: string }>(`SELECT checksum FROM asset_derivative
+        WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$2`, [asset.id, versions.preprocessingVersion]);
+      if (analysis && hosted) await admitPhotoAnalysis(tx, session.owner, asset.id, analysis.checksum, true);
+      if (analysis && !hosted) {
+        await queueAnalysis(tx, asset.id, analysis.checksum, "vision", true);
+        await queueAnalysis(tx, asset.id, analysis.checksum, "embedding", true);
+      }
+    }
+    await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now(),asset=$2,started_processing=$3 WHERE id=$1",
+      [upload, asset.id, asset.created || Boolean(previous?.canceled)]);
     await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS
       (SELECT 1 FROM upload_session WHERE batch=$1 AND state='transferring')`, [session.batch]);
     await finishIngestionTask(tx, task);
@@ -126,7 +219,7 @@ const preparation = z.object({
 
 class UnreadablePhoto extends Error {}
 
-async function preparePhoto(task: IngestionTask, id: string) {
+async function preparePhoto(task: IngestionTask, id: string, signal?: AbortSignal) {
   const { rows: [asset] } = await pool.query<{ owner: string; original_key: string }>(
     `SELECT owner,original_key FROM asset WHERE id=$1 AND state='queued' AND deleted_at IS NULL`, [id],
   );
@@ -138,7 +231,7 @@ async function preparePhoto(task: IngestionTask, id: string) {
   const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ original: asset.original_key, prefix, operation: "prepare" }),
-    signal: AbortSignal.timeout(90_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),
   });
   if (response.status === 422) throw new UnreadablePhoto("This file could not be opened as a supported still photo.");
   if (!response.ok) throw new Error("Photo processing is unavailable.");
@@ -168,9 +261,13 @@ async function preparePhoto(task: IngestionTask, id: string) {
          WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import ORDER BY pa.project`, [id, asset.owner],
       );
       for (const book of books) await queueGrouping(tx, book.id, id);
-      await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "embedding");
-      if (!(await tx.query("SELECT 1 FROM asset_analysis WHERE asset=$1 LIMIT 1", [id])).rowCount) {
-        await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "vision");
+      if (hosted) {
+        await admitPhotoAnalysis(tx, asset.owner, id, photo.derivatives.analysis.checksum);
+      } else {
+        await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "embedding");
+        if (!(await tx.query("SELECT 1 FROM asset_analysis WHERE asset=$1 LIMIT 1", [id])).rowCount) {
+          await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "vision");
+        }
       }
     }
     await finishIngestionTask(tx, task);
@@ -180,11 +277,12 @@ async function preparePhoto(task: IngestionTask, id: string) {
 const uploadPayload = z.object({ upload: z.uuid() });
 const preparePayload = z.object({ asset: z.uuid() });
 
-export async function runIngestionTask(task: IngestionTask) {
+export async function runIngestionTask(task: IngestionTask, signal?: AbortSignal) {
   try {
-    if (task.kind === "complete") return await completeUpload(task, uploadPayload.parse(task.payload).upload);
-    return await preparePhoto(task, preparePayload.parse(task.payload).asset);
+    if (task.kind === "complete") return await completeUpload(task, uploadPayload.parse(task.payload).upload, signal);
+    return await preparePhoto(task, preparePayload.parse(task.payload).asset, signal);
   } catch (error) {
+    if (signal?.aborted) return;
     if (!(error instanceof UnreadablePhoto) && !(error instanceof z.ZodError) && task.attempt < 4) {
       // A fully transferred file stays recoverable when the database or disk is briefly unavailable.
       console.warn("Photo ingestion will retry", task.kind, error instanceof Error ? error.name : "Error");
@@ -205,6 +303,7 @@ export async function runIngestionTask(task: IngestionTask) {
 }
 
 export async function cleanFinishedUploads() {
+  await pool.query("DELETE FROM canceled_transfer WHERE created_at<now()-interval '7 days'");
   const { rows } = await pool.query<{ id: string }>(`SELECT id FROM upload_session WHERE state IN ('uploaded','excluded')
     AND updated_at<now()-interval '1 day' ORDER BY updated_at LIMIT 100`);
   for (const { id } of rows) {

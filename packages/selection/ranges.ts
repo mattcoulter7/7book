@@ -24,3 +24,12 @@ export function extendSelection(state: RangeSelection, order: readonly string[],
   if (start < 0 || end < 0) return toggleSelection(state, id);
   return { ...state, range: new Set(order.slice(Math.min(start, end), Math.max(start, end) + 1)) };
 }
+
+export function extendGroupSelection(state: RangeSelection, order: readonly string[], ids: string[]): RangeSelection {
+  const anchor = state.anchor ? order.indexOf(state.anchor) : -1;
+  if (anchor < 0 || !ids.length) return toggleGroup(state, ids);
+  const first = order.indexOf(ids[0]);
+  const last = order.indexOf(ids[ids.length - 1]);
+  const range = new Set(order.slice(Math.min(anchor, first), Math.max(anchor, last) + 1));
+  return { ...state, range };
+}

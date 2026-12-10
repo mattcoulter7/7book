@@ -2,8 +2,8 @@
 
 import { ChevronDown, ImagePlus } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { hasPhotoExtension, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
-import { useBookUploads } from "../../UploadManager";
+import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
+import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { libraryMutation, PhotoGallery } from "../../PhotoGallery";
 import { useWorkspace } from "./workspace-client";
 
@@ -12,8 +12,11 @@ type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery")
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function BookPhotos({ project, initial, allowReuse = false }: { project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean }) {
+export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false }: {
+  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean;
+}) {
   const forBook = useBookUploads();
+  const uploads = useUploadStatus();
   const picker = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const [canUseFolder, setCanUseFolder] = useState(false);
@@ -63,7 +66,8 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
 
   async function add(files: FileList) {
     const chosen = Array.from(files);
-    const photos = chosen.filter((file) => file.size > 0 && file.size <= maxPhotoBytes && hasPhotoExtension(file.name));
+    const photos = chosen.filter((file) => file.size > 0 && (hasPhotoExtension(file.name) && file.size <= maxPhotoBytes
+      || isPhotoArchive(file.name) && file.size <= maxArchiveBytes));
     const sidecars = chosen.filter(isSidecar);
     const rejected = chosen.filter((file) => !photos.includes(file) && !sidecars.includes(file));
     const storageKey = "7book-import-" + project;
@@ -74,7 +78,7 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
     if (rejected.length) messages.push(`${rejected.length} files could not be added.`);
     try {
       forBook(project).addFiles(photos.map((file) => ({ data: file, name: file.name, type: file.type,
-        meta: { batch, ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}) } })));
+        meta: { batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}) } })));
     } catch { messages.push("Some files were already added. Check the transfer list."); }
     let linked = 0;
     let waiting = 0;
@@ -103,8 +107,10 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
       <button className="quiet source-toggle" type="button" aria-expanded={sourcesOpen} aria-controls="photo-sources"
         onClick={() => setSourcesOpen(!sourcesOpen)}><ImagePlus size={18} /> Add photos <ChevronDown size={16} /></button>
       <div id="photo-sources" className="source-options" hidden={!sourcesOpen}>
+        {credits !== undefined && <p><a href="/billing">{credits} photo credits available</a>. New photos use one credit after processing.
+          Reused photos use none. Photos wait when credits run out.</p>}
         <div className="photo-actions">
-          <button type="button" onClick={() => picker.current?.click()}>Choose photos</button>
+          <button type="button" onClick={() => picker.current?.click()}>Choose photos or ZIP</button>
           {canUseFolder && <button type="button" className="quiet" onClick={() => folder.current?.click()}>Choose folder</button>}
           {allowReuse && <button type="button" className="quiet" onClick={async () => {
             if (library) { setLibrary(null); return; }
@@ -113,9 +119,20 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
             else setNotice("Could not open your photos. Try again.");
           }}>{library ? "Close library" : "Choose from library"}</button>}
         </div>
-        {dragging && <p>Drop your photos and any matching metadata files.</p>}
+        {dragging && <p>Drop photos, a ZIP or matching metadata files.</p>}
+        <details><summary>From Apple Photos or iCloud</summary><p>On iPhone or iPad, select Photo Library in the device picker.
+          On Mac, export the selected photos from Photos. On Windows, choose originals downloaded by iCloud Photos.</p></details>
+        {allowGoogle && <details><summary>From Google Photos</summary>
+          <p>7book downloads only the photos you select. Selected photos are stored in 7book for your photo books and processed here.
+            Google may omit location metadata. See our <a href="/legal/privacy">privacy policy</a>.</p>
+          <form method="post" action="/api/imports/google/start" className="service-option">
+            <input type="hidden" name="project" value={project} />
+            <label><input type="checkbox" name="consent" value="selected-photos" required /> Allow 7book to download and process the photos I select.</label>
+            <button type="submit">Continue to Google Photos</button>
+          </form>
+        </details>}
       </div>
-      <input ref={picker} type="file" aria-label="Choose photo files" hidden multiple accept={photoAccept + ",.json,.xmp"} onChange={picked} />
+      <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />
       <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}
         type="file" aria-label="Choose a folder of photos" hidden multiple onChange={picked} />
     </div>
@@ -131,7 +148,10 @@ export function BookPhotos({ project, initial, allowReuse = false }: { project: 
           <progress aria-label={`Transfer for ${file.name}`} max={file.size || 1} value={file.bytes} />
           <span>{units(file.bytes)} of {units(file.size)}</span>
         </>}
-        <button type="button" className="quiet" onClick={() => forBook(project).removeFile(file.id)}>Stop transfer</button>
+        <button type="button" className="quiet" onClick={() => {
+          void uploads.files.find((item) => item.project === project && item.id === file.id)?.cancel()
+            .catch(() => setNotice("Could not cancel the saved transfer. Try again from Activity."));
+        }}>Stop transfer</button>
       </li>)}</ul>
     </div>}
     {page.transferring > 0 && !transfers.length && <details>

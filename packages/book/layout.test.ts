@@ -45,6 +45,17 @@ test("adding the offline map preserves memory parity and the cover uses the high
   assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
 });
 
+test("cover and closing can be excluded independently without breaking facing spreads", () => {
+  for (const cover of [true, false]) for (const closing of [true, false]) for (const map of [true, false]) {
+    const { pages } = layoutBook("Our photos", 1, [memory], map, true, photos[0], undefined, { cover, closing });
+    assert.equal(pages.length, Number(cover) + Number(closing) + Number(map) * 2 + 2);
+    assert.deepEqual(pages.map((page) => page.number), pages.map((_, index) => index + 1));
+    assert.deepEqual(pages.filter((page) => page.memory).map((page) => page.side), ["left", "right"]);
+    assert.equal(pages[0].side, cover ? "right" : "left");
+    assert.equal(pages.at(-1)?.label === "Closing", closing);
+  }
+});
+
 test("paper, accents and keyboard focus meet the intended contrast targets", () => {
   const luminance = (hex: string) => {
     const channels = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16) / 255);

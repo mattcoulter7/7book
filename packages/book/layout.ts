@@ -96,6 +96,8 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   const accent = ACCENTS[story.accent % ACCENTS.length];
   const left = blank(number, story.title);
   const right = blank(number + 1, story.title, accent);
+  left.side = "left";
+  right.side = "right";
   left.memory = right.memory = story.id;
   left.rectangles.push({ x: 42, y: 42, w: 47, h: 5, fill: accent });
   const count = story.photos.length;
@@ -241,14 +243,17 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
 }
 
 export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false,
-  cover?: AssetGeometry, regions = [localMap]): Scene {
-  const front = layoutCover(title, cover, strict);
-  const pages = [front, ...(withMap ? mapSpread(stories, regions) : [])];
+  cover?: AssetGeometry, regions = [localMap], ends = { cover: true, closing: true }): Scene {
+  const pages = ends.cover ? [layoutCover(title, cover, strict)] : [];
+  if (withMap) pages.push(...mapSpread(stories, regions).map((page, index) => ({ ...page, number: pages.length + index + 1 })));
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict));
-  const closing = blank(pages.length + 1, "Closing");
-  closing.rectangles.push({ x: 315, y: 258, w: 90, h: 7, fill: ACCENTS[2] });
-  closing.text.push({ x: 330, y: 310, text: "7book", size: 24, font: "title" });
-  pages.push(closing);
+  if (ends.closing) {
+    const closing = blank(pages.length + 1, "Closing");
+    closing.side = "left";
+    closing.rectangles.push({ x: 315, y: 258, w: 90, h: 7, fill: ACCENTS[2] });
+    closing.text.push({ x: 330, y: 310, text: "7book", size: 24, font: "title" });
+    pages.push(closing);
+  }
   return { title, revision, style: STYLE, width: WIDTH, height: HEIGHT, pages };
 }
 

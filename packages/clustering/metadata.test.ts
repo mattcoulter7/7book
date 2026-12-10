@@ -10,6 +10,12 @@ test("explicit EXIF and QuickTime offsets, date-only precision and metadata conf
   });
   assert.equal(meta.instant, "2025-01-16T06:20:00.123Z");
   assert.equal(normalizeMetadata({ "Keys:CreationDate": "2025:01:16 17:20:00+11:00" }).instant, "2025-01-16T06:20:00.000Z");
+  const matching = normalizeMetadata({
+    "ExifIFD:DateTimeOriginal": "2025:01:16 17:20:00",
+    "XMP-exif:DateTimeOriginal": "2025-01-16T17:20:00+11:00",
+  });
+  assert.equal(matching.instant, "2025-01-16T06:20:00.000Z");
+  assert.equal(matching.offset, "+11:00");
   const day = normalizeMetadata({ "IPTC:DateCreated": "2025:01:16" });
   assert.equal(day.precision, "day");
   assert.equal(day.instant, null);

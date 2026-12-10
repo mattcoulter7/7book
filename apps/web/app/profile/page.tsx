@@ -15,7 +15,7 @@ export default async function ProfilePage({ searchParams }: {
     <section className="panel narrow">
       <Link href="/">All books</Link>
       <h1>Your profile</h1>
-      <ProfileForm name={user.display_name} timezone={user.timezone} settings status={(await searchParams).profile} />
+      <ProfileForm name={user.display_name} settings status={(await searchParams).profile} />
     </section>
   </>;
 }

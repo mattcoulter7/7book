@@ -8,7 +8,8 @@ import { PrintPage } from "../../../packages/book/PrintPage";
 import { changeBookArchive, makeBook } from "./actions";
 import { AccountHeader } from "./AccountHeader";
 import { ProfileForm } from "./ProfileForm";
-import { TimezoneSelect } from "./TimezoneSelect";
+import { hosted } from "@7book/domain/credits";
+import { PublicFooter } from "./PublicFooter";
 
 const signInMessages: Record<string, string> = {
   expired: "Your sign-in expired. Sign in again.",
@@ -24,11 +25,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     {!user?.onboarded && <AccountHeader signedIn={Boolean(user)} showProfile={false} />}
     {!user ? <section className="welcome">
       <h1>Your memories.<br />Seven photos or fewer.</h1>
-      {message && <p role="alert">{message}</p>}
+      {hosted && <p>Make a photo book with AI-assisted curation, then download a print-ready PDF.</p>}
+      {message && <p role="alert">{hosted && signin === "denied" ? "Sign in with a verified email address to use 7book." : message}</p>}
       <a className="button" href="/api/auth/oidc/start">Sign in</a>
     </section> : !user.onboarded ? <section className="panel narrow">
       <h1>Set up your profile</h1>
-      <ProfileForm name={user.display_name} timezone={user.timezone} status={profile} />
+      <ProfileForm name={user.display_name} status={profile} />
     </section> : <>
       <section className="panel dashboard">
         <h1>My books</h1>
@@ -36,14 +38,18 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         <form className="create" action={makeBook}>
           <input type="hidden" name="requestKey" value={randomUUID()} />
           <label>Book title<input name="title" required maxLength={200} placeholder="Give your book a name" /></label>
-          <fieldset><legend>Photo timezone</legend><TimezoneSelect value={user.timezone} /></fieldset>
           <button className="button">Make a book</button>
           {project === "invalid" && <p role="alert">Enter a book title of up to 100 characters.</p>}
         </form>
       </section>
       <Projects owner={user.id} />
-      <ArchivedBooks owner={user.id} />
+      {hosted && <section className="workspace-section local-story">
+        <h2>Made in Melbourne</h2>
+        <p>7book is a small, independent Melbourne business. I built it to help keep family photos safe and turn forgotten folders into books worth passing around. Thanks for supporting the project.</p>
+      </section>}
+      {!hosted && <ArchivedBooks owner={user.id} />}
     </>}
+    {hosted && !user?.onboarded && <PublicFooter />}
   </>;
 }
 

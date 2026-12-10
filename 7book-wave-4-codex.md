@@ -2,6 +2,8 @@
 
 **Implementation handoff for Codex | 10 December 2026**
 
+**Owner update after the interrupted run:** 7book uses one-time credit top-ups at A$0.15 per successfully processed photo. Monthly grants, recurring plans, renewal and cancellation flows in this original handoff are superseded. See [current decisions](docs/wave-4-decisions.md) and the [Stripe planner result](docs/stripe-integration-plan.md).
+
 Business: 7book.co. A consumer SaaS for creating beautiful, digital, print-ready photo books from personal photos, with AI-assisted curation, grouping and storytelling. The customer edits memories, not book layouts. Each memory has up to seven distinct photos on two facing pages. Preserve Wave 1–3 functionality, chunky colourful branding, responsive direct-manipulation UX, PDF quality, and the self-hosted edition.
 
 ## 0. Scope, constraints and decisions
@@ -260,3 +262,43 @@ Before live billing approve: legal entity/ABN/business country, AUD or other cur
 ## 14. Paste-ready Codex instruction
 
 Implement Wave 4 from this specification in the existing 7book repo. First audit existing Wave 1–3 code and tests; run the ordered Stripe plugin/MCP planner workflow, preserve result and unresolved blockers. Never claim plugin authentication or live Stripe access without tool verification. Make a staged plan with migrations, feature flags, acceptance tests and actual integration proof. Build secure customer-facing SaaS, not an admin tool; keep infrastructure hidden. Use Stripe Checkout/Portal and durable internal count-based credits, automatic retries and real events. Keep user data private, preserve manual choices, charge once only for new successful photo processing, no surprise overage. Implement archive with reference-aware retention and notices, canonical notifications across email/in-app, robust ZIP/cloud imports within provider policies, public legal pages and operational controls. Treat policy drafts, owner choices, external verification, physical/native constraints and legal signoff as launch gates; do not fake them. Do not create live Stripe products or charge customers without approval. Do not enable destructive cleanup on existing data until dry-run and notice. Return completed changes, migrations, test results, actual sandbox evidence, known limitations, setup commands and remaining go-live checklist. Prioritize working end-to-end paths over mock UI. Preserve the cute, chunky 7book identity and existing print engine.
+
+
+amendment;
+
+
+
+some new features I want:
+
+- ability to include/exclude cover page
+- ability to include / exclude closing page
+
+- Suggested Cover vs Automatic voer is confusing, I think just go with one. Both suggested is the automatic one, which is the highest rated image
+
+- the UX edits have been absolutely brilliant. Let's keep this up:
+
+- since we do like a clasification of quality for the image, we should have those oldschool batman style text effects you know the Pow / Bam etc. we should have this for displaying how satisfied how photo instagram worthiness score is - it would make the experience really fun and creative.
+
+- when selecting, it was realaly good with the shift select, but one edge case is shift selecting from day -> daay, it does not include alal the inbetweenm days, but ti should!
+
+- processing of images should ensure we have the high res version and aa thumbnail version. rendering should always use the thumbnaill version. this is essential for high performance clients and server latency
+
+- we need to find a way to get a estimated wait time for phot processing. This should be communicated to the client from the server. the server should know how much processing is currently going on, and the current image processing per minute. That way, under high load, it is clear that like 10 images per minute, and we know the position of that image in the queue, so it can be calculated when it would be processed. ANd of course this changes and is global to the whole service being provided.
+
+- Since this is Saas, I want some of the in app marketing to be around supporting local small business. I'm just a guy living in melbouren and passionate about digitial preservation of media and sharing of memories through images. preservation of old photos digitally but also physically etc. because it encourages more human connection and random review of paast times as opposed to looking at what is fed to you by your phone.
+
+- I still want to be able to see the grad that was given by the 7book assessmenet when expanding the photo
+
+- it should AUTOMATICALLY pick the top 7 for each memory. currently noithing is picked, then I have to pick it manually, and manually click to pick to top photo.
+
+- I should be add what do you remember to specific photos, not just memories. this means that 
+
+- I need to be able to more easily manage activbity. just like google photos you can cancel your upload, or individual photos really easily. This should ensure that all processing gets cancelled as well.
+
+- I need to be able to see a full credit history - when credits were added, and when they were spent on photos etc. Even if the photos was deleted or archived etc. but credit/s were spend I need to be able to see that.
+
+- I realised we shouldn't havea  subscription for this at all. Because I am against subscription, this should be more about funding the projects as you buy them. It is aactually a lot more simple. If I wwant to make and order a photobook somewhere else, it usually cost about $180 for a 400 image book.... sooo, I want to charge 15 cents AUD per photo being processed. so 1 credit is 15 cents. There is absolutely no subscription involved in this whatsoever. Purely a credits thing, and you can use stripe to top up your credits. No need to manage a subscription at all.
+
+- the whole photo timezone thing is not good..... timezones can be pulled from images. It should be inferred. I don't want to configure a timezone for my account or for a book. The whole thing should be done from the image metadata. I don't need to set a timezone in google photos, so why should i here.
+
+- when we preview the book, and turn pages, it should show a nice page turn animation. We should even be able to drag and pull the page and the page animation follows our cursor. It should look like a book always, the enlarge preview should make it 

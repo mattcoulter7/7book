@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Info, Layers, MapPin, Minus, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { emptySelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
+import { emptySelection, extendGroupSelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, inspectAsset, readAccountGallery } from "@7book/domain/account-gallery";
 import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
@@ -15,7 +15,7 @@ type Book = { id: string; title: string };
 type Gallery = Awaited<ReturnType<typeof readAccountGallery>>;
 type Inspector = Awaited<ReturnType<typeof inspectAsset>>;
 const stageText = { done: "Ready", running: "In progress", pending: "Waiting", failed: "Needs attention",
-  retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Temporarily unavailable" };
+  retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Temporarily unavailable", canceled: "Canceled" };
 export const photoDragType = "application/x-7book-photos";
 const formatDate = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const dayLabel = (day: string | null) => day ? formatDate.format(new Date(day + "T12:00:00Z")) : "Date unknown";
@@ -127,10 +127,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict)
       || filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying"].includes(step.state))
       || filter === "standouts" && (photo.score ?? 0) >= 80)), [gallery.photos, day, membership, filter, allSelected]);
-  const visibleIds = useMemo(() => visible.map((photo) => photo.id), [visible]);
+  const groups = useMemo(() => layoutGallery(visible, width), [visible, width]);
+  const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
   const hidden = [...allSelected].filter((id) => !visibleSet.has(id)).length;
-  const groups = useMemo(() => layoutGallery(visible, width), [visible, width]);
   const selectedPhoto = gallery.photos.find((photo) => photo.id === inspecting);
   const inspectedIndex = inspecting ? visibleIds.indexOf(inspecting) : -1;
   useEffect(() => {
@@ -237,7 +237,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           <div className="gallery-day">
             <button className="check-circle group-check" type="button" role="checkbox" aria-checked={mixed ? "mixed" : checked}
               aria-label={(checked ? "Deselect " : "Select ") + label + " photos"} title={(checked ? "Deselect " : "Select ") + label + " photos"}
-              onClick={() => { setSelecting(true); setSelection((current) => toggleGroup(current, ids)); }}>
+              onClick={(event) => {
+                setSelecting(true);
+                setSelection((current) => event.shiftKey ? extendGroupSelection(current, visibleIds, ids) : toggleGroup(current, ids));
+              }}>
               {mixed ? <Minus size={16} /> : <Check size={16} />}
             </button>
             <h3>{label}</h3>
@@ -360,7 +363,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         </li>)}
       </ul> : <p>No recently removed photos.</p>}
     </details>}
-    {selectedPhoto && <PhotoLightbox asset={selectedPhoto.id} available={selectedPhoto.thumbnail} returnFocus={lightboxOpener.current}
+    {selectedPhoto && <PhotoLightbox asset={selectedPhoto.id} available={selectedPhoto.thumbnail} returnFocus={lightboxOpener.current} score={selectedPhoto.score}
       label={"Photo · " + dayLabel(selectedPhoto.day)} close={closeInspector}
       previous={inspectedIndex > 0 ? () => openPhoto(visibleIds[inspectedIndex - 1]) : undefined}
       next={inspectedIndex >= 0 && inspectedIndex < visibleIds.length - 1 ? () => openPhoto(visibleIds[inspectedIndex + 1]) : undefined}>

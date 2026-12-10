@@ -1,83 +1,56 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
-import { PrintPage } from "../../../../../packages/book/PrintPage";
 import type { readBook } from "@7book/domain/books";
+import { BookPages } from "./BookPages";
 import { useWorkspace } from "./workspace-client";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
+type PageOption = "include_cover" | "map" | "include_closing";
 
 export function BookPreview({ project, book: data, requested, zoom }: {
   project: string; book: Book; requested?: string; zoom: boolean;
 }) {
-  const { book, scene, cover, suggested, issues, warnings, manual, exports } = data;
+  const { book, scene, cover, issues, warnings, manual, exports } = data;
   const [confirmed, setConfirmed] = useState(false);
   const [resolution, setResolution] = useState(false);
   const [notice, setNotice] = useState("");
-  const [coverChoice, setCoverChoice] = useState<string | null>(null);
   const [downloadPage, setDownloadPage] = useState("1");
-  const [map, setMap] = useState<boolean | null>(null);
+  const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
+    | { op: "cover"; asset: string | null; revision: number } | null>(null);
+  const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
-  const start = Math.min(scene.pages.length, Math.max(1, Math.floor(Number(requested) || 1)));
-  const pageNumber = start === scene.pages.length || start === 1 ? start : start - start % 2;
-  const page = scene.pages[pageNumber - 1];
-  const spread = pageNumber === 1 || pageNumber === scene.pages.length ? [page] : scene.pages.slice(pageNumber - 1, pageNumber + 1);
-  const path = `/projects/${project}?view=book`;
-  const pageUrl = (number: number, enlarged = zoom) => `${path}&page=${number}${enlarged ? "&zoom=1" : ""}#book-pages`;
-  const source = (asset: string) => `/api/photos/${asset}/preview`;
-  const currentChoice = coverChoice ?? cover?.id ?? "";
-  const choice = data.photos.find((photo) => photo.id === currentChoice);
-  const saveCover = (asset: string | null, x = 0.5, y = 0.5) => void mutate({
-    type: "book", input: { op: "cover", revision: book.revision, asset, x, y },
-  }, () => { setCoverChoice(null); setNotice(asset ? "Cover choice saved." : "Automatic cover enabled."); });
+  const pending = pageEdit?.revision === book.revision ? pageEdit : null;
 
   return <div className="workspace-content">
-    <section id="book-pages" className={zoom ? "workspace-section preview-section zoomed" : "workspace-section preview-section"}>
-      <div className="section-heading"><h2>{spread.length === 1 ? page.label : page.memory ? page.label : "Memory map"}</h2>
-        <Link href={pageUrl(pageNumber, !zoom)} className="quiet">{zoom ? "Fit to screen" : "Enlarge preview"}</Link></div>
-      <div className={spread.length === 1 ? "print-spread single" : "print-spread"}>
-        {spread.map((item) => <div className="print-sheet" key={item.number}><PrintPage page={item} source={source} /></div>)}
-      </div>
-      <div className="section-heading print-nav">
-        <div className="photo-actions">
-          {pageNumber > 1 && <Link className="quiet" href={pageUrl(Math.max(1, pageNumber - 2))}>← Previous</Link>}
-          <span>{spread.length === 2 ? `Pages ${pageNumber}–${pageNumber + 1}` : `Page ${pageNumber}`} of {scene.pages.length}</span>
-          {pageNumber < scene.pages.length && <Link className="quiet" href={pageUrl(pageNumber === 1 ? 2 : pageNumber + 2)}>Next →</Link>}
-        </div>
-        {page.memory && <Link className="button coral" href={`/projects/${project}?view=memories&memory=${page.memory}&page=${pageNumber}`}>Edit memory</Link>}
-      </div>
-      <nav className="spread-index" aria-label="Jump to a spread">
-        {scene.pages.filter((item) => item.number === 1 || item.side === "left").map((item) => <Link key={item.number}
-          href={pageUrl(item.number)} aria-current={pageNumber === item.number ? "page" : undefined}>{item.label}</Link>)}
-      </nav>
-    </section>
+    <BookPages pages={scene.pages} requested={requested} project={project} zoom={zoom} />
     <div className="book-controls">
       <section className="workspace-section form-stack">
-        <h2>Cover &amp; map</h2>
-        <label className="check-line"><input type="checkbox" checked={map ?? book.map} disabled={busy} onChange={async (event) => {
-          const enabled = event.target.checked;
-          setMap(enabled);
-          if (!await mutate({ type: "book", input: { op: "map", enabled, revision: book.revision } })) setMap(null);
-        }} /> Include the two-page memory map</label>
-        {data.invalidCover && <p role="alert">The saved cover photo is unavailable. Choose a replacement.</p>}
-        {!data.photos.length ? <p>Pick photos in a memory to put a photo on the cover.</p> : <>
-          <p>{book.cover_asset && !data.invalidCover ? "Saved cover photo" : suggested?.score !== null ? "Suggested cover photo" : "Provisional cover photo"} · {cover?.alt}</p>
-          <div className="photo-actions">
-            <button className="quiet" disabled={busy || !suggested} onClick={() => saveCover(suggested!.id, suggested!.focalX, suggested!.focalY)}>Use suggested cover</button>
-            {book.cover_asset && <button className="quiet" disabled={busy} onClick={() => saveCover(null)}>Use automatic cover</button>}
-          </div>
-          <form key={currentChoice} className="form-stack" onSubmit={(event) => {
-            event.preventDefault();
-            const crop = cover?.id === currentChoice ? cover : choice;
-            saveCover(currentChoice, crop?.focalX, crop?.focalY);
+        <h2>Book pages</h2>
+        {([["include_cover", "Include cover page"], ["map", "Include the two-page memory map"],
+          ["include_closing", "Include closing page"]] as const).map(([op, label]) =>
+          <label className="check-line" key={op}><input type="checkbox" checked={pending?.op === op ? pending.enabled : book[op]}
+            disabled={busy || !!pending} onChange={async (event) => {
+            const input = { op, enabled: event.target.checked, revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }} /> {label}</label>)}
+        {book.include_cover && data.photos.length > 0 && <label>Cover photo
+          <select value={pending?.op === "cover" ? pending.asset ?? (data.invalidCover ? "automatic" : "")
+            : data.invalidCover ? "" : book.cover_asset ?? ""} disabled={busy || !!pending} onChange={async (event) => {
+            const photo = data.photos.find((item) => item.id === event.target.value);
+            const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input: { ...input, x: photo?.focalX, y: photo?.focalY } })) setPageEdit(null);
           }}>
-            <label>Cover photo<select value={currentChoice} onChange={(event) => setCoverChoice(event.target.value)}>
+              {data.invalidCover && <option value="" disabled>Saved photo unavailable</option>}
+              <option value={data.invalidCover ? "automatic" : ""}>Automatic · highest-rated book photo</option>
               {data.photos.map((photo) => <option key={photo.id} value={photo.id}>{photo.alt}{photo.score !== null ? ` · ${photo.score}/100` : ""}</option>)}
-            </select></label>
-            <button disabled={busy || !currentChoice}>Save cover photo</button>
-          </form>
-        </>}
+          </select>
+        </label>}
+        {error && !exporting && <p role="alert">{error}</p>}
       </section>
       <section className="workspace-section form-stack" id="export">
         <h2>Print &amp; export</h2>
@@ -93,11 +66,11 @@ export function BookPreview({ project, book: data, requested, zoom }: {
           Export with these resolution warnings</label>}
         {manual && <label className="check-line"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
           I reviewed the selected photos and similar shots manually</label>}
-        <button disabled={busy || issues.length > 0 || (manual && !confirmed) || (warnings.length > 0 && !resolution)}
-          onClick={() => void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
+        <button disabled={busy || !!pending || issues.length > 0 || (manual && !confirmed) || (warnings.length > 0 && !resolution)}
+          onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
             manualReview: confirmed, acceptResolution: resolution, expectedCover: cover?.id ?? null } },
-          () => setNotice("Export queued. You can leave and download it from here when it finishes."))}>Export book &amp; pages</button>
-        {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
+          () => setNotice("Export queued. You can leave and download it from here when it finishes.")); }}>Export book &amp; pages</button>
+        {exporting && error ? <p role="alert">{error}</p> : notice && <p role="status">{notice}</p>}
         {exports.length > 0 && <div><h3>Exports</h3>
           <ul className="export-list">{exports.map((job) => {
             const target = `/api/projects/${project}/exports/${job.id}/`;

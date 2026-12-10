@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { BookError, id, timezone } from "@7book/contracts";
+import { BookError, id } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { bookAction, editBook } from "@7book/domain/books";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
 import { assignPhotos, editMemory, editMemorySchema, readMemory } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
-import { getProject, previewTimezone, saveProjectTimezone } from "@7book/domain/projects";
+import { getProject } from "@7book/domain/projects";
 import { editStory, storyAction } from "@7book/domain/stories";
 import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
@@ -40,13 +40,11 @@ export async function GET(request: Request, { params }: Context) {
     if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const query = new URL(request.url).searchParams;
     const memory = query.get("memory");
-    const zone = query.get("timezone");
     if (memory) {
       const result = await readMemory(user.id, project, id.parse(memory));
       if (!result) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
       return Response.json(result, { headers: { "cache-control": "private, no-store" } });
     }
-    if (zone) return Response.json(await previewTimezone(user.id, project, timezone.parse(zone)), { headers: { "cache-control": "private, no-store" } });
     return Response.json(await readLibrary(user.id, project, id.optional().parse(query.get("after") ?? undefined)),
       { headers: { "cache-control": "private, no-store" } });
   } catch (error) { return failure(error); }
@@ -83,11 +81,7 @@ export async function POST(request: Request, { params }: Context) {
     if (data.type === "memory") return Response.json(await editMemory(user.id, project, data.memory, data.input));
     if (data.type === "story") return Response.json(await editStory(user.id, project, data.memory, data.input) ?? { ok: true });
     if (data.type === "book") return Response.json({ job: await editBook(user.id, project, data.input) });
-    if (data.type === "library") {
-      const { input } = data;
-      if (input.op === "timezone") await saveProjectTimezone(user.id, project, timezone.parse(input.timezone), input.revision);
-      else await editLibrary(user.id, project, input);
-    }
+    if (data.type === "library") await editLibrary(user.id, project, data.input);
     if (data.type === "analysis") await retryPhoto(user.id, project, data.asset, data.mode);
     return Response.json({ ok: true });
   } catch (error) { return failure(error); }

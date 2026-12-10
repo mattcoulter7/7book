@@ -1,3 +1,5 @@
+import lookupTimezone from "@photostructure/tz-lookup";
+
 export type Place = { latitude: number; longitude: number };
 export type RawMetadata = Record<string, unknown>;
 type DateCandidate = { source: string; day: string; wall: string | null; instant: string | null; offset: string | null };
@@ -8,7 +10,6 @@ export function point(latitude: unknown, longitude: unknown, explicit = false): 
     || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || (!explicit && latitude === 0 && longitude === 0)) return null;
   return { latitude, longitude };
 }
-
 export function parseCapture(value: unknown, source: string, offset?: unknown, subsecond?: unknown): DateCandidate | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim().replace(/^(\d{4}):(\d\d):(\d\d)/u, "$1-$2-$3").replace(" ", "T");
@@ -33,6 +34,28 @@ export function parseCapture(value: unknown, source: string, offset?: unknown, s
 
 function record(value: unknown): RawMetadata {
   return value && typeof value === "object" && !Array.isArray(value) ? value as RawMetadata : {};
+}
+
+const wallFormats = new Map<string, Intl.DateTimeFormat>();
+function inferInstant(wall: string, place: Place, gps: DateCandidate | null) {
+  const zone = lookupTimezone(place.latitude, place.longitude);
+  let format = wallFormats.get(zone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "medium", hourCycle: "h23", timeZone: zone });
+    wallFormats.set(zone, format);
+  }
+  const formatter = format;
+  const stamp = Date.parse(wall + "Z");
+  const wallAt = (at: number) => formatter.format(at).replace(" ", "T");
+  const offsets = new Set([-36, 0, 36].map((hours) => {
+    const at = Math.trunc(stamp / 1000) * 1000 + hours * 3_600_000;
+    return Date.parse(wallAt(at) + "Z") - at;
+  }));
+  const possible = [...offsets].map((offset) => stamp - offset).filter((at) => wallAt(at) === wall.slice(0, 19));
+  const gpsTime = gps?.instant ? Date.parse(gps.instant) : NaN;
+  const matched = possible.filter((at) => Math.abs(at - gpsTime) < 15 * 60_000);
+  const at = matched.length === 1 ? matched[0] : possible.length === 1 ? possible[0] : undefined;
+  return at === undefined ? null : { zone, instant: new Date(at).toISOString() };
 }
 
 export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {}) {
@@ -60,7 +83,7 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
   const end = parseCapture(interval.end, "Your correction");
   const dateRange = !manualDate && start && end && !start.wall && !end.wall && start.day <= end.day
     ? { start: start.day, end: end.day } : null;
-  const observed = times.find((item) => item.instant) ?? times.find((item) => item.wall) ?? times[0];
+  const observed = times.find((item) => item.wall) ?? times[0];
   const outsideRange = Boolean(dateRange && observed && (observed.day < dateRange.start || observed.day > dateRange.end));
   const chosenDate = manualDate ?? (outsideRange ? null : observed);
   const placeSources: PlaceCandidate[] = [];
@@ -69,14 +92,21 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
   for (const source of sourceList) addPlace(point(source.latitude, source.longitude), String(source.source));
   const chosenPlace = "latitude" in corrections || "longitude" in corrections
     ? point(corrections.latitude, corrections.longitude, true) : placeSources[0] ?? null;
-  const dateConflict = outsideRange || !manualDate && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
-      (candidate.instant && chosenDate.instant ? Math.abs(Date.parse(candidate.instant) - Date.parse(chosenDate.instant)) > 15 * 60_000 : true)));
   const placeConflict = !("latitude" in corrections) && Boolean(chosenPlace && placeSources.some((candidate) =>
     Math.abs(candidate.latitude - chosenPlace.latitude) > .025 || Math.abs(candidate.longitude - chosenPlace.longitude) > .025));
+  const gps = parseCapture(raw["Composite:GPSDateTime"], "GPS time", "Z");
+  const matching = chosenDate?.wall && !chosenDate.instant && !manualDate
+    ? times.find((candidate) => candidate.source !== "GPS time" && candidate.instant &&
+      candidate.wall?.slice(0, 19) === chosenDate.wall!.slice(0, 19)) : undefined;
+  const inferred = chosenDate?.wall && !chosenDate.instant && !matching && chosenPlace && !placeConflict
+    ? inferInstant(chosenDate.wall, chosenPlace, gps) : null;
+  const instant = chosenDate?.instant ?? matching?.instant ?? inferred?.instant ?? null;
+  const dateConflict = outsideRange || !manualDate && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
+      (candidate.instant && instant ? Math.abs(Date.parse(candidate.instant) - Date.parse(instant)) > 15 * 60_000 : true)));
   return {
-    instant: chosenDate?.instant ?? null, localDateTime: chosenDate?.wall ?? null, localDate: chosenDate?.day ?? null,
-    precision: chosenDate?.instant ? "instant" : chosenDate?.wall ? "local_datetime" : chosenDate ? "day" : "unknown",
-    offset: chosenDate?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,
+    instant, inferredZone: inferred?.zone ?? null, localDateTime: chosenDate?.wall ?? null, localDate: chosenDate?.day ?? null,
+    precision: instant ? "instant" : chosenDate?.wall ? "local_datetime" : chosenDate ? "day" : "unknown",
+    offset: chosenDate?.offset ?? matching?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,
     placeSource: "latitude" in corrections ? "Your correction" : placeSources[0]?.source ?? null,
     label: typeof corrections.placeLabel === "string" ? corrections.placeLabel : null, times, places: placeSources,
   };

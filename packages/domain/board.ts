@@ -77,8 +77,9 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         await tx.query("DELETE FROM project_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, newAssets]);
       }
       for (const memory of before.memories) await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=$4,
+        automatic_picks=coalesce($5,automatic_picks),refresh_picks_at=CASE WHEN coalesce($5,automatic_picks) THEN now() ELSE NULL END,
         revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,stack_revision=stack_revision+1
-        WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected]);
+        WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected, memory.automatic_picks ?? null]);
       await tx.query(`UPDATE memory m SET position=p.position,revision=revision+1 FROM jsonb_to_recordset($2::jsonb) p(id uuid,position integer)
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position

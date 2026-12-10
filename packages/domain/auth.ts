@@ -5,6 +5,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import * as oidc from "openid-client";
 import { pool, transaction } from "@7book/db";
 import { BookError } from "@7book/contracts";
+import { hosted, recordAccountActivity } from "./credits";
 
 export const origin = process.env.APP_ORIGIN ?? "http://7book.localhost:8080";
 const issuer = process.env.AUTH_ISSUER ?? "http://auth.7book.localhost:8080/application/o/7book/";
@@ -71,19 +72,25 @@ const authentik = {
         throw ctx.redirect(origin + "/?signin=invalid");
       }
       const groups: unknown[] = Array.isArray(identity.groups) ? identity.groups : [];
-      const isOwner = groups.includes(roles.owner);
-      if (!isOwner && !groups.includes(roles.member)) throw ctx.redirect(origin + "/?signin=denied");
+      const isOwner = !hosted && groups.includes(roles.owner);
+      const verifiedEmail = identity.email_verified === true && typeof identity.email === "string" &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(identity.email) && identity.email.length <= 254 ? identity.email : null;
+      if (hosted ? !verifiedEmail : !isOwner && !groups.includes(roles.member)) throw ctx.redirect(origin + "/?signin=denied");
       const subject = identity.sub;
       const name = typeof identity.name === "string" ? identity.name.slice(0, 160) : "Bookmaker";
       const userId = await transaction(async (tx) => {
         await tx.query("SELECT pg_advisory_xact_lock(71862)");
         const { rows: [existing] } = await tx.query("SELECT id,enabled FROM app_profile WHERE issuer=$1 AND subject=$2", [issuer, subject]);
-        if (existing) return existing.enabled ? existing.id as string : null;
+        if (existing) {
+          if (!existing.enabled) return null;
+          if (hosted) await tx.query("UPDATE app_profile SET verified_email=$2 WHERE id=$1", [existing.id, verifiedEmail]);
+          return existing.id as string;
+        }
         const { rowCount } = await tx.query("SELECT 1 FROM app_profile WHERE is_owner");
-        if (!rowCount && !isOwner) return null;
+        if (!hosted && !rowCount && !isOwner) return null;
         const { rows: [profile] } = await tx.query(
-          "INSERT INTO app_profile(issuer,subject,display_name,is_owner) VALUES ($1,$2,$3,$4) RETURNING id",
-          [issuer, subject, name, !rowCount && isOwner],
+          "INSERT INTO app_profile(issuer,subject,display_name,is_owner,verified_email) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+          [issuer, subject, name, !rowCount && isOwner, hosted ? verifiedEmail : null],
         );
         const internalEmail = createHash("sha256").update(issuer).update("\0").update(subject).digest("hex") + "@identity.invalid";
         await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,false,null,now(),now())', [profile.id, name, internalEmail]);
@@ -93,6 +100,7 @@ const authentik = {
       const user = await ctx.context.internalAdapter.findUserById(userId);
       const session = await ctx.context.internalAdapter.createSession(userId);
       if (!user || !session) throw ctx.redirect(origin + "/?signin=invalid");
+      if (hosted) await recordAccountActivity(userId);
       await setSessionCookie(ctx, { session, user });
       throw ctx.redirect(origin + "/");
     }),
@@ -113,7 +121,8 @@ export async function account(headers: Headers) {
   const result = await auth.api.getSession({ headers });
   if (!result) return null;
   const { rows: [profile] } = await pool.query(
-    "SELECT id,display_name,timezone,onboarded,is_owner FROM app_profile WHERE id=$1 AND enabled", [result.user.id],
+    `SELECT id,display_name,timezone,onboarded,is_owner FROM app_profile WHERE id=$1 AND enabled
+      AND (NOT $2::boolean OR verified_email IS NOT NULL)`, [result.user.id, hosted],
   );
   return profile as { id: string; display_name: string; timezone: string; onboarded: boolean; is_owner: boolean } | undefined ?? null;
 }

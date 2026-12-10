@@ -16,6 +16,7 @@ export type Memory = {
   position: number; revision: number; membership_revision: number; stack_revision: number;
   selection_revision: number; selection_accepted: boolean; included: boolean; accent: number; hero: string | null;
   context_note: string; context_revision: number;
+  automatic_picks: boolean;
 };
 export type MemoryPhoto = {
   id: string; name: string; stack: string; excluded: boolean; focal_x: number; focal_y: number;
@@ -23,7 +24,7 @@ export type MemoryPhoto = {
   embedded: boolean; visionState: string | null; embeddingState: string | null;
 };
 type Row = Omit<MemoryPhoto, "legacy"> & { legacy: Record<string, unknown> | null; vector: string | null; hash: string | null;
-  raw: Record<string, unknown> | null; overrides: Record<string, unknown>; timezone: string; timezone_confirmed: boolean };
+  raw: Record<string, unknown> | null; overrides: Record<string, unknown> };
 const focal = z.number().min(0).max(1);
 const unit = z.object({ x: focal, y: focal });
 export const editMemorySchema = z.discriminatedUnion("op", [
@@ -38,7 +39,7 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.automatic_picks`;
 
 export async function lockProject(tx: Tx, owner: string, project: string) {
   const { rows: [book] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
@@ -84,13 +85,13 @@ export async function readMemory(owner: string, project: string, memory: string)
   });
 }
 
-async function reviewData(tx: Tx, memory: string, pending?: Override) {
+async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
   const { rows } = await tx.query<Row>(`SELECT a.id,a.name,ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
     editorial.result AS assessment,
     previous.result AS legacy,
     (ae.asset IS NOT NULL) AS embedded,ae.embedding::text AS vector,md.technical->>'hash' AS hash,
     embedding.state AS "embeddingState",vision.state AS "visionState",
-    md.raw,pa.overrides,p.timezone,p.timezone_confirmed
+    md.raw,pa.overrides
     FROM memory_asset ma JOIN asset a ON a.id=ma.asset AND a.state='ready' AND a.deleted_at IS NULL
     JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
     LEFT JOIN asset_metadata md ON md.asset=a.id
@@ -101,7 +102,6 @@ async function reviewData(tx: Tx, memory: string, pending?: Override) {
       ORDER BY aa.created_at DESC LIMIT 1) previous ON true
     LEFT JOIN processing_task embedding ON embedding.kind='embedding' AND embedding.input_key=a.id || ':' || $4 || ':' || d.checksum
     LEFT JOIN processing_task vision ON vision.kind='vision' AND vision.input_key=a.id || ':' || $3 || ':' || d.checksum
-    JOIN project p ON p.id=ma.project
     WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`, [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion]);
   const { rows: picks } = await tx.query<Pick>("SELECT asset,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory]);
   const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
@@ -118,8 +118,8 @@ async function reviewData(tx: Tx, memory: string, pending?: Override) {
   }
   const candidates: Candidate[] = rows.map((row) => ({
     id: row.id, excluded: row.excluded, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
-    at: interpret(row.raw ?? {}, row.overrides, row.timezone, row.timezone_confirmed).at,
-    quality: row.assessment ? Math.min(1, row.assessment.score / 100 + (adjustments.get(row.id) ?? 0))
+    at: interpret(row.raw ?? {}, row.overrides).at,
+    quality: row.assessment ? Math.min(1, row.assessment.score / 100 + (automatic ? 0 : adjustments.get(row.id) ?? 0))
       : rows.every((photo) => !photo.assessment) && typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
     type: row.assessment?.shotType,
   }));
@@ -128,11 +128,11 @@ async function reviewData(tx: Tx, memory: string, pending?: Override) {
   const protectedPairs = picks.flatMap((a, index) => picks.slice(index + 1).flatMap((b) =>
     confirmed.includes(pairKey(a.asset, b.asset)) ? [] : [{ left: a.asset, right: b.asset, together: false }]));
   const map = stacks(candidates, overrides, true);
-  const acceptedMap = pending ? map : stacks(candidates, [...overrides, ...protectedPairs], true);
+  const acceptedMap = pending || automatic ? map : stacks(candidates, [...overrides, ...protectedPairs], true);
   return {
     picks, overrides,
     candidates: candidates.map((photo) => ({ ...photo, stack: acceptedMap[photo.id] })),
-    photos: rows.map(({ vector: _vector, hash: _hash, raw: _raw, overrides: _overrides, timezone: _timezone, timezone_confirmed: _confirmed, legacy, ...photo }) => {
+    photos: rows.map(({ vector: _vector, hash: _hash, raw: _raw, overrides: _overrides, legacy, ...photo }) => {
       const old = assessmentSchema.safeParse(legacy);
       const score = old.success ? quality(old.data) : typeof legacy?.score === "number" ? legacy.score / 100 : null;
       const text = (key: string) => typeof legacy?.[key] === "string" ? legacy[key].slice(0, 400) : null;
@@ -146,7 +146,8 @@ async function reviewData(tx: Tx, memory: string, pending?: Override) {
 }
 
 async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | null, source: string) {
-  const { candidates, map } = await reviewData(tx, memory.id);
+  const automatic = source === "automatic";
+  const { candidates, map } = await reviewData(tx, memory.id, undefined, automatic);
   validateSelection(picks, hero, candidates);
   await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
   for (const [asset, stack] of Object.entries(map)) {
@@ -156,12 +157,36 @@ async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | n
     await tx.query("INSERT INTO selection_item(memory,asset,stack,position,pinned) VALUES ($1,$2,$3,$4,$5)",
       [memory.id, pick.asset, map[pick.asset], index + 1, pick.pinned]);
   }
-  await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=true,
+  await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,automatic_picks=$4,protected=protected OR NOT $4,refresh_picks_at=NULL,
     selection_revision=selection_revision+1,stack_revision=stack_revision+1,revision=revision+1 WHERE id=$1`,
-  [memory.id, hero, picks.length > 0 || source === "reviewed" || memory.selection_accepted]);
+  [memory.id, hero, picks.length > 0 || source === "reviewed" || !automatic && memory.selection_accepted, automatic]);
   await tx.query(`INSERT INTO selection_history(memory,revision,membership_revision,stack_revision,snapshot)
     SELECT id,selection_revision,membership_revision,stack_revision,$2 FROM memory WHERE id=$1`,
   [memory.id, { picks, hero, source, rubric: editorialVersion }]);
+}
+
+export async function refreshAutomaticPicks() {
+  const { rows } = await pool.query<{ id: string; project: string }>(`SELECT m.id,m.project FROM memory m
+    JOIN project p ON p.id=m.project WHERE m.automatic_picks AND m.refresh_picks_at IS NOT NULL AND p.archived_at IS NULL
+    ORDER BY m.refresh_picks_at,m.id LIMIT 24`);
+  for (const item of rows) await transaction(async (tx) => {
+    const project = await tx.query("SELECT 1 FROM project WHERE id=$1 AND archived_at IS NULL FOR UPDATE", [item.project]);
+    if (!project.rowCount) return;
+    const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m
+      WHERE m.id=$1 AND m.project=$2 AND m.automatic_picks AND m.refresh_picks_at IS NOT NULL FOR UPDATE`, [item.id, item.project]);
+    if (!memory) return;
+    const { candidates, overrides, picks } = await reviewData(tx, memory.id, undefined, true);
+    const next = suggest(candidates, picks.filter((pick) => pick.pinned), overrides, true);
+    if (next.hero === memory.hero && next.picks.length === picks.length && next.picks.every((pick, index) => picks[index].asset === pick.asset)) {
+      await tx.query("UPDATE memory SET refresh_picks_at=NULL WHERE id=$1", [memory.id]);
+    } else {
+      await savePicks(tx, memory, next.picks, next.hero, "automatic");
+      await tx.query(`WITH updated AS (UPDATE project SET revision=revision+1,updated_at=now()
+        WHERE id=$1 RETURNING revision)
+        UPDATE board_change SET after_revision=updated.revision FROM updated
+        WHERE project=$1 AND NOT undone AND after_revision=updated.revision-1`, [item.project]);
+    }
+  });
 }
 
 export async function assignPhotos(owner: string, project: string, input: unknown) {
@@ -217,8 +242,13 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     [target, pair.left_asset, pair.right_asset, pair.together]);
   if (incomingPins.length) {
     const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE id=$1`, [target]);
-    const { picks } = await reviewData(tx, target);
-    await savePicks(tx, memory, [...picks, ...incomingPins], memory.hero ?? incomingPins[0].asset, "moved pins");
+    const { picks, candidates, overrides } = await reviewData(tx, target, undefined, memory.automatic_picks);
+    if (memory.automatic_picks) {
+      const next = suggest(candidates, [...picks.filter((pick) => pick.pinned), ...incomingPins], overrides, true);
+      await savePicks(tx, memory, next.picks, next.hero, "automatic");
+    } else {
+      await savePicks(tx, memory, [...picks, ...incomingPins], memory.hero ?? incomingPins[0].asset, "moved pins");
+    }
   }
   await tx.query(`UPDATE clustering_exception SET resolution=jsonb_build_object('memory',$3::uuid)
     WHERE project=$1 AND asset=ANY($2::uuid[])`, [project, assets, target]);

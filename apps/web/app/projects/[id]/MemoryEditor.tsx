@@ -45,7 +45,7 @@ function usePicks(project: string, detail: Detail) {
   latest.current = memory;
   const accepted = memory.selection_accepted || Boolean(confirmed && confirmed.revision > memory.revision);
   const saved = confirmed && confirmed.revision > memory.revision ? confirmed :
-    memory.selection_accepted ? { picks: detail.picks, hero: memory.hero } : detail.suggestion;
+    { picks: detail.picks, hero: memory.hero };
   const selection = pending ?? saved;
 
   useEffect(() => {
@@ -206,14 +206,14 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       {hero && <button className="memory-hero-photo" type="button" aria-label="Open featured photo" onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true }); setViewing(hero.id);
       }}>
-        <img ref={heroImage} src={"/api/photos/" + hero.id + "/preview"} alt="" style={{ objectPosition: hero.focal_x * 100 + "% " + hero.focal_y * 100 + "%" }} />
+        <img ref={heroImage} src={"/api/photos/" + hero.id + "/thumbnail"} alt="" style={{ objectPosition: hero.focal_x * 100 + "% " + hero.focal_y * 100 + "%" }} />
       </button>}
     </section>
     <section className="workspace-section memory-curation" aria-label="Photo picks">
       <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{selection.picks.length}/7 picked</small></h2>
         {editing.saving && <small role="status">Saving picks…</small>}
-        {!editing.accepted && !changingPicks && suggestion.picks.length > 0 &&
-          <button className="quiet" onClick={() => change(suggestion.picks, suggestion.hero)}>Keep suggested picks</button>}
+        {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
+          <small role="status">Choosing picks…</small>}
       </div>
       {editing.error && <div role="alert" className="photo-actions">
         {editing.error}<button className="quiet" onClick={editing.retry}>Try again</button><button className="quiet" onClick={editing.discard}>Discard local picks</button>
@@ -264,7 +264,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       {compare && !against && <p role="status">Open a second photo to compare. <button className="quiet" onClick={() => setCompare(null)}>Cancel</button></p>}
       {comparePhoto && againstPhoto && <div className="replacement-picker" aria-label="Compare photos">
         <div className="comparison">{[comparePhoto, againstPhoto].map((photo) =>
-          <img key={photo.id} src={"/api/photos/" + photo.id + "/preview"} alt={photo.name} />)}</div>
+          <img key={photo.id} src={"/api/photos/" + photo.id + "/thumbnail"} alt={photo.name} />)}</div>
         <div className="photo-actions">
           {comparePhoto.stack !== againstPhoto.stack && <button className="quiet" disabled={busyEdit}
             onClick={() => edit({ op: "stackGroup", revision: memory.revision, asset: compare, destination: against }, "Stacks merged.",
@@ -275,7 +275,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </div>
       </div>}
     </section>
-    {viewed && <PhotoLightbox asset={viewed.id} label={viewed.name} close={() => { setViewing(null); setStack(null); }}
+    {viewed && <PhotoLightbox asset={viewed.id} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} close={() => { setViewing(null); setStack(null); }}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(arranged[viewIndex - 1].id); } : undefined}
       next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}>
       <div className="lightbox-tools">

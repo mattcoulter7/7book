@@ -1,0 +1,88 @@
+import { createWriteStream } from "node:fs";
+import { rm } from "node:fs/promises";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { crc32 } from "node:zlib";
+import { openPromise, type Entry } from "yauzl";
+import { BookError } from "@7book/contracts";
+import { hasPhotoExtension, maxPhotoBytes } from "@7book/contracts/photos";
+
+const maxExpanded = 20 * 1024 ** 3;
+const maxEntries = 10_000;
+
+export class InvalidPhotoArchive extends BookError {
+  constructor() { super("INVALID_ARCHIVE", "This ZIP could not be opened safely. Try adding the photos or folder directly.", 422); }
+}
+
+function safePackagePath(entry: Entry) {
+  const mode = (entry.externalFileAttributes >>> 16) & 0xf000;
+  const name = entry.fileName.normalize("NFC");
+  const segments = name.replace(/\/$/u, "").split("/");
+  if ((entry.generalPurposeBitFlag & 1) || ![0, 0x4000, 0x8000].includes(mode) || /[\\:\p{Cc}]/u.test(name)
+    || name.length > 1024 || segments.length > 24 || segments.some((segment) => !segment || segment === "." || segment === ".." || segment.length > 255)
+    || ![0, 8].includes(entry.compressionMethod) || entry.uncompressedSize > maxPhotoBytes
+    || entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250)
+    throw new InvalidPhotoArchive();
+  return { name, segments };
+}
+
+export async function scanPhotoArchive(path: string, onFile: (input: {
+  relative: string; name: string; bytes: number; sidecar: boolean; extract: (destination: string) => Promise<void>;
+}) => Promise<void>, signal: AbortSignal) {
+  const options = { autoClose: false, lazyEntries: true, strictFileNames: true, validateEntrySizes: true };
+  // Inspect the entire directory before extracting entries. Network, disk and queue work happens in the second pass.
+  const validated = await openPromise(path, options).catch(() => { throw new InvalidPhotoArchive(); });
+  try {
+    if (validated.entryCount > maxEntries) throw new InvalidPhotoArchive();
+    let expanded = 0;
+    const seen = new Set<string>();
+    try {
+      for await (const entry of validated.eachEntry()) {
+        signal.throwIfAborted();
+        const { name } = safePackagePath(entry);
+        const key = name.replace(/\/$/u, "").toLowerCase();
+        expanded += entry.uncompressedSize;
+        if (seen.has(key) || expanded > maxExpanded) throw new InvalidPhotoArchive();
+        seen.add(key);
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw new InvalidPhotoArchive();
+    }
+  } finally { validated.close(); }
+
+  const zip = await openPromise(path, options);
+  let skipped = 0;
+  try {
+    for await (const entry of zip.eachEntry()) {
+      signal.throwIfAborted();
+      const { name: relative, segments } = safePackagePath(entry);
+      const name = segments.at(-1)!;
+      const sidecar = /\.(json|xmp)$/iu.test(name) && entry.uncompressedSize <= 200_000;
+      if (relative.endsWith("/")) continue;
+      if (!entry.uncompressedSize || segments.some((part) => part === "__MACOSX" || part.startsWith("."))
+        || (!sidecar && !hasPhotoExtension(name))) {
+        skipped++;
+        continue;
+      }
+      await onFile({ relative, name, bytes: entry.uncompressedSize, sidecar, extract: async (destination) => {
+        let checksum = 0;
+        const input = await zip.openReadStreamPromise(entry).catch(() => { throw new InvalidPhotoArchive(); });
+        const check = new Transform({ transform(chunk: Buffer, _encoding, done) {
+          checksum = crc32(chunk, checksum);
+          done(null, chunk);
+        } });
+        try {
+          await pipeline(input, check, createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
+          if (checksum !== entry.crc32) throw new InvalidPhotoArchive();
+        } catch (error) {
+          await rm(destination, { force: true });
+          if (signal.aborted || error instanceof Error && ["ENOSPC", "EACCES", "EROFS", "EIO"].includes(String((error as NodeJS.ErrnoException).code)))
+            throw error;
+          throw new InvalidPhotoArchive();
+        }
+      } });
+    }
+  } finally { zip.close(); }
+  return { skipped };
+}

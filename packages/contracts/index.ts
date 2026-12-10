@@ -23,8 +23,8 @@ export const timezone = z.string().max(100).transform((value, ctx) => {
     return z.NEVER;
   }
 });
-export const projectInput = z.object({ title: bounded(100).refine(Boolean), requestKey: id.optional(), timezone: timezone.optional() });
-export const profileInput = z.object({ displayName: bounded(80).refine(Boolean), timezone });
+export const projectInput = z.object({ title: bounded(100).refine(Boolean), requestKey: id.optional() });
+export const profileInput = z.object({ displayName: bounded(80).refine(Boolean) });
 export const memoryInput = z.object({
   revision,
   title: bounded(70).optional(),

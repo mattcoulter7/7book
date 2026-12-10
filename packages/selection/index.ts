@@ -83,7 +83,7 @@ export function validateSelection(picks: Pick[], hero: string | null, candidates
   }
 }
 
-export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]) {
+export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[], highestRated = false) {
   validateSelection(pins, null, photos);
   const apart = new Set(overrides.filter((pair) => !pair.together).map((pair) => pairKey(pair.left, pair.right)));
   const byId = new Map(photos.map((photo) => [photo.id, photo]));
@@ -99,7 +99,8 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
-      return [{ photo, value: 0.75 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.05 * coverage, coverage }];
+      const value = highestRated ? photo.quality ?? -1 : 0.75 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.05 * coverage;
+      return [{ photo, value, coverage }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];
     if (!next) break;
@@ -109,7 +110,8 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     explanations.set(next.photo.id, alternatives > 1 ? "Pick from " + alternatives + " similar shots" :
       next.coverage && next.photo.type ? "Adds a " + next.photo.type + " view" : "Adds a distinct shot");
   }
-  const hero = [...selected].sort((a, b) => (b.quality ?? 0.5) - (a.quality ?? 0.5) || a.id.localeCompare(b.id))[0];
+  const unrated = highestRated ? -1 : 0.5;
+  const hero = [...selected].sort((a, b) => (b.quality ?? unrated) - (a.quality ?? unrated) || a.id.localeCompare(b.id))[0];
   return {
     picks: selected.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.id.localeCompare(b.id))
       .map((photo) => ({ asset: photo.id, pinned: pins.some((pin) => pin.asset === photo.id) })),

@@ -5,6 +5,7 @@ import { BookError, id, revision } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
 import { finishIngestionTask, lockIngestionTask, type IngestionTask } from "./task-state";
+import { hosted, takeHostedUsage } from "./credits";
 
 export const storyAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("request"), revision, context: z.string().trim().max(2600).optional() }),
@@ -31,20 +32,21 @@ export async function editStory(owner: string, project: string, memory: string, 
     }
     if ("revision" in data && data.revision !== record.revision) throw new BookError("REVISION_CONFLICT", "Reload the memory before continuing.", 409);
     if (data.op === "request") {
+      if (hosted) await takeHostedUsage(tx, owner, "story", 30);
       const context = data.context ?? record.context_note;
       await tx.query("DELETE FROM memory_story_draft WHERE memory=$1", [memory]);
-      const { rows } = await tx.query<{ observation: string | null; sceneTags: string[] | null }>(`SELECT
-        aa.result->>'observation' AS observation,aa.result->'sceneTags' AS "sceneTags"
-        FROM selection_item s
+      const { rows } = await tx.query<{ observation: string | null; sceneTags: string[] | null; note: string }>(`SELECT
+        aa.result->>'observation' AS observation,aa.result->'sceneTags' AS "sceneTags",a.context_note AS note
+        FROM selection_item s JOIN asset a ON a.id=s.asset AND a.owner=$7 AND a.deleted_at IS NULL
         LEFT JOIN asset_derivative d ON d.asset=s.asset AND d.purpose='analysis' AND d.preprocess_version=$4
         LEFT JOIN LATERAL (SELECT result FROM asset_analysis a WHERE a.asset=s.asset AND a.input_checksum=d.checksum
           AND ((a.kind=$2 AND a.version=$3) OR (a.kind=$5 AND a.version=$6)) ORDER BY (a.kind=$2) DESC LIMIT 1) aa ON true
-        WHERE s.memory=$1 ORDER BY s.position`, [memory, rubric, editorialVersion, lock.preprocessingVersion, legacyRubric, legacyEditorialVersion]);
-      if (!rows.some((photo) => photo.observation) && !context.trim() && !record.description) {
+        WHERE s.memory=$1 ORDER BY s.position`, [memory, rubric, editorialVersion, lock.preprocessingVersion, legacyRubric, legacyEditorialVersion, owner]);
+      if (!rows.some((photo) => photo.observation || photo.note.trim()) && !context.trim() && !record.description) {
         throw new BookError("STORY_CONTEXT", "Add a few words about the memory or wait for a selected photo to be rated.");
       }
       const input = { promptVersion: 2, project: record.book, title: record.title, existingStory: record.description, dates: record.dates,
-        location: record.location, photos: rows.filter((photo) => photo.observation), personalContext: context };
+        location: record.location, photos: rows.filter((photo) => photo.observation || photo.note.trim()), personalContext: context };
       const { rows: [draft] } = await tx.query<{ id: string }>(`INSERT INTO memory_story_draft(memory,revision,context,input)
         VALUES ($1,$2,$3,$4) RETURNING id`, [memory, record.revision, context, input]);
       await tx.query("INSERT INTO processing_task(kind,input_key,payload) VALUES ('story',$1,$2)", [draft.id, { draft: draft.id }]);

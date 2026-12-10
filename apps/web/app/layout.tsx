@@ -8,6 +8,7 @@ import { UploadManager } from "./UploadManager";
 import { headers } from "next/headers";
 import { account } from "@7book/domain/auth";
 import { AppShell } from "./AppShell";
+import { hosted } from "@7book/domain/credits";
 
 export const metadata: Metadata = {
   title: "7book",
@@ -17,6 +18,6 @@ export const metadata: Metadata = {
 export default async function Layout({ children }: { children: ReactNode }) {
   const user = await account(await headers());
   return <html lang="en"><body><UploadManager><main>{user?.onboarded
-    ? <AppShell name={user.display_name} external={process.env.AI_PRIVACY_MODE === "external"}>{children}</AppShell>
+    ? <AppShell name={user.display_name} hosted={hosted} external={process.env.AI_PRIVACY_MODE === "external"}>{children}</AppShell>
     : children}</main></UploadManager></body></html>;
 }

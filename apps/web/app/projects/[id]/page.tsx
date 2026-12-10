@@ -9,13 +9,15 @@ import { readBoard } from "@7book/domain/board";
 import { readAccountGallery } from "@7book/domain/account-gallery";
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
+import { getCreditBalance, hosted } from "@7book/domain/credits";
+import { googlePickerEnabled } from "@7book/domain/google-picker";
 import { changeBookArchive } from "../../actions";
 import { BookPhotos } from "./BookPhotos";
 import { MemoryBoard } from "./MemoryBoard";
 import { PhotoGallery } from "../../PhotoGallery";
 import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
-import { ProjectTimezone, WorkspaceRefresh } from "./WorkspaceControls";
+import { WorkspaceRefresh } from "./WorkspaceControls";
 import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 
 export default async function ProjectPage({ params, searchParams }: {
@@ -30,12 +32,13 @@ export default async function ProjectPage({ params, searchParams }: {
   const project = await getProject(user.id, key.data);
   if (!project) notFound();
   const path = "/projects/" + project.id;
-  const [photos, collection, board, gallery, book] = await Promise.all([
+  const [photos, collection, board, gallery, book, balance] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
     view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
     view === "memories" && !query.memory ? readBoard(user.id, project.id) : null,
     view === "photos" ? readAccountGallery(user.id, project.id) : null,
     view === "book" ? readBook(user.id, project.id) : null,
+    hosted && view === "photos" ? getCreditBalance(user.id) : null,
   ]);
   const selection = id.safeParse(query.memory);
   if (query.memory && !selection.success) notFound();
@@ -61,9 +64,8 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>
     <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
     {view === "photos" && photos && <>
-      <BookPhotos project={project.id} initial={photos} uploadOnly allowReuse />
+      <BookPhotos project={project.id} initial={photos} uploadOnly allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} />
       {gallery && <PhotoGallery project={project.id} initial={gallery} />}
-      <ProjectTimezone project={project.id} timezone={project.timezone} />
     </>}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}

@@ -1,5 +1,6 @@
 """Assemble the full PDF, then render individual pages from that exact document."""
 
+import os
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -18,6 +19,9 @@ def export(directory, chunks):
                         raise ValueError("Unexpected print dimensions")
                     book.pages.append(page)
             chunk.unlink()
+        book.Root.PageLayout = pikepdf.Name(
+            "/TwoPageLeft" if os.environ.get("SEVEN_PDF_FIRST_SIDE") == "left" else "/TwoPageRight"
+        )
         book.save(directory / "book.pdf")
         with pypdfium2.PdfDocument(directory / "book.pdf") as document, ZipFile(
             directory / "pages.zip", "w", compression=ZIP_STORED

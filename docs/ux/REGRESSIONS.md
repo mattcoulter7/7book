@@ -25,5 +25,7 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-019 | Manual retry/rating request for normal ingestion | Automatic authorized work and retry; terminal actionable state only |
 | UX-020 | Forms instead of direct manipulation, overly sparse or cluttered UI | Review control inventory, remove redundant chrome, photo-first interaction |
 | UX-021 | Build passed despite visibly broken layout | Browser evidence, geometry checks and reviewed screenshots required |
+| UX-022 | Shift-clicking the first and last date checks selected only the two endpoint days in the book gallery | Select the endpoint days and every visible day between them in either direction. Reproduce with the three-date Wave 4 fixture |
+| UX-023 | Dragging from the cover to the closing page in an empty book collapsed the preview during the turn at 390 CSS px | Keep the book surface at the same dimensions throughout the drag. Verify the pointer settles to the next page and the controls remain visible |
 
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

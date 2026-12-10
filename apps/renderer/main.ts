@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { pool, transaction } from "@7book/db";
+import { hosted } from "@7book/domain/credits";
+import { notify } from "@7book/domain/notifications";
 import { deleteBlobPrefix, headBlob, readBlob, temporaryDirectory } from "@7book/storage";
 import { printDocument } from "../../packages/book/PrintDocument";
 import { fontHashes } from "../../packages/book/fonts";
@@ -16,9 +18,11 @@ const stop = new AbortController();
 process.once("SIGINT", () => stop.abort());
 process.once("SIGTERM", () => stop.abort());
 
-async function rendererScript(directory: string, chunks: string[]) {
+async function rendererScript(directory: string, chunks: string[], firstSide: "left" | "right") {
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.env.PYTHON_BIN ?? "python", ["apps/renderer/pages.py", directory, ...chunks], { stdio: "inherit" });
+    const child = spawn(process.env.PYTHON_BIN ?? "python", ["apps/renderer/pages.py", directory, ...chunks], {
+      stdio: "inherit", env: { ...process.env, SEVEN_PDF_FIRST_SIDE: firstSide },
+    });
     child.once("error", reject);
     child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("Page export failed")));
   });
@@ -99,7 +103,7 @@ async function render(job: Job) {
         }
       } finally { await browser.close(); }
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
-    await rendererScript(temp.path, chunks);
+    await rendererScript(temp.path, chunks, scene.pages[0].side);
     await transaction(async (tx) => {
       const { rowCount } = await tx.query("SELECT 1 FROM export_job WHERE id=$1 AND state='running' AND lease_token=$2 FOR UPDATE", [job.id, job.lease_token]);
       if (!rowCount) return;
@@ -107,12 +111,16 @@ async function render(job: Job) {
       published = true;
       await tx.query(`UPDATE export_job SET state='done',artifact=$2,lease_token=NULL,lease_until=NULL WHERE id=$1`,
         [job.id, { key: target, pages: scene.pages.length, completedAt: new Date().toISOString() }]);
+      if (hosted) await notify(tx, job.owner, "book_ready", "export-ready:" + job.id);
     });
   } catch (error) {
     console.warn("Export attempt failed", error instanceof Error ? error.message : "Error");
-    await pool.query(`UPDATE export_job SET state=CASE WHEN attempt<3 THEN 'pending' ELSE 'failed' END,
-      issue='The book could not render. Check the image and renderer services and try again.',
-      lease_until=now()+interval '30 seconds',lease_token=NULL WHERE id=$1 AND lease_token=$2`, [job.id, job.lease_token]);
+    await transaction(async (tx) => {
+      const { rows: [result] } = await tx.query<{ state: string }>(`UPDATE export_job SET state=CASE WHEN attempt<3 THEN 'pending' ELSE 'failed' END,
+        issue='The book could not render. Try again or contact support.',
+        lease_until=now()+interval '30 seconds',lease_token=NULL WHERE id=$1 AND lease_token=$2 RETURNING state`, [job.id, job.lease_token]);
+      if (hosted && result?.state === "failed") await notify(tx, job.owner, "book_export_failed", "export-failed:" + job.id);
+    });
   } finally {
     clearInterval(heartbeat);
     if (temp && !published) await temp.remove();

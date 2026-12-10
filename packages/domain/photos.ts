@@ -8,7 +8,7 @@ import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
   if (!photos.length) return;
   const input = photos.map(({ asset, raw, overrides }) => ({
-    asset, reasons: interpret(raw, overrides, book.timezone, book.timezone_confirmed).reasons,
+    asset, reasons: interpret(raw, overrides).reasons,
   }));
   await tx.query(`WITH input AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS item(asset uuid,reasons text[])),
     cleared AS (DELETE FROM clustering_exception e USING input i WHERE e.project=$1 AND e.asset=i.asset
@@ -27,13 +27,15 @@ export async function readBookPhotos(owner: string, project: string, after?: str
       coalesce(e.reasons,'{}') AS reasons,
       (CASE WHEN md.asset IS NULL THEN 0 ELSE 15 END + CASE WHEN d.asset IS NULL THEN 0 ELSE 15 END
         + CASE WHEN ae.asset IS NULL THEN 0 ELSE 25 END + CASE WHEN aa.asset IS NULL THEN 0 ELSE 45 END)::int AS progress,
-      CASE WHEN a.state='failed' THEN a.issue
+      CASE WHEN a.state='failed' OR hosted.state='waiting' THEN a.issue
         WHEN v.state='failed' OR t.state='failed' THEN 'Photo analysis needs a retry.'
         ELSE NULL END AS issue,
-      CASE WHEN a.state='failed' OR v.state='failed' OR t.state='failed' THEN 'failed'
+      CASE WHEN hosted.state='waiting' THEN 'processing'
+        WHEN a.state='failed' OR v.state='failed' OR t.state='failed' THEN 'failed'
         WHEN a.state='queued' OR v.state IN ('pending','running') OR t.state IN ('pending','running') THEN 'processing'
         WHEN ma.asset IS NULL THEN 'unassigned' ELSE 'ready' END AS status,
       CASE WHEN a.state='queued' THEN 'Reading photo'
+        WHEN hosted.state='waiting' THEN 'Waiting for credits'
         WHEN v.state='running' THEN 'Judging photo'
         WHEN t.state='running' THEN 'Comparing photos'
         WHEN v.state='pending' THEN 'Awaiting rating'
@@ -47,6 +49,8 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     LEFT JOIN processing_task t ON t.kind='embedding' AND t.input_key=a.id || ':' || $7 || ':' || analysis.checksum
     LEFT JOIN asset_analysis aa ON aa.asset=a.id AND aa.kind=$8 AND aa.version=$6 AND aa.input_checksum=analysis.checksum
     LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$7 AND ae.preprocess_version=$5 AND ae.input_checksum=analysis.checksum
+    LEFT JOIN photo_processing_request hosted ON hosted.owner=a.owner AND hosted.asset=a.id
+      AND hosted.generation=($5::text || ':' || $6 || ':' || $7)
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
     LEFT JOIN clustering_exception e ON e.project=pa.project AND e.asset=a.id AND e.resolution IS NULL
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included AND a.deleted_at IS NULL

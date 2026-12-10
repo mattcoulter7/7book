@@ -1,4 +1,6 @@
 export const maxPhotoBytes = 100 * 1024 * 1024;
+export const maxArchiveBytes = 5 * 1024 ** 3;
+export const isPhotoArchive = (name: string) => /\.zip$/iu.test(name);
 export const photoAccept = ".jpg,.jpeg,.png,.webp,.heic,.heif";
 export const uploadLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 export const photoPageSize = 24;

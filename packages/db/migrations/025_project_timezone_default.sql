@@ -1,0 +1,1 @@
+ALTER TABLE project ALTER COLUMN timezone SET DEFAULT 'UTC';

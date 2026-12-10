@@ -1,7 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { requireAccount } from "@7book/domain/auth";
+import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { activityCursor, readActivity } from "@7book/domain/activity";
-import { id } from "@7book/contracts";
+import { BookError, id } from "@7book/contracts";
+import { cancelActivity } from "@7book/domain/cancel-activity";
+import { z } from "zod";
 
 export async function GET(request: Request) {
   const user = await requireAccount(request.headers).catch(() => null);
@@ -36,4 +38,33 @@ export async function GET(request: Request) {
     cancel() { stop.abort(); },
   });
   return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "private, no-store", "x-accel-buffering": "no" } });
+}
+
+const cancellation = z.union([z.strictObject({ asset: id }), z.strictObject({ project: id, upload: id }),
+  z.strictObject({ project: id, batch: id })]);
+export async function POST(request: Request) {
+  try {
+    requireOrigin(request);
+    const user = await requireAccount(request.headers);
+    const body = request.body?.getReader();
+    if (!body) throw new BookError("ACTIVITY_SIZE", "Choose a photo or transfer to cancel.");
+    const decoder = new TextDecoder();
+    let raw = "", bytes = 0;
+    for (;;) {
+      const part = await body.read();
+      if (part.done) break;
+      bytes += part.value.length;
+      if (bytes > 400) {
+        await body.cancel();
+        throw new BookError("ACTIVITY_SIZE", "Choose a photo or transfer to cancel.", 413);
+      }
+      raw += decoder.decode(part.value, { stream: true });
+    }
+    const target = cancellation.parse(JSON.parse(raw + decoder.decode()));
+    return Response.json({ canceled: await cancelActivity(user.id, target) });
+  } catch (error) {
+    if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof z.ZodError || error instanceof SyntaxError) return Response.json({ message: "Choose a photo or transfer to cancel." }, { status: 400 });
+    throw error;
+  }
 }

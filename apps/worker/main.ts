@@ -10,7 +10,12 @@ import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type Inge
 import { runStory } from "@7book/domain/stories";
 import { runComparison } from "@7book/domain/comparison";
 import { ProviderError } from "@7book/ai/gateway";
-import { touchBook } from "@7book/domain/memories";
+import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
+import { failHostedAnalysis, resumeWaitingPhotoAnalysis, takeHostedProviderBudget } from "@7book/domain/hosted-processing";
+import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
+import { deliverNotificationEmail } from "@7book/domain/notification-email";
+import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
+import { processGooglePicker } from "@7book/domain/google-picker";
 
 const shutdown = new AbortController();
 const reportQueueError = (error: Error) => console.warn("Background work error", error.name);
@@ -23,7 +28,7 @@ async function runGrouping(task: IngestionTask) {
     if (book) {
       const { rows: [photo] } = await tx.query<PhotoMetadata>(`SELECT pa.asset,am.raw,pa.overrides
         FROM project_asset pa JOIN asset_metadata am ON am.asset=pa.asset
-        JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready'
+        JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready' AND a.processing_canceled_at IS NULL
         WHERE pa.project=$1 AND pa.asset=$2 AND pa.included
           AND NOT EXISTS (SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2)
           AND NOT EXISTS (SELECT 1 FROM clustering_exception WHERE project=$1 AND asset=$2 AND resolution IS NOT NULL)`, [project, asset]);
@@ -37,17 +42,29 @@ async function runGrouping(task: IngestionTask) {
 }
 
 async function runTask(task: IngestionTask) {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, shutdown.signal]);
   const lease = setInterval(() => {
     void pool.query(`UPDATE processing_task SET lease_until=now()+interval '90 seconds'
       WHERE id=$1 AND state='running' AND lease_token=$2`, [task.id, task.lease_token]).catch(reportQueueError);
   }, 20_000);
+  const watch = task.kind === "complete" || task.kind === "prepare" || task.kind === "vision" || task.kind === "embedding" || task.kind === "suggest"
+    ? setInterval(() => {
+      void pool.query("SELECT 1 FROM processing_task WHERE id=$1 AND state='running' AND lease_token=$2", [task.id, task.lease_token])
+        .then((result) => { if (!result.rowCount) controller.abort(); }).catch(reportQueueError);
+    }, 2000) : undefined;
   try {
-    if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task);
-    if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind);
+    if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
+    if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
     if (task.kind === "group") await runGrouping(task);
+    if ((task.kind === "story" || task.kind === "suggest") && !await takeHostedProviderBudget(task)) {
+      await releaseIngestionTask(task, 300, false);
+      return;
+    }
     if (task.kind === "story") await runStory(task);
-    if (task.kind === "suggest") await runComparison(task);
+    if (task.kind === "suggest") await runComparison(task, signal);
   } catch (error) {
+    if (signal.aborted) return;
     console.warn("Background task failed", task.kind, error instanceof Error ? error.name : "Error");
     if (error instanceof ProviderError && [401, 403, 404].includes(error.status)) {
       await pool.query(`UPDATE processing_task SET state='blocked',lease_token=NULL,lease_until=NULL,
@@ -62,12 +79,17 @@ async function runTask(task: IngestionTask) {
         if (!await lockIngestionTask(tx, task)) return;
         if (task.kind === "story") await tx.query(`UPDATE memory_story_draft SET state='failed'
           WHERE id=$1 AND state='pending'`, [task.payload && (task.payload as { draft?: string }).draft]);
+        if (task.kind === "vision" || task.kind === "embedding") {
+          const photo = z.object({ asset: id, checksum: z.string() }).safeParse(task.payload);
+          if (photo.success) await failHostedAnalysis(tx, photo.data.asset, photo.data.checksum);
+        }
         await tx.query(`UPDATE processing_task SET state='failed',error='This work needs attention.',
           lease_token=NULL,lease_until=NULL WHERE id=$1`, [task.id]);
       });
     }
   } finally {
     clearInterval(lease);
+    clearInterval(watch);
   }
 }
 
@@ -99,14 +121,24 @@ async function execute(kinds: IngestionTask["kind"][]) {
 async function cleanup() {
   while (!shutdown.signal.aborted) {
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});
+  }
+}
+
+async function processServiceEvents() {
+  while (!shutdown.signal.aborted) {
+    const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(), refreshAutomaticPicks()]);
+    for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
+    await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 }
 
 process.once("SIGTERM", () => shutdown.abort());
 process.once("SIGINT", () => shutdown.abort());
 const visionSlots = Math.min(4, Math.max(1, Math.trunc(Number(process.env.VISION_CONCURRENCY)) || 1));
-Promise.all([runTransport(shutdown.signal), cleanup(),
+Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(),
   execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

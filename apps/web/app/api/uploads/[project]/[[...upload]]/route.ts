@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { FileStore } from "@tus/file-store";
 import { Server } from "@tus/server";
 import { BookError, id } from "@7book/contracts";
-import { hasPhotoExtension, maxPhotoBytes, uploadLifetimeMs } from "@7book/contracts/photos";
+import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, uploadLifetimeMs } from "@7book/contracts/photos";
 import { pool } from "@7book/db";
 import { origin, requireAccount, requireOrigin } from "@7book/domain/auth";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "@7book/domain/photo-ingestion";
@@ -21,19 +21,24 @@ function uploadServer() {
   server = new Server({
     path: "/api/uploads",
     datastore,
-    maxSize: maxPhotoBytes,
+    maxSize: maxArchiveBytes,
     allowedOrigins: [origin],
-    namingFunction: () => randomUUID(),
+    namingFunction: (_request, metadata) => {
+      const transfer = id.safeParse(metadata?.transfer);
+      return transfer.success ? transfer.data : randomUUID();
+    },
     getFileIdFromRequest: (request) => requests.get(request)?.upload,
     generateUrl: (request, { id }) => `/api/uploads/${requests.get(request)!.project}/${id}`,
     async onUploadCreate(request, upload) {
       const { owner, project } = requests.get(request)!;
       const batch = id.safeParse(upload.metadata?.batch);
       const name = upload.metadata?.name?.replace(/[/\\\p{Cc}]/gu, "").trim() ?? "";
-      if (!batch.success || !upload.size || !hasPhotoExtension(name) || Array.from(name).length > 255) {
-        throw new BookError("INVALID_PHOTO", "Choose a JPEG, PNG, WebP, HEIC or HEIF photo.", 400);
+      if (!batch.success || !upload.size || !(hasPhotoExtension(name) || isPhotoArchive(name)) || Array.from(name).length > 255) {
+        throw new BookError("INVALID_PHOTO", "Choose a photo file or ZIP archive.", 400);
       }
-      await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size, relative: upload.metadata?.relativePath ?? undefined });
+      if (!isPhotoArchive(name) && upload.size > maxPhotoBytes) throw new BookError("PHOTO_TOO_LARGE", "Photos can be up to 100 MiB.", 413);
+      await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size,
+        relative: upload.metadata?.relativePath ?? undefined, device: true });
       return { metadata: { name } };
     },
     async onUploadFinish(_request, upload) {

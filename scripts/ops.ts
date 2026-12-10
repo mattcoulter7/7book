@@ -127,6 +127,21 @@ async function run() {
       console.table(rows);
       return;
     }
+    case "wave4-report": {
+      const { rows } = await pool.query(`SELECT
+        (SELECT count(*) FROM stripe_event_inbox WHERE state='dead') AS stripe_needs_review,
+        (SELECT count(*) FROM stripe_event_inbox WHERE state='pending') AS stripe_pending,
+        (SELECT count(*) FROM notification_delivery WHERE state='dead') AS email_needs_review,
+        (SELECT count(*) FROM notification_delivery WHERE state='pending') AS email_pending,
+        (SELECT count(*) FROM photo_processing_request WHERE state='waiting') AS photos_waiting,
+        (SELECT count(*) FROM account_data_request WHERE state='requested') AS data_requests,
+        (SELECT count(*) FROM project WHERE NOT library_import AND archived_at<now()-interval '30 days') AS books_archived_over_30_days,
+        (SELECT count(*) FROM credit_lot l WHERE reserved<>(SELECT count(*) FROM credit_allocation a
+          JOIN credit_reservation r ON r.id=a.reservation AND r.owner=a.owner WHERE a.lot=l.id AND r.state='reserved')) AS ledger_drift`);
+      console.table(rows);
+      if (Number(rows[0].ledger_drift) > 0) process.exitCode = 1;
+      return;
+    }
     case "replay": {
       const target = process.argv[3];
       if (!target || !/^[0-9a-f-]{36}$/iu.test(target)) throw new Error("Provide a processing stage ID.");

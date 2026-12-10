@@ -1,6 +1,8 @@
 import { BookError } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { purgePrivateObject } from "@7book/storage";
+import { hosted, lockBilling, settleCredit } from "./credits";
+import { notify } from "./notifications";
 
 const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project
   WHERE pa.asset=a.id AND pa.included AND NOT p.library_import)
@@ -20,6 +22,8 @@ export async function trashLibraryPhotos(owner: string, input: string[]) {
     await tx.query("UPDATE asset SET deleted_at=transaction_timestamp() WHERE id=ANY($1::uuid[])", [assets]);
     const { rows: [change] } = await tx.query<{ id: string }>(`INSERT INTO library_removal(owner,assets,removed_at)
       VALUES ($1,$2,transaction_timestamp()) RETURNING id`, [owner, assets]);
+    if (hosted) await notify(tx, owner, "photos_archived", "photos-archived:" + change.id,
+      { imported: assets.length, deadline: new Date(Date.now() + 30 * 86_400_000).toISOString() });
     return { change: change.id };
   });
 }
@@ -27,22 +31,23 @@ export async function trashLibraryPhotos(owner: string, input: string[]) {
 export async function undoLibraryRemoval(owner: string, change: string) {
   return transaction(async (tx) => {
     const { rows: [removal] } = await tx.query<{ assets: string[] }>(`SELECT assets FROM library_removal
-      WHERE id=$1 AND owner=$2 AND undone_at IS NULL FOR UPDATE`, [change, owner]);
+      WHERE id=$1 AND owner=$2 AND undone_at IS NULL AND removed_at>now()-interval '30 days' FOR UPDATE`, [change, owner]);
     if (!removal) throw new BookError("UNDO_STALE", "This removal can no longer be undone.", 409);
     await tx.query("SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE", [owner, removal.assets]);
     const restored = await tx.query(`UPDATE asset a SET deleted_at=NULL FROM library_removal r
       WHERE r.id=$1 AND a.owner=r.owner AND a.id=ANY(r.assets) AND a.deleted_at=r.removed_at AND NOT a.purge_pending`, [change]);
-    if (restored.rowCount !== removal.assets.length) throw new BookError("UNDO_STALE", "Some photos have since changed or been purged.", 409);
+    if (!restored.rowCount) throw new BookError("UNDO_STALE", "These photos have since changed or been purged.", 409);
     await tx.query("UPDATE library_removal SET undone_at=now() WHERE id=$1", [change]);
     return { undone: true };
   });
 }
 
 export async function listLibraryRemovals(owner: string) {
-  const { rows } = await pool.query<{ id: string; count: number; removed_at: Date }>(`SELECT r.id,cardinality(r.assets) AS count,r.removed_at
-    FROM library_removal r WHERE r.owner=$1 AND r.undone_at IS NULL AND r.removed_at>now()-interval '30 days'
-      AND cardinality(r.assets)=(SELECT count(*) FROM asset a WHERE a.id=ANY(r.assets) AND a.owner=r.owner
-        AND a.deleted_at=r.removed_at AND NOT a.purge_pending) ORDER BY r.removed_at DESC LIMIT 20`, [owner]);
+  const { rows } = await pool.query<{ id: string; count: number; removed_at: Date }>(`SELECT r.id,remaining.count,r.removed_at
+    FROM library_removal r CROSS JOIN LATERAL (SELECT count(*)::int AS count FROM asset a WHERE a.id=ANY(r.assets) AND a.owner=r.owner
+      AND a.deleted_at=r.removed_at AND NOT a.purge_pending) remaining
+    WHERE r.owner=$1 AND r.undone_at IS NULL AND r.removed_at>now()-interval '30 days' AND remaining.count>0
+    ORDER BY r.removed_at DESC LIMIT 20`, [owner]);
   return rows;
 }
 
@@ -58,6 +63,12 @@ export async function clearPendingPurge(tx: Tx, owner: string, sha256: string) {
   if (!asset) return false;
   if (asset.retained || (await tx.query(`SELECT 1 FROM asset a WHERE a.id=$1 AND (${retained}) LIMIT 1`, [asset.id])).rowCount) {
     throw new Error("A retained photo cannot be purged.");
+  }
+  const requests = await tx.query<{ reservation: string }>(`SELECT reservation FROM photo_processing_request
+    WHERE owner=$1 AND asset=$2 AND state='reserved'`, [owner, asset.id]);
+  if (requests.rowCount) {
+    await lockBilling(tx, owner);
+    for (const photo of requests.rows) await settleCredit(tx, owner, photo.reservation, false);
   }
   const { rows: derivatives } = await tx.query<{ storage_key: string }>(`SELECT DISTINCT d.storage_key FROM asset_derivative d WHERE d.asset=$1
     AND NOT EXISTS (SELECT 1 FROM asset_derivative other WHERE other.storage_key=d.storage_key AND other.asset<>d.asset)`, [asset.id]);

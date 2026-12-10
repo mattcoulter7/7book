@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { BookError, id, ids } from "@7book/contracts";
+import { BookError, id, ids, revision } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
 import { editLibrary } from "./library";
@@ -18,7 +18,7 @@ export async function libraryImport(owner: string) {
   return row.id;
 }
 
-type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked";
+type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
 export type GalleryPhoto = {
   id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
@@ -28,7 +28,7 @@ export type GalleryPhoto = {
 type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps" | "place"> & {
   total: number; revision: number | null;
   raw: Record<string, unknown> | null; overrides: Record<string, unknown> | null;
-  prepared: boolean; rating: string | null; rating_attempt: number | null; embedding: string | null; embedding_attempt: number | null;
+  prepared: boolean; canceled: boolean; rating: string | null; rating_attempt: number | null; embedding: string | null; embedding_attempt: number | null;
   comparison_cached: boolean; rating_cached: boolean; previous_rating: boolean;
 };
 
@@ -40,7 +40,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     CASE WHEN ma.memory IS NULL THEN 0 ELSE (SELECT count(*)::int FROM memory_asset peer
       WHERE peer.memory=ma.memory AND peer.stack=ma.stack) END AS "stackSize",
     selection.asset IS NOT NULL AS keeper,md.asset IS NOT NULL AS prepared,
-    thumb.asset IS NOT NULL AS thumbnail,
+    thumb.asset IS NOT NULL AS thumbnail,a.processing_canceled_at IS NOT NULL AS canceled,
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
     EXISTS(SELECT 1 FROM asset_embedding b WHERE b.asset=a.id) AS comparison_cached,
     editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.kind<>'instagram_worthiness_v3',false) AS previous_rating,
@@ -67,6 +67,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     if (state === "running") return "running";
     if (state === "pending") return (attempt ?? 0) > 0 ? "retrying" : "pending";
     if (cached) return earlier ? "previous" : "done";
+    if (state === "canceled") return "canceled";
     return state === "failed" ? "failed" : "waiting";
   }
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
@@ -75,10 +76,10 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [
-        { label: "Making a preview", state: row.thumbnail ? "done" : row.state === "failed" ? "failed" : "pending" },
-        { label: "Finding dates and places", state: row.prepared ? "done" : row.state === "failed" ? "failed" : "pending" },
-        { label: "Looking at photos", state: step(row.rating_cached, row.rating, row.rating_attempt, row.previous_rating) },
-        { label: "Finding similar shots", state: step(row.comparison_cached, row.embedding, row.embedding_attempt) },
+        { label: "Making a preview", state: row.thumbnail ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
+        { label: "Finding dates and places", state: row.prepared ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
+        { label: "Looking at photos", state: step(row.rating_cached, row.canceled ? "canceled" : row.rating, row.rating_attempt, row.previous_rating) },
+        { label: "Finding similar shots", state: step(row.comparison_cached, row.canceled ? "canceled" : row.embedding, row.embedding_attempt) },
       ] };
   });
   result.sort((a, b) => (b.day ?? "").localeCompare(a.day ?? "") || a.id.localeCompare(b.id));
@@ -89,7 +90,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
 export async function inspectAsset(owner: string, asset: string, project?: string) {
   const { rows: [row] } = await pool.query<{ name: string; width: number | null; height: number | null;
     raw: Record<string, unknown>; rating: Record<string, unknown> | null; projects: { id: string; title: string }[];
-    state: string; overrides: Record<string, unknown> | null }>(`SELECT a.name,a.width,a.height,a.state,m.raw,r.result AS rating,scope.overrides,
+    state: string; context_note: string; context_revision: number; overrides: Record<string, unknown> | null }>(`SELECT
+      a.name,a.width,a.height,a.state,a.context_note,a.context_revision,m.raw,r.result AS rating,scope.overrides,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',p.title)) FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
@@ -103,6 +105,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
 export const galleryAction = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("note"), asset: id, revision, text: z.string().max(2600) }),
   z.object({ op: z.literal("attach"), project: id, assets: ids }),
   z.object({ op: z.literal("remove"), project: id, assets: ids }),
   z.object({ op: z.literal("undoAttach"), project: id, assets: ids, revision: z.number().int().positive() }),
@@ -148,6 +151,13 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
 
 export async function updateGallery(owner: string, raw: unknown) {
   const data = galleryAction.parse(raw);
+  if (data.op === "note") {
+    const { rows: [note] } = await pool.query<{ revision: number }>(`UPDATE asset SET context_note=$4,context_revision=context_revision+1
+      WHERE id=$1 AND owner=$2 AND deleted_at IS NULL AND context_revision=$3 RETURNING context_revision AS revision`,
+    [data.asset, owner, data.revision, data.text]);
+    if (!note) throw new BookError("NOTE_CHANGED", "This photo is unavailable or its note changed. Your draft is still here.", 409);
+    return note;
+  }
   if (data.op === "trash") return trashLibraryPhotos(owner, data.assets);
   if (data.op === "undoTrash") return undoLibraryRemoval(owner, data.change);
   if (data.op === "undoCorrection") {
