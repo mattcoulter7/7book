@@ -39,6 +39,26 @@ export async function archiveProject(owner: string, project: string, archive: bo
   });
 }
 
+export async function archiveProjects(owner: string, books: string[], restore?: { id: string; revision: number }[]) {
+  if (hosted) await recordAccountActivity(owner);
+  return transaction(async (tx) => {
+    const { rows: locked } = await tx.query<{ id: string; revision: number; archived: boolean }>(`SELECT id,revision,archived_at IS NOT NULL AS archived
+      FROM project WHERE id=ANY($1::uuid[]) AND owner=$2 AND NOT library_import ORDER BY id FOR UPDATE`, [books, owner]);
+    const expected = new Map(restore?.map((item) => [item.id, item.revision]));
+    if (locked.length !== books.length || locked.some((book) => book.archived !== Boolean(restore)
+      || (restore && expected.get(book.id) !== book.revision))) {
+      throw new BookError("BOOKS_CHANGED", "Some selected books have changed. Refresh My books and try again.", 409);
+    }
+    const { rows } = await tx.query<{ id: string; revision: number }>(`UPDATE project SET
+      archived_at=CASE WHEN $2 THEN NULL ELSE now() END,updated_at=now(),revision=revision+1
+      WHERE id=ANY($1::uuid[]) RETURNING id,revision`, [books, Boolean(restore)]);
+    if (hosted && !restore) {
+      for (const book of rows) await notify(tx, owner, "archived", `book-archived:${book.id}:${book.revision}`);
+    }
+    return rows;
+  });
+}
+
 export async function saveProfile(owner: string, input: unknown) {
   const { displayName } = profileInput.parse(input);
   await pool.query("UPDATE app_profile SET display_name=$2,onboarded=true WHERE id=$1 AND enabled", [owner, displayName]);

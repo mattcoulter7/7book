@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Info, Layers, Pin, Star } from "lucide-react";
+import { BookOpen, Check, Layers, Pin, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace, workspaceRequest } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
@@ -15,21 +16,6 @@ import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion"
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 type Picks = { picks: Pick[]; hero: string | null };
 type Pending = Picks & { revision: number; selectionRevision: number; membershipRevision: number; stackRevision: number };
-
-function PhotoInfo({ photo }: { photo: MemoryPhoto }) {
-  return <details className="photo-details">
-    <summary>Photo details</summary>
-    <p>{photo.name}</p>
-    {photo.assessment ? <>
-      <p><strong>{photo.assessment.score}/100</strong> · {photo.assessment.positive}</p>
-      {photo.assessment.limitation && <p>{photo.assessment.limitation}</p>}
-      <details><summary>How it was rated</summary><dl>{Object.entries(photo.assessment.dimensions).map(([name, value]) => <div key={name}>
-        <dt>{name === "lightColour" ? "Light and colour" : name}</dt><dd><meter max={10} value={value} aria-label={name} /> {value}/10</dd>
-      </div>)}</dl><p>Uncertainty · {photo.assessment.uncertainty}</p></details>
-    </> : photo.legacy ? <p>{photo.legacy.score}/100 · {photo.legacy.summary ?? photo.legacy.explanation}</p>
-      : <p>{photo.visionState === "failed" ? "Rating unavailable" : "Waiting for a rating"}</p>}
-  </details>;
-}
 
 function usePicks(project: string, detail: Detail) {
   const router = useRouter();
@@ -194,7 +180,10 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   return <div className="workspace-content memory-editor">
     <div className="photo-actions"><Link className="quiet" href={back} onNavigate={() => {
       if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
-    }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link></div>
+    }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link>
+      {memory.included && <Link className="icon-button" aria-label="Preview this memory" title="Preview this memory"
+        href={`/projects/${project}?view=book&memory=${memory.id}&zoom=1#book-pages`}><BookOpen size={21} /></Link>}
+    </div>
     <section className={"memory-hero memory-editor-hero accent-" + memory.accent % 4 + (hero ? "" : " no-hero")}>
       <MemoryStory project={project} detail={initial} picks={selection.picks.length} include={() => include()}
         extra={photos.length > 0 && memories.length > 1 ? <details><summary>Merge into another memory</summary>
@@ -215,6 +204,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
       </div>
+      <SimilarityView assets={arranged.map(({ id }) => id)} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
       {editing.error && <div role="alert" className="photo-actions">
         {editing.error}<button className="quiet" onClick={editing.retry}>Try again</button><button className="quiet" onClick={editing.discard}>Discard local picks</button>
       </div>}
@@ -275,10 +265,10 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </div>
       </div>}
     </section>
-    {viewed && <PhotoLightbox asset={viewed.id} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} close={() => { setViewing(null); setStack(null); }}
+    {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} close={() => { setViewing(null); setStack(null); }}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(arranged[viewIndex - 1].id); } : undefined}
-      next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}>
-      <div className="lightbox-tools">
+      next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}
+      actions={<>
         {!viewed.excluded && <button className="icon-button" aria-pressed={selectedIds.has(viewed.id)} aria-label={selectedIds.has(viewed.id) ? "Remove pick" : "Pick photo"}
           title={selectedIds.has(viewed.id) ? "Remove pick" : "Pick photo"} onClick={() => { choose(viewed); if (!selectedIds.has(viewed.id)) setViewing(null); }}><Check size={20} /></button>}
         {selectedIds.has(viewed.id) && <>
@@ -289,10 +279,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}
-        <details className="lightbox-menu">
-          <summary className="icon-button" aria-label="Photo options" title="Photo options"><Info size={20} /></summary>
-          <div className="private-note">
-            <PhotoInfo photo={viewed} />
+      </>} infoActions={<div className="photo-actions">
             <button className="quiet" onClick={() => { setCompare(viewed.id); setAgainst(null); setViewing(null); }}>Compare with another photo</button>
             {!selectedIds.has(viewed.id) && <button className="quiet" disabled={busyEdit} onClick={() => edit({ op: "exclude", revision: memory.revision,
               asset: viewed.id, excluded: !viewed.excluded }, viewed.excluded ? "Photo restored." : "Photo excluded.")}>{viewed.excluded ? "Restore photo" : "Exclude photo"}</button>}
@@ -300,9 +287,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
               <button className="quiet" onClick={() => changeOrder(viewed.id, -1)}>Move pick left</button>}
             {selectedIds.has(viewed.id) && selection.picks.at(-1)?.asset !== viewed.id &&
               <button className="quiet" onClick={() => changeOrder(viewed.id, 1)}>Move pick right</button>}
-          </div>
-        </details>
-      </div>
+      </div>}>
       {stack && <div className="lightbox-info" aria-label="Compare similar shots">
         <PhotoStrip>{byStack.get(stack)?.map((photo) => <button className="suggestion-photo" key={photo.id}
           aria-label={"View " + photo.name} aria-pressed={viewed.id === photo.id} onClick={() => setViewing(photo.id)}>

@@ -2,10 +2,10 @@
 
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { ZodError } from "zod";
-import { BookError, id } from "@7book/contracts";
+import { z, ZodError } from "zod";
+import { BookError, id, ids, revision } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
-import { archiveProject, createProject, saveProfile } from "@7book/domain/projects";
+import { archiveProject, archiveProjects, createProject, saveProfile } from "@7book/domain/projects";
 
 export async function completeProfile(form: FormData) {
   const user = await account(await headers());
@@ -40,4 +40,23 @@ export async function changeBookArchive(projectId: string, archive: boolean) {
   const project = id.safeParse(projectId);
   if (!project.success || !await archiveProject(user.id, project.data, archive)) notFound();
   redirect(archive ? "/?project=archived" : "/projects/" + project.data);
+}
+
+const selectedBooks = z.union([
+  z.object({ archive: ids }),
+  z.object({ restore: z.array(z.object({ id, revision })).min(1).max(500) }),
+]);
+
+export async function changeSelectedBooks(input: unknown) {
+  const user = await account(await headers());
+  if (!user?.onboarded) return { error: "Sign in again to change your books." };
+  const result = selectedBooks.safeParse(input);
+  if (!result.success) return { error: "Choose up to 500 books at a time." };
+  try {
+    return { books: "archive" in result.data
+      ? await archiveProjects(user.id, [...new Set(result.data.archive)])
+      : await archiveProjects(user.id, result.data.restore.map((book) => book.id), result.data.restore) };
+  } catch (error) {
+    return { error: error instanceof BookError ? error.message : "Could not change your books. Try again." };
+  }
 }

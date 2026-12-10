@@ -207,10 +207,11 @@ async function test() {
     assert.ok(localDate.ok(), await localDate.text());
     assert.ok((await metadata()).every(({ corrections }) => !corrections.day));
     assert.equal((await pool.query("SELECT overrides->>'day' AS day FROM project_asset WHERE project=$1 AND asset=$2", [project, picked.id])).rows[0]?.day, "2025-01-01");
-    await page.goto(`/projects/${project}?view=book`);
-    await page.getByText("Book settings", { exact: true }).click();
-    await page.getByRole("button", { name: "Archive book" }).click();
-    await page.getByRole("status").filter({ hasText: "Book archived" }).waitFor();
+    await page.goto("/");
+    await page.getByRole("button", { name: "Select Melbourne weekend", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Archive", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "1 book archived" }).waitFor();
     const libraryPhoto = await context.request.get(`/api/library?asset=${picked.id}`);
     assert.ok(libraryPhoto.ok());
     assert.ok((await context.request.get(baseExport + "book.pdf")).ok());

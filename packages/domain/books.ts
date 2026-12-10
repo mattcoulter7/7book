@@ -73,15 +73,15 @@ export async function readBook(owner: string, project: string, coverOnly = false
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, owner, project);
     if (!data) return null;
-    const scene = coverOnly
-      ? await sceneForBook({ ...data, book: { ...data.book, map: false, include_closing: false },
-        stories: data.book.include_cover ? [] : data.stories.slice(0, 1) }, false)
-      : await sceneForBook(data, false);
-    if (coverOnly) return { ...data, scene, issues: [], warnings: [], manual: false, exports: [] };
+    if (coverOnly) {
+      const scene = await sceneForBook({ ...data, book: { ...data.book, map: false, include_closing: false },
+        stories: data.book.include_cover ? [] : data.stories.slice(0, 1) }, false);
+      return { ...data, scene, issues: [], warnings: [], manual: false, blocked: false, exports: [] };
+    }
     const preflight = await checkBook(tx, data);
     const { rows: exports } = await tx.query<ExportRecord>(`SELECT id,state,issue,created_at,expires_at,(artifact->>'pages')::int AS pages FROM export_job
       WHERE project=$1 AND owner=$2 AND expires_at>now() ORDER BY created_at DESC LIMIT 15`, [project, owner]);
-    return { ...data, scene, ...preflight, exports };
+    return { ...data, ...preflight, exports };
   });
 }
 
@@ -95,25 +95,28 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
     WHERE pa.project=$1 AND pa.included`, [book.id]);
   const issues: string[] = [];
-  if (!stories.length) issues.push("Include at least one memory.");
+  if (!stories.length) issues.push("This book has no included memories.");
   const { rows: storyStatus } = await tx.query<{ id: string; location_confirmed: boolean }>(
     "SELECT id,location_confirmed FROM memory WHERE project=$1 AND included", [book.id]);
   const locations = new Map(storyStatus.map((item) => [item.id, item.location_confirmed]));
   for (const story of stories) {
-    if (!story.photos.length) issues.push(`Pick photos or leave “${story.title}” out of the book.`);
-    if (!story.description.trim() || !locations.get(story.id)) issues.push(`Add a story and confirm the place or mark it unknown in “${story.title}”.`);
+    if (!story.photos.length) issues.push(`“${story.title}” has no selected photos.`);
+    if (!story.description.trim() || !locations.get(story.id)) issues.push(`“${story.title}” is missing a story or a confirmed place.`);
   }
-  if (pending.transferring) issues.push(`Finish or cancel ${pending.transferring} saved transfers before exporting.`);
-  if (pending.unresolved) issues.push(`Review ${pending.unresolved} photos awaiting a memory.`);
-  if (pending.preparing) issues.push(`Wait for ${pending.preparing} photos being prepared.`);
-  if (invalidCover) issues.push("The saved cover photo is unavailable. Use the automatic cover or choose another photo.");
+  if (pending.transferring) issues.push(`${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
+  if (pending.unresolved) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
+  if (pending.preparing) issues.push(`Still being prepared · ${pending.preparing} ${pending.preparing === 1 ? "photo" : "photos"}`);
+  if (book.map && !stories.some((story) => story.coordinates)) issues.push("The memory map has no confirmed locations.");
+  if (invalidCover) issues.push("The saved cover photo is unavailable. This preview uses the automatic cover.");
   let scene;
   try { scene = await sceneForBook(data, true); }
   catch (error) {
     if (!(error instanceof BookError)) throw error;
-    issues.push(error.message);
+    issues.push(error.message + " The export will use the text that fits in the preview.");
+    scene = await sceneForBook(data, false);
   }
-  return { issues, warnings: scene ? resolutionWarnings(scene) : [], manual: photos.some((photo) => !photo.embedding || photo.score === null) };
+  return { scene, issues, warnings: resolutionWarnings(scene), blocked: scene.pages.length === 0,
+    manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
 
 export async function editBook(owner: string, project: string, data: z.infer<typeof bookAction>) {
@@ -143,11 +146,10 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (existing.rows[0]) return existing.rows[0].id;
     if (hosted) await takeHostedUsage(tx, owner, "export", 20);
     if ((content.cover?.id ?? null) !== data.expectedCover) throw new BookError("COVER_CHANGED", "The cover changed. Review the refreshed cover first.", 409);
-    const { issues, warnings, manual } = await checkBook(tx, content);
-    if (issues.length) throw new BookError("EXPORT_PREFLIGHT", issues[0], 409);
-    if (manual && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your manual photo and similarity review first.", 409);
+    const { issues, warnings, manual, scene, blocked } = await checkBook(tx, content);
+    if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
+    if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
-    const scene = await sceneForBook(content, true);
     const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");
     const { rows: [snapshot] } = await tx.query<{ id: string }>(`INSERT INTO book_snapshot(project,owner,revision,content_hash,scene)

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ImagePlus } from "lucide-react";
+import { ChevronDown, FolderOpen, Image, ImagePlus } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
@@ -12,8 +12,8 @@ type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery")
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false }: {
-  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean;
+export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, heading }: {
+  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; heading?: string;
 }) {
   const forBook = useBookUploads();
   const uploads = useUploadStatus();
@@ -24,7 +24,10 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const [page, setPage] = useState(initial);
   const [notice, setNotice] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [sourcesOpen, setSourcesOpen] = useState(initial.total === 0);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [googleOpen, setGoogleOpen] = useState(false);
+  const sources = useRef<HTMLDivElement>(null);
+  const sourceTrigger = useRef<HTMLButtonElement>(null);
   const [library, setLibrary] = useState<Gallery | null>(null);
   const { busy, error, mutate } = useWorkspace(project);
 
@@ -39,6 +42,28 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     document.addEventListener("click", openFromLink);
     return () => { window.removeEventListener("hashchange", openFromLink); document.removeEventListener("click", openFromLink); };
   }, [project]);
+
+  function closeSources(restoreFocus = false) {
+    setSourcesOpen(false);
+    setGoogleOpen(false);
+    if (restoreFocus) sourceTrigger.current?.focus();
+  }
+
+  useEffect(() => {
+    if (!sourcesOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !sources.current?.contains(event.target)) closeSources();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); closeSources(true); }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [sourcesOpen]);
 
   useEffect(() => {
     setCanUseFolder("webkitdirectory" in document.createElement("input"));
@@ -100,41 +125,47 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   }
 
   return <section className="photo-panel" aria-label="Photo uploads">
-    <div id="add-photos" className={dragging ? "photo-sources is-dragging" : "photo-sources"}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); setSourcesOpen(true); } }}
-      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
-      onDrop={(event) => { event.preventDefault(); setDragging(false); void add(event.dataTransfer.files); }}>
-      <button className="quiet source-toggle" type="button" aria-expanded={sourcesOpen} aria-controls="photo-sources"
-        onClick={() => setSourcesOpen(!sourcesOpen)}><ImagePlus size={18} /> Add photos <ChevronDown size={16} /></button>
-      <div id="photo-sources" className="source-options" hidden={!sourcesOpen}>
-        {credits !== undefined && <p><a href="/billing">{credits} photo credits available</a>. New photos use one credit after processing.
-          Reused photos use none. Photos wait when credits run out.</p>}
-        <div className="photo-actions">
-          <button type="button" onClick={() => picker.current?.click()}>Choose photos or ZIP</button>
-          {canUseFolder && <button type="button" className="quiet" onClick={() => folder.current?.click()}>Choose folder</button>}
-          {allowReuse && <button type="button" className="quiet" onClick={async () => {
-            if (library) { setLibrary(null); return; }
-            const response = await fetch(`/api/library?project=${project}&reuse=1`);
-            if (response.ok) setLibrary(await response.json());
-            else setNotice("Could not open your photos. Try again.");
-          }}>{library ? "Close library" : "Choose from library"}</button>}
+    <div className="section-heading photo-import-heading">
+      {heading && <h1>{heading}</h1>}
+      <div className="photo-actions">
+        <div id="add-photos" ref={sources} className={dragging ? "photo-sources is-dragging" : "photo-sources"}
+          onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
+          onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+          onDrop={(event) => { event.preventDefault(); setDragging(false); closeSources(); void add(event.dataTransfer.files); }}>
+          <button ref={sourceTrigger} className="button coral source-toggle" type="button" aria-expanded={sourcesOpen}
+            aria-controls={sourcesOpen ? "photo-sources" : undefined}
+            onClick={() => { if (sourcesOpen) closeSources(); else setSourcesOpen(true); }}>
+            <ImagePlus size={18} /> Add photos <ChevronDown size={16} />
+          </button>
+          {sourcesOpen && <div id="photo-sources" className={"source-options" + (heading ? " align-end" : "")}>
+            <button type="button" className="quiet" onClick={() => { closeSources(true); picker.current?.click(); }}><Image size={17} /> Photos</button>
+            <button type="button" className="quiet" disabled={!canUseFolder}
+              onClick={() => { closeSources(true); folder.current?.click(); }}><FolderOpen size={17} /> Folder</button>
+            <button type="button" className="quiet" aria-expanded={googleOpen} onClick={() => setGoogleOpen(!googleOpen)}>
+              <ImagePlus size={17} /> Google Photos
+            </button>
+            {googleOpen && (allowGoogle ? <form method="post" action="/api/imports/google/start" className="service-option form-stack">
+              <input type="hidden" name="project" value={project} />
+              <label><input type="checkbox" name="consent" value="selected-photos" required />
+                Allow 7book to download, store and process the photos I select.</label>
+              <button type="submit">Open Google Photos</button>
+              <a href="/legal/privacy">Privacy policy</a>
+            </form> : <p role="status">Google Photos isn’t available here yet.</p>)}
+            {credits !== undefined && <small>New photos use 1 credit each. <a href="/billing">{credits} available</a></small>}
+          </div>}
+          <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />
+          <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}
+            type="file" aria-label="Choose a folder of photos" hidden multiple onChange={picked} />
         </div>
-        {dragging && <p>Drop photos, a ZIP or matching metadata files.</p>}
-        <details><summary>From Apple Photos or iCloud</summary><p>On iPhone or iPad, select Photo Library in the device picker.
-          On Mac, export the selected photos from Photos. On Windows, choose originals downloaded by iCloud Photos.</p></details>
-        {allowGoogle && <details><summary>From Google Photos</summary>
-          <p>7book downloads only the photos you select. Selected photos are stored in 7book for your photo books and processed here.
-            Google may omit location metadata. See our <a href="/legal/privacy">privacy policy</a>.</p>
-          <form method="post" action="/api/imports/google/start" className="service-option">
-            <input type="hidden" name="project" value={project} />
-            <label><input type="checkbox" name="consent" value="selected-photos" required /> Allow 7book to download and process the photos I select.</label>
-            <button type="submit">Continue to Google Photos</button>
-          </form>
-        </details>}
+        {allowReuse && <button type="button" className="quiet" aria-expanded={Boolean(library)} onClick={async () => {
+          if (library) { setLibrary(null); return; }
+          try {
+            const response = await fetch(`/api/library?project=${project}&reuse=1`);
+            if (!response.ok) throw new Error();
+            setLibrary(await response.json());
+          } catch { setNotice("Could not open your photos. Try again."); }
+        }}>{library ? "Close library" : "From library"}</button>}
       </div>
-      <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />
-      <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}
-        type="file" aria-label="Choose a folder of photos" hidden multiple onChange={picked} />
     </div>
     {library && <PhotoGallery initial={library} project={project} reuse />}
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}

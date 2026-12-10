@@ -6,12 +6,13 @@ import { pool, transaction } from "@7book/db";
 import { groupPhoto, type PhotoBook, type PhotoMetadata } from "@7book/domain/memory-grouping";
 import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
 import { cleanFinishedUploads, runIngestionTask } from "@7book/domain/photo-ingestion";
-import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
+import { finishIngestionTask, lockIngestionTask, recoversAutomatically, recoveryDelay, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
 import { runStory } from "@7book/domain/stories";
 import { runComparison } from "@7book/domain/comparison";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis, takeHostedProviderBudget } from "@7book/domain/hosted-processing";
+import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
@@ -70,8 +71,9 @@ async function runTask(task: IngestionTask) {
       await pool.query(`UPDATE processing_task SET state='blocked',lease_token=NULL,lease_until=NULL,
         error='Processing is temporarily unavailable.',available_at=now()+interval '5 minutes',attempt=greatest(attempt-1,0)
         WHERE id=$1 AND lease_token=$2`, [task.id, task.lease_token]);
-    } else if (task.attempt < task.max_attempts) {
-      const seconds = [15, 60, 300, 900, 3600][Math.min(4, task.attempt - 1)];
+    } else if (!(error instanceof z.ZodError) && (recoversAutomatically(task.kind) || task.attempt < task.max_attempts)) {
+      const seconds = task.attempt >= task.max_attempts ? recoveryDelay(task.attempt, task.max_attempts)
+        : [15, 60, 300, 900, 3600][Math.min(4, task.attempt - 1)];
       const providerDelay = error instanceof ProviderError ? error.retryAfter ?? (error.status === 401 || error.status === 403 ? 900 : 0) : 0;
       await releaseIngestionTask(task, Math.max(seconds, providerDelay) + Math.floor(Math.random() * 10), true);
     } else {
@@ -83,7 +85,7 @@ async function runTask(task: IngestionTask) {
           const photo = z.object({ asset: id, checksum: z.string() }).safeParse(task.payload);
           if (photo.success) await failHostedAnalysis(tx, photo.data.asset, photo.data.checksum);
         }
-        await tx.query(`UPDATE processing_task SET state='failed',error='This work needs attention.',
+        await tx.query(`UPDATE processing_task SET state='failed',error='This work could not finish.',
           lease_token=NULL,lease_until=NULL WHERE id=$1`, [task.id]);
       });
     }
@@ -121,6 +123,7 @@ async function execute(kinds: IngestionTask["kind"][]) {
 async function cleanup() {
   while (!shutdown.signal.aborted) {
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});

@@ -96,7 +96,8 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
         WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
     LEFT JOIN project_asset scope ON scope.project=$3 AND scope.asset=a.id AND scope.owner=$1 AND scope.included
-    LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id ORDER BY created_at DESC LIMIT 1) r ON true
+    LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id AND result ? 'score'
+      ORDER BY created_at DESC LIMIT 1) r ON true
     WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset, project ?? null]);
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;

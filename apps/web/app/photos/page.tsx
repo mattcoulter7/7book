@@ -17,8 +17,7 @@ export default async function Photos() {
   ]);
   const transfers = await readBookPhotos(user.id, upload);
   return <section className="workspace-content">
-    <div className="section-heading"><h1>All photos</h1><a className="button coral" href="#add-photos">Add photos</a></div>
-    {transfers && <BookPhotos project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} />}
+    {transfers && <BookPhotos heading="All photos" project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} />}
     <PhotoGallery initial={data} books={books.map(({ id, title }) => ({ id, title }))} />
   </section>;
 }

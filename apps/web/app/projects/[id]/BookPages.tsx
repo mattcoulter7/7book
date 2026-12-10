@@ -1,117 +1,168 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
 import { PrintPage } from "../../../../../packages/book/PrintPage";
-import type { Page } from "../../../../../packages/book/types";
+import { HEIGHT, WIDTH, type Page } from "../../../../../packages/book/types";
+import { curlStrips, type Curl } from "./page-curl";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
-type Turn = { direction: -1 | 1; progress: number; settling?: boolean };
+const full = (asset: string) => "/api/photos/" + asset + "/full";
+const sheet = (page?: Page, id?: string) => page && <PrintPage id={id} page={page} source={full} fallback={thumbnail} />;
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+const stripCount = 24;
 
-export function BookPages({ pages, requested, project, zoom }: {
-  pages: Page[]; requested?: string; project: string; zoom: boolean;
+function TurningLeaf({ turn, front, back }: { turn: Curl; front?: Page; back?: Page }) {
+  const id = useId();
+  const width = turn.width / stripCount;
+  const overlap = 1.5;
+  return <div className="book-turn" aria-hidden="true" data-page-turn={turn.progress.toFixed(3)}>
+    <svg className="book-turn-defs" width="0" height="0"><defs>
+      {sheet(front, id + "-front")}
+      {sheet(back, id + "-back")}
+    </defs></svg>
+    {curlStrips(turn, stripCount).map((strip) => {
+      const page = strip.back ? back : front;
+      if (!page || !strip.transform) return null;
+      const index = strip.back ? stripCount - 1 - strip.index : strip.index;
+      const edge = strip.back ? overlap : 0;
+      return <div className="book-turn-strip" key={strip.index} style={{ width: width + overlap, height: turn.height,
+        background: page.background, transform: strip.transform, zIndex: Math.round(strip.depth * 1000) }}>
+        <div className={strip.back ? "reversed" : ""} style={{ width: width + overlap, left: -edge, transformOrigin: width / 2 + edge + "px center" }}>
+          <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} style={{ width: turn.width, left: -index * width + edge }}>
+            <use href={"#" + id + (strip.back ? "-back" : "-front")} />
+          </svg>
+          <span style={{ opacity: Math.max(.025, strip.shade) }} />
+        </div>
+      </div>;
+    })}
+  </div>;
+}
+
+export function BookPages({ pages, requested, memory, project, zoom }: {
+  pages: Page[]; requested?: string; memory?: string; project: string; zoom: boolean;
 }) {
   const spreads: Page[][] = [];
   for (const page of pages) {
     if (page.side === "right" && spreads.at(-1)?.[0].side === "left") spreads.at(-1)!.push(page);
     else spreads.push([page]);
   }
-  const [number, setNumber] = useState(Number(requested) || 1);
+  const memoryPage = memory ? pages.find((page) => page.memory === memory)?.number : undefined;
+  const requestedPage = memoryPage ?? (Number(requested) || 1);
+  const [number, setNumber] = useState(requestedPage);
   const router = useRouter();
-  useEffect(() => { setNumber(Number(requested) || 1); }, [requested]);
+  useEffect(() => { setNumber(requestedPage); }, [requestedPage]);
   const index = Math.max(0, spreads.findIndex((items) => items.some((page) => page.number === number)));
   const spread = spreads[index];
-  const [turn, setTurn] = useState<Turn | null>(null);
-  const gesture = useRef<{ id: number; x: number; width: number; direction: -1 | 1 } | null>(null);
-  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [turn, setTurn] = useState<Curl | null>(null);
+  const gesture = useRef<{ id: number; x: number; y: number; curl: Curl } | null>(null);
+  const animation = useRef(0);
+  const stage = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const enlarge = useRef<HTMLAnchorElement>(null);
   const wasZoomed = useRef(zoom);
   useEffect(() => {
-    if (zoom) dialog.current?.showModal();
-    else if (wasZoomed.current) enlarge.current?.focus({ preventScroll: true });
+    if (zoom && !dialog.current?.open) dialog.current?.showModal();
+    else if (!zoom && wasZoomed.current) enlarge.current?.focus({ preventScroll: true });
     wasZoomed.current = zoom;
-    return () => clearTimeout(timeout.current);
+    return () => {
+      cancelAnimationFrame(animation.current);
+      animation.current = 0;
+      gesture.current = null;
+    };
   }, [zoom]);
+  useEffect(() => { setTurn(null); }, [zoom]);
 
   const page = spread?.[0];
   const pageUrl = (value: number, enlarged = zoom) =>
     `/projects/${project}?view=book&page=${value}${enlarged ? "&zoom=1" : ""}#book-pages`;
+  function closeZoom() {
+    router.replace(pageUrl(page?.number ?? 1, false), { scroll: false });
+  }
   function go(target: number) {
     const next = spreads[target]?.[0].number;
     if (next === undefined) return;
     setNumber(next);
     window.history.replaceState(window.history.state, "", pageUrl(next));
   }
-  function settle(direction: -1 | 1, commit: boolean) {
-    if (!spreads[index + direction] || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setTurn(null);
-      if (commit) go(index + direction);
-      return;
+  function settle(curl: Curl, commit: boolean) {
+    const start = performance.now();
+    const end = commit ? 1 : 0;
+    function frame(now: number) {
+      const time = clamp((now - start) / 320, 0, 1);
+      const eased = 1 - (1 - time) ** 3;
+      setTurn({ ...curl, progress: curl.progress + (end - curl.progress) * eased, pull: curl.pull * (1 - eased) });
+      if (time < 1) animation.current = requestAnimationFrame(frame);
+      else {
+        animation.current = 0;
+        if (commit) go(index + curl.direction);
+        setTurn(null);
+      }
     }
-    setTurn({ direction, progress: commit ? 1 : 0, settling: true });
-    timeout.current = setTimeout(() => {
-      if (commit) go(index + direction);
-      setTurn(null);
-    }, 260);
+    setTurn(curl);
+    animation.current = requestAnimationFrame(frame);
   }
   function turnPage(direction: -1 | 1) {
-    if (turn || !spreads[index + direction]) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { go(index + direction); return; }
-    setTurn({ direction, progress: 0 });
-    timeout.current = setTimeout(() => settle(direction, true), 30);
+    const box = stage.current?.getBoundingClientRect();
+    if (turn || animation.current || !spreads[index + direction] || !box) return;
+    if (reducedMotion()) { go(index + direction); return; }
+    settle({ direction, progress: 0, pull: 0, width: box.width / 2, height: box.height }, true);
   }
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || turn || gesture.current ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (event.button !== 0 || turn || gesture.current || reducedMotion()) return;
     const box = event.currentTarget.getBoundingClientRect();
     const fraction = (event.clientX - box.left) / box.width;
     const direction = fraction >= .65 ? 1 : fraction <= .35 ? -1 : 0;
     if (!direction || !spreads[index + direction]) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    gesture.current = { id: event.pointerId, x: event.clientX, width: box.width, direction };
-    setTurn({ direction, progress: 0 });
+    const curl: Curl = { direction, progress: 0, pull: 0, width: box.width / 2, height: box.height };
+    gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY, curl };
+    setTurn(curl);
   }
-  function progress(x: number) {
-    const drag = gesture.current!;
-    return Math.max(0, Math.min(1, (drag.x - x) * drag.direction / (drag.width * .65)));
-  }
-  function finish(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+  function dragCurl(event: PointerEvent<HTMLDivElement>) {
     const drag = gesture.current;
     if (!drag || drag.id !== event.pointerId) return;
-    const complete = commit && progress(event.clientX) >= .25;
+    return { ...drag.curl, progress: clamp((drag.x - event.clientX) * drag.curl.direction / (drag.curl.width * 1.4), 0, 1),
+      pull: clamp(event.clientY - drag.y, -drag.curl.height * .18, drag.curl.height * .18) };
+  }
+  function finish(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+    const curl = dragCurl(event);
+    if (!curl) return;
     gesture.current = null;
-    settle(drag.direction, complete);
+    const current = event.type === "pointerup" ? curl : turn ?? curl;
+    settle(current, commit && current.progress >= .22);
   }
 
   const forward = turn?.direction === 1;
   const target = turn ? spreads[index + turn.direction] : undefined;
   const left = (items?: Page[]) => items?.find((item) => item.side === "left");
   const right = (items?: Page[]) => items?.find((item) => item.side === "right");
-  const surface = (item?: Page) => item && <PrintPage page={item} source={thumbnail} />;
   const center = (items?: Page[]) => items?.length === 1 ? (items[0].side === "right" ? -25 : 25) : 0;
   const offset = center(spread) + (turn?.progress ?? 0) * (center(target) - center(spread));
+  const shadow = turn ? Math.sin(turn.progress * Math.PI) : 0;
   const content = <>
     <div className="section-heading"><h2>{page?.label === "Title" ? "Cover" : page?.label ?? "Book preview"}</h2>
-      <Link ref={enlarge} href={pageUrl(page?.number ?? 1, !zoom)} className="quiet">{zoom ? "Fit to screen" : "Enlarge preview"}</Link>
+      {page && <Link ref={zoom ? undefined : enlarge} href={pageUrl(page.number, !zoom)} className="icon-button" scroll={false}
+        aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>
+        {zoom ? <Minimize2 size={22} /> : <Maximize2 size={22} />}
+      </Link>}
     </div>
     {page ? <>
-      <div className="book-spread" aria-label="Book pages" onPointerDown={start}
-        onPointerMove={(event) => {
-          const drag = gesture.current;
-          if (drag?.id === event.pointerId) setTurn({ direction: drag.direction, progress: progress(event.clientX) });
-        }} onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
+      <div ref={stage} className="book-spread" aria-label="Book pages" onPointerDown={start}
+        onPointerMove={(event) => { const curl = dragCurl(event); if (curl) setTurn(curl); }}
+        onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
         onLostPointerCapture={(event) => finish(event, false)}>
-        <div className={turn?.settling ? "book-open settling" : "book-open"} style={{ transform: `translateX(${offset}%)` }}>
-          <div className="print-sheet book-leaf">{surface(target && !forward ? left(target) : left(spread))}</div>
-          <div className="print-sheet book-leaf">{surface(target && forward ? right(target) : right(spread))}</div>
-          {turn && <div aria-hidden="true" data-page-turn={turn.progress.toFixed(3)}
-            className={`book-turn ${forward ? "forward" : "backward"}${turn.settling ? " settling" : ""}`}
-            style={{ transform: `rotateY(${-turn.direction * turn.progress * 180}deg)` }}>
-            <div className="print-sheet turn-front">{surface(forward ? right(spread) : left(spread))}</div>
-            <div className="print-sheet turn-back">{surface(forward ? left(target) : right(target))}</div>
-          </div>}
+        <div className="book-open" style={{ transform: `translateX(${offset}%)` }}>
+          <div className="print-sheet book-leaf">{sheet(target && !forward ? left(target) : left(spread))}</div>
+          <div className="print-sheet book-leaf">{sheet(target && forward ? right(target) : right(spread))}</div>
+          {turn && <>
+            <div aria-hidden="true" className="book-curl-shadow" style={{ opacity: shadow * .76,
+              transform: `translate(${turn.direction * Math.cos(turn.progress * Math.PI) * 34}%, ${turn.pull * .4}px)` }} />
+            <TurningLeaf turn={turn} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} />
+          </>}
         </div>
       </div>
       <div className="section-heading print-nav">
@@ -126,11 +177,16 @@ export function BookPages({ pages, requested, project, zoom }: {
         {spreads.map(([item], position) => <button type="button" className="quiet" key={item.number} aria-disabled={!!turn}
           onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{item.label === "Title" ? "Cover" : item.label}</button>)}
       </nav>
-    </> : <p>Add a memory to see pages here.</p>}
+    </> : <p>Include a page to see your book here.</p>}
   </>;
 
   return zoom
     ? <dialog ref={dialog} id="book-pages" className="workspace-section preview-section preview-dialog" aria-label="Enlarged book preview"
-        onCancel={(event) => { event.preventDefault(); router.replace(pageUrl(page?.number ?? 1, false), { scroll: false }); }}>{content}</dialog>
+        onCancel={(event) => { event.preventDefault(); closeZoom(); }}
+        onClick={(event) => {
+          if (event.currentTarget !== event.target) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeZoom();
+        }}>{content}</dialog>
     : <section id="book-pages" className="workspace-section preview-section">{content}</section>;
 }

@@ -57,7 +57,9 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
     });
     if (!response.ok) throw new Error("Photo comparison is unavailable.");
-    const { vector } = vectorSchema.parse(await response.json());
+    const result = vectorSchema.safeParse(await response.json());
+    if (!result.success) throw new Error("Photo comparison returned incomplete data.");
+    const { vector } = result.data;
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
@@ -66,7 +68,10 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       await finishIngestionTask(tx, task);
     });
   } else {
-    const { assessment, elapsedMs } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal);
+    const { assessment, elapsedMs } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
+      if (error instanceof z.ZodError) throw new Error("Photo assessment returned incomplete data.");
+      throw error;
+    });
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)

@@ -38,7 +38,11 @@ export async function resumeWaitingPhotoAnalysis() {
   const { rows } = await pool.query<{ owner: string; asset: string; checksum: string }>(`SELECT DISTINCT ON (r.owner)
     r.owner,r.asset,r.checksum FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
       JOIN billing_account b ON b.owner=r.owner
-    WHERE r.state='waiting' AND r.generation=$1 AND a.deleted_at IS NULL AND NOT b.frozen AND b.inactive_at IS NULL
+    WHERE r.state='waiting' AND r.generation=$1 AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+      AND NOT b.frozen AND b.inactive_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM account_data_request q WHERE q.owner=r.owner AND q.kind='close' AND q.state='requested')
+      AND EXISTS (SELECT 1 FROM credit_lot l WHERE l.owner=r.owner AND l.available>0
+        AND l.effective_at<=now() AND (l.expires_at IS NULL OR l.expires_at>now()))
     ORDER BY r.owner,r.created_at LIMIT 100`, [generation]);
   for (const row of rows) {
     for (let i = 0; i < 10; i++) {
@@ -56,6 +60,34 @@ export async function resumeWaitingPhotoAnalysis() {
       });
       if (!progressed) break;
     }
+  }
+}
+
+export async function resumeFailedPhotoAnalysis() {
+  const { rows } = await pool.query<{ id: string; owner: string; asset: string; sha256: string; checksum: string }>(`SELECT
+    t.id,r.owner,r.asset,a.sha256,r.checksum FROM processing_task t
+    JOIN asset a ON a.id=CASE WHEN pg_input_is_valid(t.payload->>'asset','uuid') THEN (t.payload->>'asset')::uuid END
+      AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+    JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
+    JOIN photo_processing_request r ON r.asset=a.id AND r.owner=a.owner AND r.generation=$1 AND r.checksum=d.checksum
+    WHERE t.state='failed' AND t.error IN ('This work needs attention.','The work could not finish.','Photo processing is paused.')
+    AND r.state IN ('failed','reserved') AND (
+      (t.kind='vision' AND NOT r.vision_done AND t.input_key=a.id::text||':'||$3||':'||d.checksum)
+      OR (t.kind='embedding' AND NOT r.embedding_done AND t.input_key=a.id::text||':'||$4||':'||d.checksum)
+    ) ORDER BY t.available_at,t.id LIMIT 100`, [generation, lock.preprocessingVersion, editorialVersion, embeddingSpace]);
+  for (const row of rows) {
+    await transaction(async (tx) => {
+      await lockOriginal(tx, row.owner, row.sha256);
+      const { rows: [task] } = await tx.query<{ kind: Stage }>(`SELECT t.kind FROM processing_task t JOIN asset a ON a.id=$2
+        WHERE t.id=$1 AND t.state='failed' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+        FOR UPDATE OF t`, [row.id, row.asset]);
+      if (!task) return;
+      await lockBilling(tx, row.owner);
+      const { rows: [request] } = await tx.query<{ state: string }>(`SELECT state FROM photo_processing_request
+        WHERE owner=$1 AND asset=$2 AND generation=$3 AND checksum=$4`, [row.owner, row.asset, generation, row.checksum]);
+      if (request?.state === "reserved") await queueAnalysis(tx, row.asset, row.checksum, task.kind, true);
+      if (request?.state === "failed") await admitPhotoAnalysis(tx, row.owner, row.asset, row.checksum, true);
+    });
   }
 }
 
@@ -118,5 +150,5 @@ export async function failHostedAnalysis(tx: Tx, asset: string, checksum: string
   [photo.owner, asset, generation, checksum]);
   if (!request) return;
   await settleCredit(tx, photo.owner, request.reservation, false);
-  await tx.query("UPDATE asset SET issue='Photo assessment is paused. Try again when you are ready.' WHERE id=$1", [asset]);
+  await tx.query("UPDATE asset SET issue='Photo assessment is paused.' WHERE id=$1", [asset]);
 }

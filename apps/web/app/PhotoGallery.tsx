@@ -1,21 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Info, Layers, MapPin, Minus, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, MapPin, Minus, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { emptySelection, extendGroupSelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
-import type { GalleryPhoto, inspectAsset, readAccountGallery } from "@7book/domain/account-gallery";
+import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
 import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
+import { SimilarityView } from "./SimilarityView";
 import { layoutGallery } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
 
 type Book = { id: string; title: string };
 type Gallery = Awaited<ReturnType<typeof readAccountGallery>>;
-type Inspector = Awaited<ReturnType<typeof inspectAsset>>;
-const stageText = { done: "Ready", running: "In progress", pending: "Waiting", failed: "Needs attention",
-  retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Temporarily unavailable", canceled: "Canceled" };
+const stageText = { done: "Ready", running: "In progress", pending: "Waiting", failed: "Could not finish",
+  retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Will try again", canceled: "Canceled" };
 export const photoDragType = "application/x-7book-photos";
 const formatDate = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const dayLabel = (day: string | null) => day ? formatDate.format(new Date(day + "T12:00:00Z")) : "Date unknown";
@@ -42,10 +42,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [targetBook, setTargetBook] = useState(project ?? "");
   const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
-  const [detail, setDetail] = useState<Inspector | null>(null);
-  const [info, setInfo] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [stackOpen, setStackOpen] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [width, setWidth] = useState(280);
   const [notice, setNotice] = useState("");
@@ -109,16 +107,6 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       range: new Set([...current.range].filter((id) => !ids.has(id))), anchor: current.anchor && !ids.has(current.anchor) ? current.anchor : null }));
     if (!ids.size) void refresh();
   }, [consumed]);
-  useEffect(() => {
-    if (!inspecting || !detailsOpen) return;
-    const abort = new AbortController();
-    setDetail(null);
-    fetch("/api/library?asset=" + inspecting + (project && !reuse ? "&project=" + project : ""), { signal: abort.signal }).then(async (response) => {
-      if (response.ok) setDetail(await response.json());
-      else setError("Could not open this photo.");
-    }).catch(() => {});
-    return () => abort.abort();
-  }, [inspecting, project, reuse, detailsOpen]);
 
   const allSelected = useMemo(() => selectedIds(selection), [selection]);
   const visible = useMemo(() => gallery.photos.filter((photo) => (!day || photo.day === day)
@@ -141,7 +129,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     return () => observer.disconnect();
   }, [visible.length > 0]);
 
-  function openPhoto(id: string) { setInspecting(id); setInfo(false); setStackOpen(false); setDetailsOpen(false); setDetail(null); }
+  function openPhoto(id: string, review = false) { setInspecting(id); setStackOpen(false); setReviewing(review); }
   function toggle(id: string, range = false) {
     setSelecting(true);
     setSelection((current) => range ? extendSelection(current, visibleIds, id) : toggleSelection(current, id));
@@ -194,8 +182,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }
 
   return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
-    onKeyDown={(event) => { if (event.key === "Escape" && !["INPUT", "TEXTAREA", "SELECT"].includes((event.target as HTMLElement).tagName)) {
-      if (inspecting) closeInspector(); else clear();
+    onKeyDown={(event) => { if (!inspecting && event.key === "Escape" && !["INPUT", "TEXTAREA", "SELECT"].includes((event.target as HTMLElement).tagName)) {
+      clear();
     } }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <button className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><SlidersHorizontal size={18} /></button>
@@ -224,6 +212,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       finally { setBusy(false); }
     }}>Undo</button>}</p>}
     {error && <p role="alert">{error}</p>}
+    <SimilarityView assets={visibleIds} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const label = dayLabel(group.day);
@@ -306,7 +295,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                   title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, event.shiftKey)}><Check size={16} /></button>
                 {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
                   aria-label="Review this photo’s date or place" title="Review date or place" onClick={(event) => {
-                    lightboxOpener.current = event.currentTarget; openPhoto(photo.id); setInfo(true);
+                    lightboxOpener.current = event.currentTarget; openPhoto(photo.id, true);
                   }} />}
               </div>;
             })}
@@ -363,43 +352,22 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         </li>)}
       </ul> : <p>No recently removed photos.</p>}
     </details>}
-    {selectedPhoto && <PhotoLightbox asset={selectedPhoto.id} available={selectedPhoto.thumbnail} returnFocus={lightboxOpener.current} score={selectedPhoto.score}
-      label={"Photo · " + dayLabel(selectedPhoto.day)} close={closeInspector}
+    {selectedPhoto && <PhotoLightbox asset={selectedPhoto.id} available={selectedPhoto.thumbnail} returnFocus={lightboxOpener.current}
+      score={selectedPhoto.score} date={selectedPhoto.day} place={selectedPhoto.place} project={reuse ? undefined : project} initialPanel={reviewing ? "info" : undefined}
+      label="Photo" close={closeInspector}
+      onCorrection={(change) => { setUndo({ op: "undoCorrection", change }); setNotice("Photo details saved."); }}
       previous={inspectedIndex > 0 ? () => openPhoto(visibleIds[inspectedIndex - 1]) : undefined}
-      next={inspectedIndex >= 0 && inspectedIndex < visibleIds.length - 1 ? () => openPhoto(visibleIds[inspectedIndex + 1]) : undefined}>
-      <div className="lightbox-tools">
-        <button className="icon-button" type="button" aria-label="Photo information" title="Photo information" aria-expanded={info} onClick={() => setInfo(!info)}><Info size={21} /></button>
-        {selectedPhoto.stackSize > 1 && <button className="icon-button" type="button" aria-label="Similar shots" title="Similar shots"
-          aria-expanded={stackOpen} onClick={() => setStackOpen(!stackOpen)}><Layers size={20} /></button>}
-      </div>
+      next={inspectedIndex >= 0 && inspectedIndex < visibleIds.length - 1 ? () => openPhoto(visibleIds[inspectedIndex + 1]) : undefined}
+      progress={<ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>}
+      actions={selectedPhoto.stackSize > 1 && <button className="icon-button" type="button" aria-label="Similar shots" title="Similar shots"
+        aria-expanded={stackOpen} onClick={() => setStackOpen(!stackOpen)}><Layers size={20} /></button>}>
       {stackOpen && <div className="lightbox-info" aria-label="Similar shots">
         <PhotoStrip>{gallery.photos.filter((photo) => photo.stack === selectedPhoto.stack && photo.member === selectedPhoto.member).map((photo) =>
           <button key={photo.id} className="suggestion-photo" aria-label={"View photo · " + dayLabel(photo.day)} aria-pressed={photo.id === selectedPhoto.id}
-            onClick={() => { setInspecting(photo.id); setDetail(null); setDetailsOpen(false); }}>
+            onClick={() => setInspecting(photo.id)}>
             <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" />
           </button>)}</PhotoStrip>
       </div>}
-      {info && <aside className="lightbox-info" aria-label="Photo information">
-        <p>{dayLabel(selectedPhoto.day)} · {selectedPhoto.place || "Place unknown"}{selectedPhoto.score !== null && " · " + selectedPhoto.score + "/100"}</p>
-        <div className="photo-actions">
-          <button className="icon-button" aria-label="Change capture date" title="Change capture date" onClick={() => {
-            setSelection(toggleSelection(emptySelection(), selectedPhoto.id)); closeInspector(); setAction("date");
-          }}><CalendarDays size={19} /></button>
-          <button className="icon-button" aria-label="Change capture place" title="Change capture place" onClick={() => {
-            setSelection(toggleSelection(emptySelection(), selectedPhoto.id)); closeInspector(); setAction("place");
-          }}><MapPin size={19} /></button>
-        </div>
-        <details onToggle={(event) => setDetailsOpen(event.currentTarget.open)} open={detailsOpen}>
-          <summary>Details</summary>
-          {detail ? <>
-            <p>{detail.name}{detail.width && " · " + detail.width + " × " + detail.height}</p>
-            {detail.metadata.times.map((time, index) => <p key={index}>{time.source} · {time.day}{time.offset && " · " + time.offset}</p>)}
-            {detail.metadata.places.map((place, index) => <p key={index}>{place.source} · {place.latitude.toFixed(4)}, {place.longitude.toFixed(4)}</p>)}
-            {detail.projects.map((book) => <p key={book.id}><Link href={"/projects/" + book.id}>{book.title}</Link></p>)}
-            <ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>
-          </> : <p role="status">Opening details?</p>}
-        </details>
-      </aside>}
     </PhotoLightbox>}
   </section>;
 }

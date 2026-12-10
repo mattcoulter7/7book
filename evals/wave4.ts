@@ -166,10 +166,12 @@ async function archiveFiles() {
 async function tusArchive(page: import("playwright").Page, owner: string) {
   await page.goto(origin + "/photos");
   await page.getByRole("heading", { name: "All photos", exact: true }).waitFor();
-  await page.getByText("0 photo credits available", { exact: true }).waitFor();
-  await page.getByText("From Apple Photos or iCloud", { exact: true }).click();
-  await page.getByText("On iPhone or iPad", { exact: false }).waitFor();
-  await page.screenshot({ path: directory + "/import-apple-guidance.png", fullPage: true });
+  await page.getByRole("button", { name: "Add photos", exact: true }).click();
+  await page.getByRole("link", { name: "0 available", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Photos", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Folder", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Google Photos", exact: true }).waitFor();
+  await page.screenshot({ path: directory + "/import-sources.png", fullPage: true });
   assert.equal((await page.request.get(origin + "/imports/google")).status(), 404);
   const { rows: [library] } = await pool.query("SELECT id FROM project WHERE owner=$1 AND library_import", [owner]);
   const bytes = await readFile(directory + "/fixture.zip");
@@ -287,7 +289,9 @@ async function creativeBook(page: Page, owner: string, other: string) {
   await page.locator(`[data-gallery-photo="${ids[0]}"] .tile-image`).click();
   const lightbox = page.getByRole("dialog", { name: "Photo viewer" });
   await lightbox.getByText("95/100", { exact: true }).waitFor();
-  assert.match((await lightbox.locator(".lightbox-frame img").getAttribute("src"))!, /\/thumbnail$/u);
+  const fullImage = lightbox.locator(".full-photo:not(.loading)");
+  await fullImage.waitFor();
+  assert.equal(await fullImage.evaluate((image: HTMLImageElement) => image.naturalWidth), 4032);
   await lightbox.getByRole("button", { name: "What do you remember about this photo?" }).click();
   const note = lightbox.getByRole("textbox", { name: "What do you remember?" });
   const saved = page.waitForResponse((response) => response.url().endsWith("/api/library") && response.request().method() === "POST");
@@ -320,11 +324,9 @@ async function creativeBook(page: Page, owner: string, other: string) {
   await page.reload();
   assert.equal(await cover.isChecked(), false);
   assert.equal(await closing.isChecked(), false);
-  assert.equal(await page.locator(".book-spread image").count(), 7);
+  assert.equal(await page.locator('.book-spread image[href$="/full"]').count(), 7);
   if (process.env.VERIFY_WAVE4_RENDERER === "1") {
-    await page.getByLabel("I reviewed the selected photos and similar shots manually").check();
-    const resolution = page.getByLabel("Export with these resolution warnings");
-    if (await resolution.count()) await resolution.check();
+    await page.getByLabel("I’ve reviewed the preview and want to export it as shown.").check();
     await page.getByRole("button", { name: "Export book & pages" }).click();
     const pdf = page.getByRole("link", { name: "Book PDF", exact: true });
     await pdf.waitFor({ timeout: 180_000 });
@@ -360,7 +362,7 @@ async function creativeBook(page: Page, owner: string, other: string) {
   await page.keyboard.press("Enter");
   await enlarged.getByText("Page 1 of 3", { exact: true }).waitFor();
   await page.screenshot({ path: directory + "/book-enlarged.png" });
-  await enlarged.getByRole("link", { name: "Fit to screen" }).click();
+  await enlarged.getByRole("link", { name: "Minimise preview" }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
   for (const width of [390, 768, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
@@ -431,7 +433,7 @@ async function previewInputs(path: string, token: string) {
       await authenticate(context, token);
       const page = await context.newPage();
       await page.goto(path + "?view=book");
-      const next = page.getByRole("button", { name: "Next" });
+      const next = page.getByRole("button", { name: "Next →", exact: true });
       await next.focus();
       await page.keyboard.press("Enter");
       await page.getByText("Pages 2–3 of 3", { exact: true }).waitFor();
@@ -443,7 +445,7 @@ async function previewInputs(path: string, token: string) {
       await page.getByRole("dialog", { name: "Enlarged book preview" }).waitFor();
       await page.keyboard.press("Escape");
       await enlarge.waitFor();
-      await page.waitForFunction(() => document.activeElement?.textContent === "Enlarge preview");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Enlarge preview");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
       console.log(engine.name() + " keyboard and reduced-motion preview passed");
     } finally { await browser.close(); }

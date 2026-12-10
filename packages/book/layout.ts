@@ -33,7 +33,13 @@ function lines(text: string, width: number, size: number, font: "title" | "body"
   return result;
 }
 
-function storyText(page: Page, story: Story, limit: number) {
+function ellipsise(text: string, width: number, size: number, font: "title" | "body") {
+  const segments = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map(({ segment }) => segment);
+  while (segments.length && measure(segments.join("").trimEnd() + "…", size, font) > width) segments.pop();
+  return segments.join("").trimEnd() + "…";
+}
+
+function storyText(page: Page, story: Story, limit: number, strict = true) {
   const x = 42;
   let y = 65;
   const add = (text: string, size: number, gap: number, font: "title" | "body", width: number, field: string) => {
@@ -41,10 +47,14 @@ function storyText(page: Page, story: Story, limit: number) {
     const wrapped = lines(text, width, size, font);
     const { ascent, descent } = lineMetrics(size, font);
     const height = ascent + descent;
-    if (y + height * wrapped.length > limit || wrapped.some((line) => measure(line, size, font) > width)) {
+    const number = Math.max(0, Math.floor((limit - y) / height));
+    const overflows = wrapped.length > number || wrapped.some((line) => measure(line, size, font) > width);
+    if (strict && overflows) {
       throw new BookError("TEXT_OVERFLOW", "Shorten the " + field + " in “" + story.title + "” to fit its page.", 409, { memory: story.id, field });
     }
-    for (const line of wrapped) {
+    for (const [index, original] of wrapped.slice(0, number).entries()) {
+      const line = (index === number - 1 && wrapped.length > number) || measure(original, size, font) > width
+        ? ellipsise(original, width, size, font) : original;
       if (line) page.text.push({ x, y: y + ascent, size, font, text: line, bounds: { x, y, w: measure(line, size, font), h: height } });
       y += height;
     }
@@ -104,18 +114,8 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   if (count > 7 || new Set(story.photos.map((photo) => photo.id)).size !== count) {
     throw new BookError("INVALID_GEOMETRY", "This memory has an invalid photo selection.", 409);
   }
-  let end = 248;
-  try {
-    end = storyText(left, story, count > 1 ? 346 : 510);
-  } catch (error) {
-    if (strict || !(error instanceof BookError)) throw error;
-    left.text.push({ x: 42, y: 369, size: 12, font: "body", text: "Shorten the memory text to finish this spread." });
-    end = 382;
-  }
-  if (!count) {
-    right.text.push({ x: 70, y: 282, size: 24, font: "title", text: "Choose photos for this memory" });
-    return [left, right];
-  }
+  const end = storyText(left, story, count > 1 ? 346 : 510, strict);
+  if (!count) return [left, right];
   const hero = story.photos.find((photo) => photo.id === story.hero) ?? story.photos[0];
   const others = story.photos.filter((photo) => photo.id !== hero.id);
   const leftCount = [0, 0, 1, 2, 2, 2, 3, 3][count];
@@ -151,11 +151,7 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: 42, y: 75, size: 36, font: "title", text: measure(mapTitle, 36, "title") <= 636 ? mapTitle : "Places we remember" });
   right.text.push({ x: 48, y: 75, size: 34, font: "title", text: "Memory map" });
-  if (!map) {
-    left.text.push({ x: 42, y: 175, size: 17, font: "body", text: "There are no confirmed map locations in this book yet." });
-    right.text.push({ x: 48, y: 120, size: 13, font: "body", text: "Locations can be added from a memory’s place chip." });
-    return [left, right];
-  }
+  if (!map) return [left, right];
   left.rectangles.push({ x: 42, y: 101, w: 636, h: 392, fill: "#b9dfe5" });
   left.mapSource = { version: map.source, bounds: map.bounds };
   left.paths = map.shapes;
@@ -235,7 +231,9 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
   if (strict && (titleLines.length > maximum || titleLines.some((line) => measure(line, size, "title") > width))) {
     throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
   }
-  for (const [index, text] of titleLines.slice(0, maximum).entries()) {
+  for (const [index, original] of titleLines.slice(0, maximum).entries()) {
+    const text = (index === maximum - 1 && titleLines.length > maximum) || measure(original, size, "title") > width
+      ? ellipsise(original, width, size, "title") : original;
     front.text.push({ x: 44, y: 97 + ascent + index * height, text, size, font: "title", color: PAPER });
   }
   front.text.push({ x: 44, y: 521, text: "7book", size: 23, font: "title", color: PAPER });

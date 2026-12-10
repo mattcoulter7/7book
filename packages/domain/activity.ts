@@ -22,10 +22,10 @@ function photoThroughput() {
 export async function readActivity(owner: string, project?: string) {
   const { rows } = await pool.query<{ id: string; kind: string; state: string; attempt: number; asset: string | null;
     started_at: Date | null; finished_at: Date | null; project: string | null; upload: string | null; name: string | null;
-    batch: string | null; current_total: number }>(`WITH activity AS (
+    batch: string | null; current_total: number; reason: string | null }>(`WITH activity AS (
     SELECT t.id,t.kind,t.state,t.attempt,t.started_at,t.finished_at,(t.payload->>'asset') AS asset,t.created_at,t.payload->>'upload' AS upload,
       coalesce(a.name,u.name) AS name,coalesce(b.client_key,source.client_key) AS batch,
-      coalesce(p.id,u.project,source.project)::text AS project
+      coalesce(p.id,u.project,source.project)::text AS project,t.error AS reason
     FROM processing_task t
     LEFT JOIN asset a ON a.id=(t.payload->>'asset')::uuid
     LEFT JOIN upload_session u ON u.id=(t.payload->>'upload')::uuid
@@ -41,13 +41,13 @@ export async function readActivity(owner: string, project?: string) {
       AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest')
       AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day')
       AND (a.id IS NULL OR a.deleted_at IS NULL)
-    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL
+    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL
       FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
       WHERE r.owner=$1 AND r.state='waiting' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
     UNION ALL SELECT e.id,'export',e.state,e.attempt,NULL,
       CASE WHEN e.state='done' THEN coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at) END,NULL,
-      coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,NULL,NULL,e.project::text
+      coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,NULL,NULL,e.project::text,e.issue
       FROM export_job e WHERE e.owner=$1 AND ($2::uuid IS NULL OR e.project=$2)
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
@@ -72,8 +72,10 @@ export async function readActivity(owner: string, project?: string) {
     label: stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
     cancelable: row.state === "credit" || ["pending", "running", "blocked"].includes(row.state) &&
       ["complete", "prepare", "group", "vision", "embedding", "suggest"].includes(row.kind),
-    status: row.state === "running" ? "In progress" : row.state === "failed" ? "Needs attention" : row.state === "credit" ? "Waiting for credits" :
-      row.state === "canceled" ? "Canceled" : row.state === "done" ? "Ready" : row.state === "blocked" ? "Temporarily unavailable" : row.attempt ? "Will try again" : "Waiting",
+    status: row.state === "running" ? "In progress" : row.state === "failed"
+      ? row.kind === "prepare" && row.reason?.includes("supported still photo") ? "Could not open this photo" : "Could not finish"
+      : row.state === "credit" ? "Waiting for credits" : row.state === "canceled" ? "Canceled"
+        : row.state === "done" ? "Ready" : row.state === "blocked" || row.attempt ? "Will try again" : "Waiting",
     started: row.started_at, finished: row.finished_at, project: row.project, export: row.kind === "export", currentTotal: row.current_total }));
 }
 

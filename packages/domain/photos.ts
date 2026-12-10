@@ -2,7 +2,8 @@ import { interpret } from "@7book/clustering";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
 import { photoPageSize, uploadLifetimeMs, type BookPhotos, type PhotoFilter } from "@7book/contracts/photos";
-import { pool, type Tx } from "@7book/db";
+import { pool, transaction, type Tx } from "@7book/db";
+import { z } from "zod";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
@@ -80,4 +81,59 @@ export async function findPhotoThumbnail(owner: string, asset: string, purpose =
     WHERE a.id=$1 AND a.owner=$2 AND a.deleted_at IS NULL AND a.state='ready'
       AND d.purpose=$4 AND d.preprocess_version=$3`, [asset, owner, lock.preprocessingVersion, purpose]);
   return thumbnail?.storage_key;
+}
+
+const fullImage = z.object({
+  key: z.string(), width: z.number().int().positive(), height: z.number().int().positive(),
+  checksum: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+const preparingFullPhotos = new Map<string, Promise<string | undefined>>();
+const waitingForFullPhoto: (() => void)[] = [];
+let fullPhotoSlots = 0;
+
+export async function findFullPhoto(owner: string, asset: string) {
+  const cached = await findPhotoThumbnail(owner, asset, "print");
+  if (cached) return cached;
+  const key = owner + ":" + asset;
+  let pending = preparingFullPhotos.get(key);
+  if (!pending) {
+    pending = generateFullPhoto(owner, asset).finally(() => preparingFullPhotos.delete(key));
+    preparingFullPhotos.set(key, pending);
+  }
+  return pending;
+}
+
+async function generateFullPhoto(owner: string, asset: string) {
+  // Reserve database connections and image-service capacity for the rest of the workspace.
+  if (fullPhotoSlots >= 2) await new Promise<void>((resolve) => { waitingForFullPhoto.push(resolve); });
+  else fullPhotoSlots++;
+  try {
+    return await transaction(async (tx) => {
+      const { rows: [photo] } = await tx.query<{ original_key: string; width: number; height: number }>(`SELECT original_key,width,height FROM asset
+        WHERE id=$1 AND owner=$2 AND state='ready' AND deleted_at IS NULL FOR NO KEY UPDATE`, [asset, owner]);
+      if (!photo) return;
+      const { rows: [existing] } = await tx.query<{ storage_key: string }>(`SELECT storage_key FROM asset_derivative
+        WHERE asset=$1 AND purpose='print' AND preprocess_version=$2`, [asset, lock.preprocessingVersion]);
+      if (existing) return existing.storage_key;
+      const prefix = `derivatives/${owner}/${asset}/v${lock.preprocessingVersion}`;
+      const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ original: photo.original_key, prefix, operation: "print" }),
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (!response.ok) throw new Error("Full-size image unavailable");
+      const image = fullImage.parse(await response.json());
+      if (image.key !== prefix + "/print.jpg" || image.width !== photo.width || image.height !== photo.height) {
+        throw new Error("Unexpected full-size image");
+      }
+      await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+        VALUES ($1,'print',$2,$3,$4,$5,$6)`, [asset, lock.preprocessingVersion, image.key, image.width, image.height, image.checksum]);
+      return image.key;
+    });
+  } finally {
+    const next = waitingForFullPhoto.shift();
+    if (next) next();
+    else fullPhotoSlots--;
+  }
 }

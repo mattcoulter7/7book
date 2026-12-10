@@ -9,6 +9,7 @@ import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import { photoDragType, PhotoGallery } from "../../PhotoGallery";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
@@ -380,6 +381,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
             onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
         </div></div>
+        <SimilarityView assets={ordered.map(({ id }) => id)} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
         {error && <p role="alert" className="board-feedback">{error}</p>}
         {notice && !session && !placePhotos && <div className="board-toast photo-actions" role="status"><span>{notice.message}</span>
           {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
@@ -411,7 +413,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         {session?.input === "library" && <div className="board-native-surface" data-native-drag-surface aria-hidden="true" />}
       </section>
     </div>
-    {viewerIndex >= 0 && <PhotoLightbox asset={ordered[viewerIndex].id} label={ordered[viewerIndex].name} close={() => setViewing(null)}
+    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={ordered[viewerIndex].id} label={ordered[viewerIndex].name} close={() => setViewing(null)}
       previous={viewerIndex ? () => setViewing(ordered[viewerIndex - 1].id) : undefined}
       next={viewerIndex < ordered.length - 1 ? () => setViewing(ordered[viewerIndex + 1].id) : undefined} />}
     {typeof document !== "undefined" && createPortal(<DragOverlay dropAnimation={null} zIndex={20} style={{ pointerEvents: "none" }}>

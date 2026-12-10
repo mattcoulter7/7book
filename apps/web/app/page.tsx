@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
-import Link from "next/link";
 import { account } from "@7book/domain/auth";
 import { listArchivedProjects, listProjects } from "@7book/domain/projects";
 import { readBook } from "@7book/domain/books";
-import { PrintPage } from "../../../packages/book/PrintPage";
 import { changeBookArchive, makeBook } from "./actions";
 import { AccountHeader } from "./AccountHeader";
 import { ProfileForm } from "./ProfileForm";
 import { hosted } from "@7book/domain/credits";
 import { PublicFooter } from "./PublicFooter";
+import { BookCollection } from "./BookCollection";
 
 const signInMessages: Record<string, string> = {
   expired: "Your sign-in expired. Sign in again.",
@@ -66,19 +65,11 @@ async function ArchivedBooks({ owner }: { owner: string }) {
 
 async function Projects({ owner }: { owner: string }) {
   const projects = await listProjects(owner);
-  if (!projects.length) return <div className="empty-block"><h2>Make your first book</h2><p>Start with a title, then add the photos you want to remember.</p></div>;
   const cards = [];
   for (let start = 0; start < projects.length; start += 8) {
     cards.push(...await Promise.all(projects.slice(start, start + 8).map(async (project) => ({
       project, cover: (await readBook(owner, project.id, true))?.scene.pages[0],
     }))));
   }
-  return <ul className="books">{cards.map(({ project, cover }) => <li key={project.id}>
-    <Link href={"/projects/" + project.id}>
-      {cover && <span className="cover"><PrintPage page={cover} source={(asset) => `/api/photos/${asset}/thumbnail`} /></span>}
-      <strong>{project.title}</strong>
-      <span className="counts">{project.memories} memories · {project.photos} photos</span>
-      <span className="pill">{project.processing ? `${project.processing} processing` : !project.photos ? "Add photos" : "Open workspace"}</span>
-    </Link>
-  </li>)}</ul>;
+  return <BookCollection cards={cards} />;
 }

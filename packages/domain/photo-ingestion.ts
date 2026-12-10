@@ -12,7 +12,7 @@ import { queueGrouping } from "./memory-grouping";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
-import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
+import { finishIngestionTask, lockIngestionTask, recoveryDelay, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, originalPhotoLimit, takeHostedUsage } from "./credits";
 import { admitPhotoAnalysis } from "./hosted-processing";
 import { InvalidPhotoArchive, scanPhotoArchive } from "./photo-archive";
@@ -283,13 +283,14 @@ export async function runIngestionTask(task: IngestionTask, signal?: AbortSignal
     return await preparePhoto(task, preparePayload.parse(task.payload).asset, signal);
   } catch (error) {
     if (signal?.aborted) return;
-    if (!(error instanceof UnreadablePhoto) && !(error instanceof z.ZodError) && task.attempt < 4) {
+    if (!(error instanceof UnreadablePhoto) && !(error instanceof z.ZodError)) {
       // A fully transferred file stays recoverable when the database or disk is briefly unavailable.
       console.warn("Photo ingestion will retry", task.kind, error instanceof Error ? error.name : "Error");
-      await releaseIngestionTask(task, Math.min(60, 5 * Math.max(task.attempt, 1)), true);
+      const seconds = task.attempt < 4 ? 5 * Math.max(task.attempt, 1) : recoveryDelay(task.attempt, 4);
+      await releaseIngestionTask(task, seconds, true);
       return;
     }
-    const issue = error instanceof UnreadablePhoto ? error.message : "7book could not prepare this photo. Try again.";
+    const issue = error instanceof UnreadablePhoto ? error.message : "7book could not prepare this photo.";
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       const asset = preparePayload.safeParse(task.payload);

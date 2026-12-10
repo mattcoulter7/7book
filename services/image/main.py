@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -200,6 +201,9 @@ def process(request: ImageRequest):
     except blobs.BlobUnavailable as error:
         raise HTTPException(503, "Private photo storage is temporarily unavailable") from error
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as error:
-        code = 503 if request.operation == "embedding" else 422
+        storage_error = isinstance(error, OSError) and error.errno in (
+            errno.ENOENT, errno.EACCES, errno.EPERM, errno.EIO, errno.ENOSPC, errno.EBUSY, errno.ESTALE,
+        )
+        code = 503 if request.operation == "embedding" or storage_error else 422
         info = str(error) if isinstance(error, ValueError) else "The photo or required local model could not be opened"
         raise HTTPException(code, info[:180]) from error

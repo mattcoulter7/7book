@@ -8,12 +8,14 @@ import { useWorkspace } from "./workspace-client";
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
 type PageOption = "include_cover" | "map" | "include_closing";
 
-export function BookPreview({ project, book: data, requested, zoom }: {
-  project: string; book: Book; requested?: string; zoom: boolean;
+export function BookPreview({ project, book: data, requested, memory, zoom }: {
+  project: string; book: Book; requested?: string; memory?: string; zoom: boolean;
 }) {
-  const { book, scene, cover, issues, warnings, manual, exports } = data;
-  const [confirmed, setConfirmed] = useState(false);
-  const [resolution, setResolution] = useState(false);
+  const { book, scene, cover, issues, warnings, manual, blocked, exports } = data;
+  const [review, setReview] = useState("");
+  const reviewNeeded = Boolean(issues.length || warnings.length || manual);
+  const reviewKey = JSON.stringify([book.revision, cover?.id, issues, warnings, manual]);
+  const confirmed = review === reviewKey;
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
@@ -23,7 +25,7 @@ export function BookPreview({ project, book: data, requested, zoom }: {
   const pending = pageEdit?.revision === book.revision ? pageEdit : null;
 
   return <div className="workspace-content">
-    <BookPages pages={scene.pages} requested={requested} project={project} zoom={zoom} />
+    <BookPages pages={scene.pages} requested={requested} memory={memory} project={project} zoom={zoom} />
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
@@ -62,13 +64,14 @@ export function BookPreview({ project, book: data, requested, zoom }: {
             Page {warning.page} · {data.photos.find((photo) => photo.id === warning.asset)?.alt} · {warning.ppi} PPI
           </li>)}</ul>
         </details>}
-        {warnings.length > 0 && <label className="check-line"><input type="checkbox" checked={resolution} onChange={(event) => setResolution(event.target.checked)} />
-          Export with these resolution warnings</label>}
-        {manual && <label className="check-line"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          I reviewed the selected photos and similar shots manually</label>}
-        <button disabled={busy || !!pending || issues.length > 0 || (manual && !confirmed) || (warnings.length > 0 && !resolution)}
+        {manual && <p>Some selected photos are still waiting for a rating or similarity check.</p>}
+        {blocked && <p>Include at least one page to export.</p>}
+        {reviewNeeded && !blocked && <label className="check-line"><input type="checkbox" checked={confirmed}
+          onChange={(event) => setReview(event.target.checked ? reviewKey : "")} />
+          I’ve reviewed the preview and want to export it as shown.</label>}
+        <button disabled={busy || !!pending || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
-            manualReview: confirmed, acceptResolution: resolution, expectedCover: cover?.id ?? null } },
+            manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null } },
           () => setNotice("Export queued. You can leave and download it from here when it finishes.")); }}>Export book &amp; pages</button>
         {exporting && error ? <p role="alert">{error}</p> : notice && <p role="status">{notice}</p>}
         {exports.length > 0 && <div><h3>Exports</h3>

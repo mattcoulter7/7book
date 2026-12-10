@@ -1,0 +1,65 @@
+import { embeddingSpace, lock } from "@7book/ai";
+import { pool } from "@7book/db";
+
+export type SimilarityPoint = { id: string; name: string; x: number; y: number };
+type Vector = { id: string; name: string; values: number[] };
+const maxPlotPhotos = 480;
+
+function dot(a: ArrayLike<number>, b: ArrayLike<number>) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+  return sum;
+}
+
+// Project the centred, unit-length image embeddings onto two principal axes.
+export function projectSimilarPhotos(vectors: Vector[]): SimilarityPoint[] {
+  if (!vectors.length) return [];
+  const dimensions = vectors[0].values.length;
+  const mean = new Float64Array(dimensions);
+  for (const { values } of vectors) {
+    for (let i = 0; i < dimensions; i++) mean[i] += values[i] / vectors.length;
+  }
+  const centered = vectors.map(({ values }) => Float64Array.from(values, (value, i) => value - mean[i]));
+  function principalAxis(seed: number, first?: Float64Array) {
+    let axis = Float64Array.from(mean, (_, i) => Math.sin((i + 1) * seed));
+    for (let pass = 0; pass < 18; pass++) {
+      const next = new Float64Array(dimensions);
+      for (const vector of centered) {
+        const weight = dot(vector, axis);
+        for (let i = 0; i < dimensions; i++) next[i] += vector[i] * weight;
+      }
+      const overlap = first ? dot(next, first) : 0;
+      if (first) for (let i = 0; i < dimensions; i++) next[i] -= overlap * first[i];
+      const norm = Math.sqrt(dot(next, next));
+      if (norm < 1e-9) return new Float64Array(dimensions);
+      axis = next.map((value) => value / norm);
+    }
+    return axis;
+  }
+  const horizontal = principalAxis(1.7);
+  const vertical = principalAxis(2.9, horizontal);
+  const x = centered.map((vector) => dot(vector, horizontal));
+  const y = centered.map((vector) => dot(vector, vertical));
+  const left = Math.min(...x), top = Math.min(...y);
+  const width = Math.max(...x) - left, height = Math.max(...y) - top;
+  const scale = Math.max(width, height, 1e-9);
+  return vectors.map(({ id, name }, i) => ({ id, name,
+    x: .5 + (x[i] - left - width / 2) / scale * .88,
+    y: .5 + (y[i] - top - height / 2) / scale * .88,
+  }));
+}
+
+export async function readPhotoSimilarity(owner: string, assets: string[]) {
+  const { rows } = await pool.query<{ id: string; name: string; embedding: string; total: number }>(`
+    WITH comparable AS (
+      SELECT a.id,a.name,e.embedding,row_number() OVER (ORDER BY a.id) AS position,count(*) OVER ()::int AS total
+      FROM asset a JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$3
+      JOIN asset_embedding e ON e.asset=a.id AND e.preprocess_version=$3 AND e.space=$4 AND e.input_checksum=d.checksum
+      WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.deleted_at IS NULL AND a.state='ready'
+    )
+    SELECT id,name,embedding::text,total FROM comparable
+    WHERE (position-1) % greatest(1,ceil(total::numeric/$5::int)::int)=0 ORDER BY position LIMIT $5`,
+  [owner, assets, lock.preprocessingVersion, embeddingSpace, maxPlotPhotos]);
+  const vectors = rows.map(({ id, name, embedding }) => ({ id, name, values: JSON.parse(embedding) as number[] }));
+  return { points: projectSimilarPhotos(vectors), comparable: rows[0]?.total ?? 0 };
+}

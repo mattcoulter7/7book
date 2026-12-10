@@ -11,7 +11,6 @@ import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
 import { getCreditBalance, hosted } from "@7book/domain/credits";
 import { googlePickerEnabled } from "@7book/domain/google-picker";
-import { changeBookArchive } from "../../actions";
 import { BookPhotos } from "./BookPhotos";
 import { MemoryBoard } from "./MemoryBoard";
 import { PhotoGallery } from "../../PhotoGallery";
@@ -53,7 +52,7 @@ export default async function ProjectPage({ params, searchParams }: {
         <p className="summary"><ProjectPhotoCount /> · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
       </div>
       <div className="photo-actions">
-        <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>
+        {view !== "photos" && <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>}
         <Link className="quiet" href={path + "?view=book"}>Preview &amp; export</Link>
       </div>
       <nav className="project-tabs" aria-label="Book workspace">
@@ -69,12 +68,7 @@ export default async function ProjectPage({ params, searchParams }: {
     </>}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
-    {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page} zoom={query.zoom === "1"} />}
-    {view === "book" && <details className="workspace-section"><summary>Book settings</summary>
-      <form className="form-stack" action={changeBookArchive.bind(null, project.id, true)}>
-        <p>Archive this book from My books. Its photos stay in your library and you can restore the book later.</p>
-        <button className="quiet">Archive book</button>
-      </form>
-    </details>}
+    {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
+      memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} />}
   </ProjectPhotoCounts>;
 }

@@ -1,9 +1,9 @@
 "use client";
 
-import { Cloud } from "lucide-react";
 import { useEffect, useState, type RefObject } from "react";
 import type { inspectAsset } from "@7book/domain/account-gallery";
 import { InlineField } from "./projects/[id]/InlineMemory";
+import { ThoughtIcon } from "./ThoughtIcon";
 
 export function PhotoNote({ asset, flushRef }: { asset: string; flushRef: RefObject<(() => Promise<boolean>) | null> }) {
   const [open, setOpen] = useState(false);
@@ -19,11 +19,11 @@ export function PhotoNote({ asset, flushRef }: { asset: string; flushRef: RefObj
     return () => controller.abort();
   }, [asset, open]);
   return <>
-    <button type="button" className="icon-button" aria-label="What do you remember about this photo?"
+    <button type="button" className="icon-button thought-cloud" aria-label="What do you remember about this photo?"
       title="What do you remember about this photo?" aria-expanded={open} onClick={() => {
         if (open) void flushRef.current?.();
         setOpen(!open);
-      }}><Cloud size={21} /></button>
+      }}><ThoughtIcon /></button>
     {open && <div className="lightbox-info photo-note">
       {note ? <InlineField kind="note" value={note.context_note} revision={note.context_revision} storageKey={"7book-photo-note-" + asset} flushRef={flushRef}
         save={async (text, revision) => {
