@@ -303,7 +303,10 @@ async function creativeBook(page: Page, owner: string, other: string) {
   await lightbox.getByRole("button", { name: "What do you remember about this photo?" }).click();
   await note.waitFor();
   assert.equal(await note.inputValue(), "This was the first evening on the bay.");
+  await note.press("Escape");
+  await lightbox.locator(".photo-note").waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
+  await lightbox.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: /Activity/ }).click();
   const activity = page.getByRole("complementary", { name: "Activity" });
   await activity.getByText(/photos\/min across 7book/u).waitFor();

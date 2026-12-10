@@ -59,11 +59,14 @@ jobs:
           npm run start -- --hostname 127.0.0.1 > .local/wave31-next.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
           node --import tsx evals/wave31.ts
+          node --import tsx evals/ux-hardening.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: wave31-browser-evidence
-          path: .local/wave31-evidence/
+          path: |
+            .local/wave31-evidence/
+            .local/ux-hardening/evidence/
           include-hidden-files: true
           retention-days: 7

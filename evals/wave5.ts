@@ -181,6 +181,9 @@ async function gallery(page: Page, fixture: Fixture, width: number, browser: str
   await activate(dialog.getByRole("button", { name: "What do you remember about this photo?" }));
   await dialog.locator(".photo-note").waitFor();
   await page.screenshot({ path: `${evidence}/note-${tag}.png` });
+  await dialog.getByRole("textbox", { name: "What do you remember?" }).focus();
+  await page.keyboard.press("Escape");
+  await dialog.locator(".photo-note").waitFor({ state: "hidden" });
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await tile.evaluate((button) => document.activeElement === button), true);

@@ -9,7 +9,7 @@ import { maxArchiveBytes } from "@7book/contracts/photos";
 type UploadMeta = { name?: string; batch?: string; relativePath?: string; transfer?: string };
 type Uploader = Uppy<UploadMeta, TusBody>;
 type ActiveUpload = { id: string; transfer?: string; project: string; name: string; batch?: string;
-  cancel: () => Promise<unknown> };
+  failed: boolean; cancel: () => Promise<unknown> };
 type UploadSummary = { count: number; failed: number; bytes: number; total: number; files: ActiveUpload[] };
 
 const UploadContext = createContext<((project: string) => Uploader) | null>(null);
@@ -31,14 +31,15 @@ export function UploadManager({ children }: { children: ReactNode }) {
     const update = () => {
       const files = [...uploaders].flatMap(([project, uploader]) => uploader.getFiles().filter((file) => !file.progress.uploadComplete).map((file) => {
         const transfer = serverTransfers.get(uploader)?.get(file.id) ?? file.meta.transfer;
-        return { ...file, transfer, project, batch: file.meta.batch, cancel: async () => {
+        return { ...file, transfer, project, batch: file.meta.batch, failed: Boolean(file.error), cancel: async () => {
           uploader.removeFile(file.id);
           if (transfer) await stopActivity({ project, upload: transfer });
         } };
       }));
-      setStatus({ count: files.length, failed: files.filter((file) => file.error).length,
-        bytes: files.reduce((sum, file) => sum + Number(file.progress.bytesUploaded || 0), 0),
-        total: files.reduce((sum, file) => sum + Number(file.progress.bytesTotal || file.size || 0), 0), files });
+      const transferring = files.filter((file) => !file.failed);
+      setStatus({ count: files.length, failed: files.length - transferring.length,
+        bytes: transferring.reduce((sum, file) => sum + Number(file.progress.bytesUploaded || 0), 0),
+        total: transferring.reduce((sum, file) => sum + Number(file.progress.bytesTotal || file.size || 0), 0), files });
     };
     return (project: string) => {
       const existing = uploaders.get(project);

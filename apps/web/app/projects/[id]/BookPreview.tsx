@@ -72,15 +72,21 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
         <button disabled={busy || !!pending || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
             manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null } },
-          () => setNotice("Export queued. You can leave and download it from here when it finishes.")); }}>Export book &amp; pages</button>
+          () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>
         {exporting && error ? <p role="alert">{error}</p> : notice && <p role="status">{notice}</p>}
         {exports.length > 0 && <div><h3>Exports</h3>
           <ul className="export-list">{exports.map((job) => {
             const target = `/api/projects/${project}/exports/${job.id}/`;
             return <li key={job.id}>
-              <strong>{job.state === "done" ? "Ready" : job.state === "running" ? "Rendering" : job.state === "failed" ? "Could not finish" : "Queued"}</strong>
+              <strong role="status">{job.state === "done" ? "Ready" : job.state === "running" ? "Making your book" : job.state === "failed" ? "Could not finish" : "Waiting"}</strong>
               <time suppressHydrationWarning dateTime={job.created_at.toISOString()}>{new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(job.created_at)}</time>
               {job.issue && job.state === "failed" && <span>{job.issue}</span>}
+              {job.state === "failed" && <button type="button" className="quiet" disabled={busy || !!pending}
+                onClick={() => {
+                  setExporting(true);
+                  void mutate({ type: "book", input: { op: "retryExport", job: job.id, revision: book.revision } },
+                    () => setNotice("Export requested again. It uses the same pages as before."));
+                }}>Try this export again</button>}
               {job.state === "done" && <>
                 <div className="photo-actions"><a className="quiet" href={target + "book.pdf"}>Book PDF</a>
                   <a className="quiet" href={target + "pages.zip"}>All pages ZIP</a></div>

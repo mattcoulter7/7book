@@ -13,7 +13,7 @@ export default async function Billing({ searchParams }: { searchParams: Promise<
   const user = await account(await headers());
   if (!user?.onboarded) redirect("/");
   if (!hosted) return <section className="panel dashboard"><h1>Billing &amp; credits</h1>
-    <p>This 7book installation is self-hosted.</p></section>;
+    <p>You can add photos and make books without buying credits.</p></section>;
   const { checkout, order, before } = await searchParams;
   const balance = await getCreditBalance(user.id);
   const history = await readCreditHistory(user.id, before);

@@ -12,6 +12,7 @@ export function NotificationFeed({ initial, timezone }: { initial: Snapshot; tim
   const [olderAtEnd, setOlderAtEnd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
   useEffect(() => {
     const stream = new EventSource("/api/notifications?stream=1");
     const receive = (event: MessageEvent<string>) => setLatest(JSON.parse(event.data) as Snapshot);
@@ -23,6 +24,7 @@ export function NotificationFeed({ initial, timezone }: { initial: Snapshot; tim
   const format = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: timezone });
   async function mark(id?: string) {
     setBusy(true);
+    setError("");
     try {
       const reply = await fetch("/api/notifications", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(id ? { id } : { all: true }) });
@@ -32,18 +34,19 @@ export function NotificationFeed({ initial, timezone }: { initial: Snapshot; tim
       setLatest(await reply.json() as Snapshot);
       setOlder(update);
       setNotice(id ? "Notification marked as read." : "Notifications marked as read.");
-    } catch { setNotice("Couldn’t update notifications. Try again."); }
+    } catch { setError("Couldn’t update notifications. Try again."); }
     finally { setBusy(false); }
   }
   async function loadOlder() {
     setBusy(true);
+    setError("");
     try {
       const response = await fetch("/api/notifications?before=" + items.at(-1)!.id);
       if (!response.ok) throw new Error();
       const rows: Item[] = await response.json();
       setOlder((current) => [...current, ...rows]);
       setOlderAtEnd(rows.length < 30);
-    } catch { setNotice("Couldn’t load older notifications. Try again."); }
+    } catch { setError("Couldn’t load older notifications. Try again."); }
     finally { setBusy(false); }
   }
   const unread = latest.unread;
@@ -59,5 +62,6 @@ export function NotificationFeed({ initial, timezone }: { initial: Snapshot; tim
     {!item.readAt && <button type="button" className="quiet" disabled={busy} onClick={() => void mark(item.id)}>Mark read</button>}
   </li>)}</ul>}
   {latest.hasOlder && !olderAtEnd && items.length > 0 && <button type="button" className="quiet" disabled={busy} onClick={() => void loadOlder()}>Load older notifications</button>}
+  {error && <p role="alert">{error}</p>}
   <p className="sr-only" role="status">{notice}</p></>;
 }

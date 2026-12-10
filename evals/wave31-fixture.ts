@@ -48,8 +48,8 @@ export async function seed() {
     }
     for (const [i, memory] of memories.entries()) {
       const title = ["Sunrise by the water", "Walk through the dunes", "A slow afternoon along the coast with everyone we love", "The lookout"][i] ?? `Coast walk ${i + 1}`;
-      await tx.query(`INSERT INTO memory(id,project,position,title,description,start_date,location,accent,protected,selection_accepted)
-        VALUES ($1,$2,$3,$4,'The sun rose above the dunes while we walked down to the water.',$5,'Mornington Peninsula',$6,true,$7)`,
+      await tx.query(`INSERT INTO memory(id,project,position,title,description,start_date,location,accent,protected,selection_accepted,automatic_picks)
+        VALUES ($1,$2,$3,$4,'The sun rose above the dunes while we walked down to the water.',$5,'Mornington Peninsula',$6,true,$7,NOT $7)`,
       [memory, project, i + 1, title, date(i), i % 4, i < 3]);
       const ids = i === 0 ? assets.slice(6, 24) : i === 1 ? assets.slice(24, 35)
         : i === memories.length - 1 ? [] : assets.slice(35 + (i - 2) * 3, 38 + (i - 2) * 3);

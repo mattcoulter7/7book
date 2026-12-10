@@ -20,7 +20,10 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
   const [canceling, setCanceling] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const profileToggle = useRef<HTMLButtonElement>(null);
+  const profileMenu = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const activityOpener = useRef<HTMLButtonElement | null>(null);
   const uploads = useUploadStatus();
   const dismissKey = "7book-activity-dismissed";
   useEffect(() => {
@@ -55,23 +58,40 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
   }, []);
 
   useEffect(() => { if (open) panel.current?.focus({ preventScroll: true }); }, [open]);
+  useEffect(() => {
+    if (!profile) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !profileMenu.current?.contains(event.target)) setProfile(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [profile]);
   const localIds = new Set(uploads.files.map((file) => file.transfer));
   const shown = activity.filter((item) => (!item.upload || !localIds.has(item.upload)) &&
-    (item.status !== "Ready" && item.status !== "Canceled" || !dismissed.includes(item.id)));
+    (!isComplete(item) || !dismissed.includes(item.id)));
+  const transferring = uploads.count - uploads.failed;
   const active = (activity[0]?.currentTotal ?? 0) + uploads.files.filter((file) =>
-    !activity.some((item) => item.cancelable && item.upload === file.transfer)).length;
+    !file.failed && !activity.some((item) => item.cancelable && item.upload === file.transfer)).length;
   const fresh = shown.some((item) => item.status === "Ready" && item.finished && Date.now() - new Date(item.finished).getTime() < 90_000);
-  const groups = [...Map.groupBy(shown, (item) => item.asset ?? item.id)];
+  const attention = shown.some((item) => needsAttention(item) && item.finished && Date.now() - new Date(item.finished).getTime() < 86_400_000);
+  const showActivity = active > 0 || fresh || attention || uploads.failed > 0;
+  const groups = [...Map.groupBy(shown, (item) => item.asset ?? item.upload ?? item.id)];
   const batches = [...Map.groupBy(uploads.files, (file) => file.project + "/" + (file.batch ?? file.id))];
   const bytes = (count: number) => count < 1024 ** 2 ? Math.round(count / 1024) + " KB" : (count / 1024 ** 2).toFixed(1) + " MB";
+  function openActivity(from: HTMLButtonElement | null) {
+    activityOpener.current = from;
+    setActionStatus("");
+    setOpen(true);
+  }
   function closeActivity() {
-    (active || fresh ? toggle.current : profileToggle.current)?.focus({ preventScroll: true });
+    const opener = activityOpener.current;
     setOpen(false);
+    (opener === toggle.current && !showActivity ? profileToggle.current : opener)?.focus({ preventScroll: true });
   }
   function dismiss() {
-    const next = [...new Set([...dismissed, ...shown.filter((item) => item.status === "Ready" || item.status === "Canceled").map((item) => item.id)])].slice(-160);
+    const next = [...new Set([...dismissed, ...shown.filter(isComplete).map((item) => item.id)])].slice(-160);
     setDismissed(next);
-    sessionStorage.setItem(dismissKey, JSON.stringify(next));
+    try { sessionStorage.setItem(dismissKey, JSON.stringify(next)); } catch {}
     requestAnimationFrame(() => panel.current?.focus({ preventScroll: true }));
   }
   async function cancel(action: () => Promise<unknown>) {
@@ -81,8 +101,9 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
       const result = await action();
       setActionStatus(result && typeof result === "object" && "canceled" in result && !result.canceled
         ? "This item is no longer in progress." : "Cancellation requested.");
-      const response = await fetch("/api/activity?snapshot=1", { cache: "no-store" });
-      if (response.ok) setActivity(await response.json());
+      void fetch("/api/activity?snapshot=1", { cache: "no-store" }).then(async (response) => {
+        if (response.ok) setActivity(await response.json());
+      }).catch(() => {});
       window.dispatchEvent(new Event("7book-photo-activity"));
     } catch { setActionStatus("Could not cancel. Check Activity and try again."); }
     finally { setCanceling(false); }
@@ -105,33 +126,48 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
           <Link href={pathname + "?view=book"}><BookOpen size={17} /> Book preview</Link>
         </div>}
       </nav>
-      <div className="rail-profile" onKeyDown={(event) => { if (event.key === "Escape") setProfile(false); }}>
+      <div ref={profileMenu} className="rail-profile" onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProfile(false);
+      }} onKeyDown={(event) => {
+        if (event.key === "Escape" && profile) {
+          event.stopPropagation();
+          setProfile(false);
+          profileToggle.current?.focus({ preventScroll: true });
+        }
+      }}>
+        <button ref={profileToggle} type="button" className="quiet profile-toggle" aria-expanded={profile}
+          aria-controls={profile ? "profile-menu" : undefined} onClick={() => setProfile(!profile)}>
+          <span className="avatar" aria-hidden="true">{initials}</span><span>{name}</span> ▾
+        </button>
         {profile && <div className="profile-menu" id="profile-menu">
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
-          <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>
+          {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
           {hosted && <>
             <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
             <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>
           </>}
-          <button className="quiet" type="button" onClick={() => { setProfile(false); setOpen(true); }}>Recent activity</button>
+          <button className="quiet" type="button" onClick={() => {
+            setProfile(false);
+            if (open) { activityOpener.current = profileToggle.current; panel.current?.focus({ preventScroll: true }); }
+            else openActivity(profileToggle.current);
+          }}>Recent activity</button>
           <SignOut />
         </div>}
-        <button ref={profileToggle} type="button" className="quiet profile-toggle" aria-expanded={profile} aria-controls="profile-menu" onClick={() => setProfile(!profile)}>
-          <span className="avatar" aria-hidden="true">{initials}</span><span>{name}</span> ▾
-        </button>
       </div>
     </header>
-    {(open || active > 0 || fresh) && <button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
-      aria-controls="activity-overlay" onClick={() => open ? closeActivity() : setOpen(true)}>
-      <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " current tasks"}>{active}</span>}
-    </button>}
+    {(open || showActivity) && <div ref={dock} className="activity-dock"><button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
+      aria-controls={open ? "activity-overlay" : undefined} onClick={(event) => open ? closeActivity() : openActivity(event.currentTarget)}>
+      <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " in progress or waiting"}>{active}</span>}
+    </button></div>}
     {open && <aside ref={panel} tabIndex={-1} className="activity-overlay panel" id="activity-overlay" aria-label="Activity"
       onKeyDown={(event) => { if (event.key === "Escape") closeActivity(); }}>
       <div className="section-heading"><h2>Activity</h2><button className="icon-button" aria-label="Close activity" title="Close activity" onClick={closeActivity}><X size={19} /></button></div>
       {external && <p>Photo processing may send photos to an external service.</p>}
       {uploads.count > 0 && <div>
-        <p>Uploading {uploads.count} {uploads.count === 1 ? "photo" : "photos"} · {bytes(uploads.bytes)} of {bytes(uploads.total)}</p>
-        <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
+        {transferring > 0 && <>
+          <p>Uploading {transferring} {transferring === 1 ? "file" : "files"} · {bytes(uploads.bytes)} of {bytes(uploads.total)}</p>
+          <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
+        </>}
         {uploads.failed > 0 && <p>Some uploads need attention. Open the book’s photo uploads to resume them.</p>}
         {batches.map(([key, files]) => <div key={key}>
           {files.length > 1 && <button type="button" className="quiet" disabled={canceling} onClick={() => void cancel(async () => {
@@ -140,7 +176,7 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
             if (batch) await stopActivity({ project, batch });
           })}>Cancel this upload ({files.length} files)</button>}
           <ul className="activity-list">{files.map((file) => <li key={file.id}>
-            <span>{file.name}</span><button type="button" className="quiet" disabled={canceling}
+            <span>{file.name}{file.failed && <small>Transfer interrupted</small>}</span><button type="button" className="quiet" disabled={canceling}
               aria-label={"Cancel upload of " + file.name} onClick={() => void cancel(file.cancel)}>Cancel upload</button>
           </li>)}</ul>
         </div>)}
@@ -150,14 +186,15 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
       <ul className="activity-list">
         {groups.map(([key, items]) => {
           const item = items.find((step) => step.cancelable) ?? items[0];
-          const ready = items.filter((step) => step.status === "Ready").length;
+          const issue = items.find(needsAttention);
           const estimate = items.find((step) => step.estimate)?.estimate;
           return <li key={key}>
             <div className="activity-item">
               {item.asset && <img src={`/api/photos/${item.asset}/thumbnail`} width={38} height={38} loading="lazy" alt="" />}
               {items.length === 1 ? <span>{item.name ?? item.label}<small>{item.status === item.label ? item.status : `${item.label} · ${item.status}`}</small>
-                {item.export && item.project && <Link href={"/projects/" + item.project + "?view=book"}>Open book</Link>}</span>
-                : <details><summary>{item.name ?? item.label} · {ready}/{items.length} ready</summary>
+                {item.export && item.project && <Link href={"/projects/" + item.project + "?view=book#export"}
+                  onClick={closeActivity}>Open export</Link>}</span>
+                : <details><summary>{item.name ?? item.label} · {(issue ?? item).status}</summary>
                   <ul>{items.map((step) => <li key={step.id}>{step.label} · {step.status}</li>)}</ul>
                 </details>}
             </div>
@@ -174,8 +211,21 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
           </li>;
         })}
       </ul>
-      {shown.some((item) => item.status === "Ready" || item.status === "Canceled") && <button className="quiet" onClick={dismiss}>Clear completed</button>}
+      {shown.some(isComplete) && <button className="quiet" onClick={dismiss}>Clear completed</button>}
     </aside>}
-    <div className="wave-content">{children}</div>
+    <div className="wave-content" onFocusCapture={(event) => {
+      const band = dock.current?.getBoundingClientRect();
+      if (!band?.height || !event.target.matches(":focus-visible")) return;
+      const clipped = event.target.getBoundingClientRect().bottom - band.top;
+      if (clipped > 0) window.scrollBy(0, clipped + 8);
+    }}>{children}</div>
   </>;
+}
+
+function needsAttention(item: Item) {
+  return item.status === "Could not finish" || item.status === "Could not open this photo";
+}
+
+function isComplete(item: Item) {
+  return item.status === "Ready" || item.status === "Canceled";
 }

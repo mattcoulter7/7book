@@ -1,7 +1,7 @@
 "use client";
 
-import { ChevronDown, FolderOpen, Image, ImagePlus } from "lucide-react";
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { ChevronDown, FolderOpen, Image, ImagePlus, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { libraryMutation, PhotoGallery } from "../../PhotoGallery";
@@ -12,8 +12,8 @@ type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery")
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, heading }: {
-  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; heading?: string;
+export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, heading, children }: {
+  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; heading?: string; children?: ReactNode;
 }) {
   const forBook = useBookUploads();
   const uploads = useUploadStatus();
@@ -29,7 +29,11 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const sources = useRef<HTMLDivElement>(null);
   const sourceTrigger = useRef<HTMLButtonElement>(null);
   const [library, setLibrary] = useState<Gallery | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const libraryRequest = useRef<AbortController | null>(null);
+  const libraryClose = useRef<HTMLButtonElement>(null);
   const { busy, error, mutate } = useWorkspace(project);
+  const transferring = transfers.filter((file) => !file.error).length;
 
   useEffect(() => {
     const openFromLink = (event?: Event) => {
@@ -44,6 +48,9 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   }, [project]);
 
   function closeSources(restoreFocus = false) {
+    libraryRequest.current?.abort();
+    libraryRequest.current = null;
+    setLibraryLoading(false);
     setSourcesOpen(false);
     setGoogleOpen(false);
     if (restoreFocus) sourceTrigger.current?.focus();
@@ -55,7 +62,10 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       if (event.target instanceof Node && !sources.current?.contains(event.target)) closeSources();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); closeSources(true); }
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest('dialog, [role="dialog"]')) return;
+      event.preventDefault();
+      closeSources(true);
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
@@ -64,6 +74,34 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       document.removeEventListener("keydown", escape);
     };
   }, [sourcesOpen]);
+
+  useEffect(() => { if (library) libraryClose.current?.focus(); }, [library]);
+  useEffect(() => () => libraryRequest.current?.abort(), []);
+
+  function closeLibrary() {
+    setLibrary(null);
+    sourceTrigger.current?.focus({ preventScroll: true });
+  }
+
+  async function openLibrary() {
+    if (libraryRequest.current) return;
+    const controller = new AbortController();
+    libraryRequest.current = controller;
+    setLibraryLoading(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/library?project=${project}&reuse=1`, { signal: controller.signal });
+      if (!response.ok) throw new Error();
+      const photos = await response.json();
+      if (controller.signal.aborted) return;
+      setLibrary(photos);
+      closeSources();
+    } catch {
+      if (controller.signal.aborted) return;
+      closeSources(true);
+      setNotice("Could not open your photos. Try again.");
+    }
+  }
 
   useEffect(() => {
     setCanUseFolder("webkitdirectory" in document.createElement("input"));
@@ -124,7 +162,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     event.currentTarget.value = "";
   }
 
-  return <section className="photo-panel" aria-label="Photo uploads">
+  return <><section className="photo-panel" aria-label="Photo uploads">
     <div className="section-heading photo-import-heading">
       {heading && <h1>{heading}</h1>}
       <div className="photo-actions">
@@ -141,6 +179,10 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
             <button type="button" className="quiet" onClick={() => { closeSources(true); picker.current?.click(); }}><Image size={17} /> Photos</button>
             <button type="button" className="quiet" disabled={!canUseFolder}
               onClick={() => { closeSources(true); folder.current?.click(); }}><FolderOpen size={17} /> Folder</button>
+            {allowReuse && <button type="button" className="quiet" aria-disabled={libraryLoading} onClick={() => {
+              if (library) { closeSources(); libraryClose.current?.focus(); }
+              else void openLibrary();
+            }}><Image size={17} /> {libraryLoading ? "Opening library…" : "From library"}</button>}
             <button type="button" className="quiet" aria-expanded={googleOpen} onClick={() => setGoogleOpen(!googleOpen)}>
               <ImagePlus size={17} /> Google Photos
             </button>
@@ -157,20 +199,21 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
           <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}
             type="file" aria-label="Choose a folder of photos" hidden multiple onChange={picked} />
         </div>
-        {allowReuse && <button type="button" className="quiet" aria-expanded={Boolean(library)} onClick={async () => {
-          if (library) { setLibrary(null); return; }
-          try {
-            const response = await fetch(`/api/library?project=${project}&reuse=1`);
-            if (!response.ok) throw new Error();
-            setLibrary(await response.json());
-          } catch { setNotice("Could not open your photos. Try again."); }
-        }}>{library ? "Close library" : "From library"}</button>}
       </div>
     </div>
-    {library && <PhotoGallery initial={library} project={project} reuse />}
+    {library && <div onKeyDown={(event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !(event.target as HTMLElement).closest("dialog")) {
+        closeLibrary();
+      }
+    }}>
+      <PhotoGallery initial={library} project={project} reuse headerAction={
+        <button ref={libraryClose} className="icon-button" type="button" aria-label="Close library" title="Close library" onClick={closeLibrary}><X size={18} /></button>
+      } />
+    </div>}
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
     {transfers.length > 0 && <div className="photo-transfers">
-      <p role="status">Transferring {transfers.length} photos.</p>
+      <p role="status">{transferring > 0 && `Transferring ${transferring} ${transferring === 1 ? "file" : "files"}. `}
+        {transferring < transfers.length && "Some transfers need attention."}</p>
       <ul className="transfer-list">{transfers.slice(0, 12).map((file) => <li key={file.id}>
         <span>{file.name}</span>
         {file.error ? <button className="quiet" type="button" onClick={() => {
@@ -193,5 +236,5 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
           input: { op: "cancel", upload: item.id } })}>Cancel saved transfer</button>
       </li>)}</ul>
     </details>}
-  </section>;
+  </section>{children && <div hidden={Boolean(library)}>{children}</div>}</>;
 }

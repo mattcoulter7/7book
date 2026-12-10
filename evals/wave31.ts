@@ -150,13 +150,13 @@ async function verifyGallery(page: Page, fixture: Awaited<ReturnType<typeof seed
   await checkCount(page, 524);
   await visit(page, "/projects/" + fixture.project);
   await checkCount(page, 524);
-  await page.locator(".source-options button").filter({ hasText: "Choose folder" }).waitFor({ state: "attached" });
   await page.getByRole("region", { name: "Photo uploads" }).getByRole("button", { name: "Add photos", exact: true }).click();
-  await page.getByRole("button", { name: "Choose folder", exact: true }).waitFor();
-  const extras = page.getByRole("button", { name: "Choose from library", exact: true });
+  await page.getByRole("button", { name: "Folder", exact: true }).waitFor();
+  const extras = page.getByRole("button", { name: "From library", exact: true });
   await extras.click();
   const picker = page.getByRole("region", { name: "Choose reusable photos" });
   await geometry(picker, 2);
+  assert.equal(await gallery(page).count(), 0, "Only one photo gallery should be interactive while choosing from the library");
   await shot(page, "library-picker");
 
   await visit(page, "/photos");
@@ -185,12 +185,14 @@ async function verifyGallery(page: Page, fixture: Awaited<ReturnType<typeof seed
 
   let inspectionRequests = 0;
   page.on("request", (request) => { if (request.url().includes("/api/library?asset=")) inspectionRequests++; });
+  const inspected = page.waitForResponse((response) => response.url().includes("/api/library?asset=") && response.ok());
   await first.click();
   const lightbox = page.getByRole("dialog", { name: "Photo viewer" });
   await lightbox.waitFor();
-  await lightbox.locator("img").evaluate((image: HTMLImageElement) => image.decode());
+  await inspected;
+  await lightbox.locator("img:not(.loading)").evaluate((image: HTMLImageElement) => image.decode());
   await shot(page, "lightbox");
-  assert.equal(inspectionRequests, 0);
+  assert.equal(inspectionRequests, 1, "Only the opened photo should request its information");
   await page.keyboard.press("ArrowRight");
   await lightbox.getByRole("button", { name: "Previous photo" }).waitFor();
   await page.keyboard.press("Escape");
@@ -356,6 +358,8 @@ async function verifyBoard(page: Page, fixture: Awaited<ReturnType<typeof seed>>
   await page.getByText("Change undone.", { exact: true }).waitFor();
   assert.equal(await member(asset), firstId);
   assert.equal(await member(fixture.assets[0]), null);
+  await visit(page, url);
+  await waitPhoto(asset, firstId);
 
   await page.route("**/workspace", async (route) => {
     if (route.request().method() === "POST" && route.request().postDataJSON().type === "board") {
@@ -374,7 +378,10 @@ async function verifyBoard(page: Page, fixture: Awaited<ReturnType<typeof seed>>
   await page.unroute("**/workspace");
   assert.equal(await page.getByText(/Move here|Drop photos to make a memory|Earlier|Later/).count(), 0);
 
-  await secondStrip.evaluate((node) => { node.scrollLeft = 0; });
+  await secondStrip.evaluate((node) => {
+    node.scrollIntoView({ block: "center", inline: "nearest" });
+    node.scrollLeft = 0;
+  });
   const scrollStart = await page.evaluate(() => window.scrollY);
   const stripEdge = await bounds(secondStrip);
   await moveMouse(page, await bounds(photo(page, asset).locator(".board-picture")), {
@@ -457,6 +464,10 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await noOverflow(page);
   const cloudBox = await bounds(cloud), titleBox = await bounds(title);
   assert.ok(cloudBox.y + cloudBox.height <= titleBox.y + 1);
+  await title.focus();
+  const focusedTitle = await bounds(title);
+  const dock = await bounds(page.locator(".activity-dock"));
+  assert.ok(focusedTitle.y + focusedTitle.height <= dock.y, "The Activity dock must leave focused editor controls visible");
   await shot(page, "thought-cloud-mobile");
   await page.setViewportSize(widths(1440));
   await thought.click();
@@ -519,7 +530,7 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await editor.getByRole("heading", { name: "Draft from earlier" }).waitFor({ state: "hidden" });
   await title.filter({ hasText: "A quieter sunrise" }).waitFor();
   await visit(page, path + "?view=book");
-  await page.getByRole("heading", { name: "Cover & map" }).waitFor();
+  await page.getByRole("heading", { name: "Book pages" }).waitFor();
   assert.equal(await page.getByRole("slider").count(), 0);
   console.log("Detail matrix, private autosave, cancel, picks, fit and late draft handling passed");
 }
@@ -532,7 +543,7 @@ async function verifyActivity(page: Page, fixture: Awaited<ReturnType<typeof see
     await visit(page, "/projects/" + fixture.sparse);
     assert.equal(await page.locator(".wave-rail").getByRole("button", { name: /^Activity/ }).count(), 0);
     await activity.click();
-    await overlay.getByText("Temporarily unavailable", { exact: true }).waitFor();
+    await overlay.getByText("Looking at photos · Will try again", { exact: true }).waitFor();
     await noOverflow(page);
     await shot(page, "activity-" + width);
     await page.keyboard.press("Escape");
@@ -543,7 +554,7 @@ async function verifyActivity(page: Page, fixture: Awaited<ReturnType<typeof see
   await activity.waitFor();
   await pool.query("UPDATE processing_task SET state='done',finished_at=now() WHERE kind='vision' AND input_key=$1", [fixture.assets[0]]);
   await activity.click();
-  await overlay.getByText("Ready", { exact: true }).waitFor();
+  await overlay.getByText("Looking at photos · Ready", { exact: true }).waitFor();
   await overlay.getByRole("button", { name: "Clear completed" }).click();
   await overlay.getByText("No recent activity.").waitFor();
   await page.keyboard.press("Escape");
@@ -569,6 +580,7 @@ async function verifyTransactions(page: Page, fixture: Awaited<ReturnType<typeof
   const originalRevision = await revision();
   const rejected = await post({ op: "move", request: randomUUID(), revision: originalRevision, assets: [pin], target: { kind: "memory", memory: right, beforePhoto: null } });
   assert.equal(rejected.status(), 409);
+  assert.equal((await rejected.json()).code, "SELECTION_LIMIT");
   assert.equal(await revision(), originalRevision);
   assert.deepEqual(await pickOrder(left), leftBefore);
   assert.deepEqual(await pickOrder(right), rightBefore);
@@ -669,7 +681,7 @@ async function verifyTouch(browser: Awaited<ReturnType<typeof chromium.launch>>,
     await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: frame.x + frame.width * .25, y }] });
     await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await dialog.getByRole("button", { name: "Previous photo" }).waitFor();
-    await dialog.locator("img").evaluate((image: HTMLImageElement) => image.decode());
+    await dialog.locator("img:not(.loading)").evaluate((image: HTMLImageElement) => image.decode());
     await dialog.getByRole("button", { name: "Close photo" }).tap();
     await dialog.waitFor({ state: "hidden" });
     const openedFrom = await tile.elementHandle();

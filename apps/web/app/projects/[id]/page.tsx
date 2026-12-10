@@ -51,10 +51,7 @@ export default async function ProjectPage({ params, searchParams }: {
         <h1>{project.title}</h1>
         <p className="summary"><ProjectPhotoCount /> · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
       </div>
-      <div className="photo-actions">
-        {view !== "photos" && <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>}
-        <Link className="quiet" href={path + "?view=book"}>Preview &amp; export</Link>
-      </div>
+      {view !== "photos" && <div className="photo-actions"><Link className="button coral" href={path + "#add-photos"}>Add photos</Link></div>}
       <nav className="project-tabs" aria-label="Book workspace">
         {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
           aria-current={view === tab ? "page" : undefined}>
@@ -62,10 +59,9 @@ export default async function ProjectPage({ params, searchParams }: {
       </nav>
     </section>
     <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
-    {view === "photos" && photos && <>
-      <BookPhotos project={project.id} initial={photos} uploadOnly allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} />
+    {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
       {gallery && <PhotoGallery project={project.id} initial={gallery} />}
-    </>}
+    </BookPhotos>}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}

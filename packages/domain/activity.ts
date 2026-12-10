@@ -46,9 +46,9 @@ export async function readActivity(owner: string, project?: string) {
       WHERE r.owner=$1 AND r.state='waiting' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
     UNION ALL SELECT e.id,'export',e.state,e.attempt,NULL,
-      CASE WHEN e.state='done' THEN coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at) END,NULL,
+      CASE WHEN e.state IN ('done','failed') THEN coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at) END,NULL,
       coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,NULL,NULL,e.project::text,e.issue
-      FROM export_job e WHERE e.owner=$1 AND ($2::uuid IS NULL OR e.project=$2)
+      FROM export_job e WHERE e.owner=$1 AND e.expires_at>now() AND ($2::uuid IS NULL OR e.project=$2)
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
       WHERE state IN ('pending','running','blocked','credit')) AS current_total
