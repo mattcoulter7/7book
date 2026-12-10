@@ -21,7 +21,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const { signin, profile, project } = await searchParams;
   const message = typeof signin === "string" && Object.hasOwn(signInMessages, signin) ? signInMessages[signin] : null;
   return <>
-    <AccountHeader signedIn={Boolean(user)} showProfile={Boolean(user?.onboarded)} />
+    {!user?.onboarded && <AccountHeader signedIn={Boolean(user)} showProfile={false} />}
     {!user ? <section className="welcome">
       <h1>Your memories.<br />Seven photos or fewer.</h1>
       {message && <p role="alert">{message}</p>}

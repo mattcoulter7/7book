@@ -2,7 +2,6 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { account } from "@7book/domain/auth";
-import { AccountHeader } from "../AccountHeader";
 import { ProfileForm } from "../ProfileForm";
 
 export default async function ProfilePage({ searchParams }: {
@@ -13,7 +12,6 @@ export default async function ProfilePage({ searchParams }: {
   if (!user.onboarded) redirect("/");
 
   return <>
-    <AccountHeader signedIn showProfile={false} />
     <section className="panel narrow">
       <Link href="/">All books</Link>
       <h1>Your profile</h1>

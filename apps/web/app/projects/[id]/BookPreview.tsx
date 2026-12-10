@@ -103,12 +103,9 @@ export function BookPreview({ project, book: data, requested, zoom }: {
           <ul className="export-list">{exports.map((job) => {
             const target = `/api/projects/${project}/exports/${job.id}/`;
             return <li key={job.id}>
-              <strong>{job.state === "done" ? "Ready" : job.state === "running" ? "Rendering" : job.state === "failed" ? "Needs retry" : "Queued"}</strong>
+              <strong>{job.state === "done" ? "Ready" : job.state === "running" ? "Rendering" : job.state === "failed" ? "Could not finish" : "Queued"}</strong>
               <time suppressHydrationWarning dateTime={job.created_at.toISOString()}>{new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(job.created_at)}</time>
               {job.issue && job.state === "failed" && <span>{job.issue}</span>}
-              {job.state === "failed" && <button className="quiet" disabled={busy} onClick={() => void mutate({
-                type: "book", input: { op: "retryExport", job: job.id },
-              })}>Retry export</button>}
               {job.state === "done" && <>
                 <div className="photo-actions"><a className="quiet" href={target + "book.pdf"}>Book PDF</a>
                   <a className="quiet" href={target + "pages.zip"}>All pages ZIP</a></div>

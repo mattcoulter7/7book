@@ -25,7 +25,7 @@ export function UploadManager({ children }: { children: ReactNode }) {
         endpoint: `/api/uploads/${project}`,
         chunkSize: 4 * 1024 * 1024,
         rateLimitedQueue: requests,
-        allowedMetaFields: ["name", "batch"],
+        allowedMetaFields: ["name", "batch", "relativePath"],
         removeFingerprintOnSuccess: true,
       });
       uploader.on("complete", ({ successful }) => {

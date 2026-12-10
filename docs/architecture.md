@@ -1,6 +1,6 @@
 # 7book implementation notes
 
-See [Wave 2](wave-2.md) for the beta workflow, verification and original-plan audit. This document preserves the initial integration results.
+See [Wave 3](wave-3.md) for current deployment and the latest verification, and [Wave 2](wave-2.md) for the previous beta and original-plan audit. This document preserves the initial integration results.
 
 ## M0 integration results
 

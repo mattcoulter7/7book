@@ -1,0 +1,43 @@
+import { z } from "zod";
+import { OllamaVision } from "./index";
+
+export type TaskAlias = "photo-assessment" | "photo-comparison" | "memory-story" | "photo-context-suggestion";
+export class ProviderError extends Error {
+  constructor(public status: number, public retryAfter: number | null = null) { super("Photo service unavailable"); }
+}
+
+export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, prompt: string, images: string[],
+  temperature = 0, signal?: AbortSignal) {
+  const proxy = process.env.LITELLM_URL;
+  // Standalone fixture and development runs can use the pinned local provider without Compose.
+  if (!proxy) return new OllamaVision().structured(schema, prompt, images, temperature, signal);
+  const key = process.env.LITELLM_KEY;
+  if (!key) throw new ProviderError(401);
+  const configured = Number(process.env.AI_TIMEOUT_MS ?? process.env.OLLAMA_TIMEOUT_MS ?? 600_000);
+  const timeout = AbortSignal.timeout(Number.isFinite(configured) && configured > 0 ? configured : 600_000);
+  const jsonSchema = z.toJSONSchema(schema);
+  const started = performance.now();
+  const response = await fetch(new URL("/v1/chat/completions", proxy), { method: "POST",
+    headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    body: JSON.stringify({
+      model: alias, temperature, max_tokens: 900,
+      response_format: { type: "json_schema", json_schema: { name: alias.replaceAll("-", "_"), schema: jsonSchema } },
+      messages: [{ role: "user", content: [
+        { type: "text", text: prompt + "\nReturn a JSON object using this schema: " + JSON.stringify(jsonSchema) },
+        ...images.map((base64) => ({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } })),
+      ] }],
+    }),
+  });
+  if (!response.ok) {
+    const header = response.headers.get("retry-after");
+    const seconds = header ? Number(header) : NaN;
+    const retryAfter = Number.isFinite(seconds) ? seconds : header ? (Date.parse(header) - Date.now()) / 1000 : NaN;
+    throw new ProviderError(response.status, Number.isFinite(retryAfter) ? Math.max(1, Math.min(3600, Math.ceil(retryAfter))) : null);
+  }
+  const result = await response.json();
+  const content = result.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || content.length > 24_000) throw new Error("Invalid structured result");
+  return { value: schema.parse(JSON.parse(content)), elapsedMs: Math.round(performance.now() - started),
+    model: String(result.model ?? "").slice(0, 200), usage: result.usage };
+}

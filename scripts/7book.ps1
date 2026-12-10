@@ -16,6 +16,7 @@ function Invoke-Compose {
 }
 
 function Start-Book {
+    Invoke-Compose stop worker
     Invoke-Compose up -d --build --wait --wait-timeout 600 gateway web authentik authentik-worker worker renderer
 }
 

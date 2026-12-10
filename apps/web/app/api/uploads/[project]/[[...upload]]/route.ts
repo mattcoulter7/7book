@@ -33,7 +33,7 @@ function uploadServer() {
       if (!batch.success || !upload.size || !hasPhotoExtension(name) || Array.from(name).length > 255) {
         throw new BookError("INVALID_PHOTO", "Choose a JPEG, PNG, WebP, HEIC or HEIF photo.", 400);
       }
-      await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size });
+      await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size, relative: upload.metadata?.relativePath ?? undefined });
       return { metadata: { name } };
     },
     async onUploadFinish(_request, upload) {

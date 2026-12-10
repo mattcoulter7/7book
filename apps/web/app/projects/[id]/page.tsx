@@ -5,11 +5,13 @@ import { id } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
 import { readBook } from "@7book/domain/books";
 import { listMemories, readMemory } from "@7book/domain/memories";
+import { readBoard } from "@7book/domain/board";
+import { readAccountGallery } from "@7book/domain/account-gallery";
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
-import { AccountHeader } from "../../AccountHeader";
 import { BookPhotos } from "./BookPhotos";
-import { MemoryList } from "./MemoryList";
+import { MemoryBoard } from "./MemoryBoard";
+import { PhotoGallery } from "../../PhotoGallery";
 import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
 import { ProjectTimezone, WorkspaceRefresh } from "./WorkspaceControls";
@@ -26,9 +28,11 @@ export default async function ProjectPage({ params, searchParams }: {
   const project = await getProject(user.id, key.data);
   if (!project) notFound();
   const path = "/projects/" + project.id;
-  const [photos, collection, book] = await Promise.all([
+  const [photos, collection, board, gallery, book] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
-    view === "memories" ? listMemories(user.id, project.id) : null,
+    view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
+    view === "memories" && !query.memory ? readBoard(user.id, project.id) : null,
+    view === "photos" ? readAccountGallery(user.id, project.id) : null,
     view === "book" ? readBook(user.id, project.id) : null,
   ]);
   const selection = id.safeParse(query.memory);
@@ -37,7 +41,6 @@ export default async function ProjectPage({ params, searchParams }: {
   if (view === "memories" && query.memory && !selected) notFound();
   const exporting = book?.exports.some((job) => job.state === "pending" || job.state === "running") ?? false;
   return <>
-    <AccountHeader signedIn />
     <section className="project-head">
       <div>
         <Link href="/" className="back-link">← My books</Link>
@@ -56,12 +59,12 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>
     <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
     {view === "photos" && photos && <>
-      <BookPhotos project={project.id} initial={photos} />
+      <BookPhotos project={project.id} initial={photos} uploadOnly allowReuse />
+      {gallery && <PhotoGallery project={project.id} initial={gallery} />}
       <ProjectTimezone project={project.id} timezone={project.timezone} />
     </>}
-    {view === "memories" && collection && (selected
-      ? <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />
-      : <MemoryList project={project.id} revision={project.revision} {...collection} />)}
+    {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
+    {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page} zoom={query.zoom === "1"} />}
   </>;
 }

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { pool, transaction } from "../packages/db";
 import { OllamaVision } from "../packages/ai";
+import { copyBlobs } from "./blob-ops";
 
 const issuer = process.env.AUTH_ISSUER ?? "http://auth.7book.localhost:8080/application/o/7book/";
 const authority = new URL(issuer).origin;
@@ -97,6 +98,20 @@ async function doctor() {
 async function run() {
   switch (process.argv[2] ?? "doctor") {
     case "doctor": return doctor();
+    case "blobs": return copyBlobs(process.argv.includes("--copy"));
+    case "processing": {
+      const { rows } = await pool.query("SELECT kind,state,count(*)::int AS count,min(created_at) AS oldest FROM processing_task GROUP BY kind,state ORDER BY kind,state");
+      console.table(rows);
+      return;
+    }
+    case "replay": {
+      const target = process.argv[3];
+      if (!target || !/^[0-9a-f-]{36}$/iu.test(target)) throw new Error("Provide a processing stage ID.");
+      const result = await pool.query(`UPDATE processing_task SET state='pending',attempt=0,available_at=now(),
+        dispatched_at=NULL,error=NULL WHERE id=$1 AND state IN ('failed','blocked')`, [target]);
+      if (!result.rowCount) throw new Error("The stage is unavailable for replay.");
+      return;
+    }
     case "enroll-owner": return enrollOwner();
     case "finish-enrollment": return finishEnrollment();
     default: throw new Error("Unknown 7book operation.");

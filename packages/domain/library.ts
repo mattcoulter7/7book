@@ -23,7 +23,7 @@ export const libraryAction = z.discriminatedUnion("op", [
 ]);
 
 export async function editLibrary(owner: string, project: string, data: Exclude<z.infer<typeof libraryAction>, { op: "timezone" }>) {
-  await transaction(async (tx) => {
+  return transaction(async (tx) => {
     if (data.op === "cancel" || data.op === "retryUpload") {
       const { rows: [task] } = await tx.query<{ id: string }>(`SELECT id FROM processing_task WHERE kind='complete' AND input_key=$1 FOR UPDATE`, [data.upload]);
       const changed = await tx.query(`UPDATE upload_session SET state=$4,updated_at=now()
@@ -51,9 +51,11 @@ export async function editLibrary(owner: string, project: string, data: Exclude<
     if (data.op === "attach") {
       const { rows } = await tx.query<{ id: string }>(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[]) AND state='ready' AND deleted_at IS NULL`, [owner, assets]);
       if (rows.length !== assets.length) throw new BookError("PHOTO_NOT_FOUND", "Some photos are unavailable in your library.", 404);
-      await tx.query(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
-        ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included`, [project, owner, assets]);
-      for (const asset of assets) await queueGrouping(tx, project, asset);
+      const { rows: attached } = await tx.query<{ asset: string }>(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
+        ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included RETURNING asset`, [project, owner, assets]);
+      for (const { asset } of attached) await queueGrouping(tx, project, asset);
+      if (attached.length) await touchBook(tx, project);
+      return { assets: attached.map(({ asset }) => asset), revision: current.revision + Number(Boolean(attached.length)) };
     } else {
       if ((await tx.query(`SELECT 1 FROM memory_asset ma JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
         WHERE ma.project=$1 AND ma.asset=ANY($2::uuid[]) LIMIT 1`, [project, assets])).rowCount) {

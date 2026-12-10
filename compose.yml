@@ -1,7 +1,22 @@
 name: 7book
+x-blob-env: &blob-env
+  BLOB_BACKEND: ${BLOB_BACKEND:-local}
+  BLOB_BUCKET: ${BLOB_BUCKET:-7book}
+  BLOB_ENDPOINT: ${BLOB_ENDPOINT:-}
+  BLOB_PATH_STYLE: ${BLOB_PATH_STYLE:-1}
+  BLOB_LEGACY_READ: ${BLOB_LEGACY_READ:-1}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
 x-app-env: &app-env
+  <<: *blob-env
   DATABASE_URL: postgresql://seven:${APP_DB_PASSWORD:-setup-required}@db/seven
   REDIS_URL: redis://redis:6379
+  KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+  KAFKA_TLS: ${KAFKA_TLS:-0}
+  KAFKA_USERNAME: ${KAFKA_USERNAME:-}
+  KAFKA_PASSWORD: ${KAFKA_PASSWORD:-}
+  KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
   STORAGE_ROOT: /data
   APP_ORIGIN: ${APP_ORIGIN:-http://7book.localhost:8080}
   AUTH_ISSUER: ${AUTH_ISSUER:-http://auth.7book.localhost:8080/application/o/7book/}
@@ -11,6 +26,12 @@ x-app-env: &app-env
   IMAGE_SERVICE_URL: http://image:8000
   OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
   OLLAMA_CPU_ONLY: ${OLLAMA_CPU_ONLY:-0}
+  LITELLM_URL: http://litellm:4000
+  LITELLM_KEY: ${LITELLM_KEY:-sk-${BETTER_AUTH_SECRET:-7book-private-compose}}
+  AI_PRIVACY_MODE: ${AI_PRIVACY_MODE:-local}
+  MAP_PMTILES_URL: ${MAP_PMTILES_URL:-}
+  ASSESSMENT_ROUTE_VERSION: ${ASSESSMENT_ROUTE_VERSION:-}
+  COMPARISON_ROUTE_VERSION: ${COMPARISON_ROUTE_VERSION:-}
   OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-600000}
   VISION_CONCURRENCY: ${VISION_CONCURRENCY:-1}
   PHOTO_QUOTA_BYTES: ${PHOTO_QUOTA_BYTES:-53687091200}
@@ -64,6 +85,39 @@ services:
     command: ["redis-server","--appendonly","yes","--maxmemory-policy","noeviction"]
     volumes: ["redis:/data"]
     restart: unless-stopped
+  kafka:
+    image: apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes: ["kafka_data:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    restart: unless-stopped
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.83.10-stable@sha256:6c82d338a60e7b273ae46bf1d8db814d2856ae010f96c44eeadde574d3893f76
+    command: ["--config", "/app/7book.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_KEY:-sk-${BETTER_AUTH_SECRET:-7book-private-compose}}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      PHOTO_ASSESSMENT_MODEL: ${PHOTO_ASSESSMENT_MODEL:-ollama_chat/qwen3-vl:4b-instruct-q4_K_M}
+      PHOTO_COMPARISON_MODEL: ${PHOTO_COMPARISON_MODEL:-ollama_chat/qwen3-vl:4b-instruct-q4_K_M}
+      MEMORY_STORY_MODEL: ${MEMORY_STORY_MODEL:-ollama_chat/qwen3-vl:4b-instruct-q4_K_M}
+      PHOTO_CONTEXT_MODEL: ${PHOTO_CONTEXT_MODEL:-ollama_chat/qwen3-vl:4b-instruct-q4_K_M}
+    volumes: ["./infra/litellm/config.yaml:/app/7book.yaml:ro"]
+    restart: unless-stopped
   authentik:
     image: ghcr.io/goauthentik/server:2026.11.0@sha256:2621c13c611ef730d1c8bbc807bd4d7e2e786738347352f1c9cc05dcbd005398
     command: server
@@ -111,7 +165,8 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       image: {condition: service_healthy}
-      redis: {condition: service_started}
+      kafka: {condition: service_healthy}
+      litellm: {condition: service_started}
     restart: unless-stopped
     stop_grace_period: 30s
   renderer:
@@ -129,6 +184,7 @@ services:
     image: 7book-image:local
     build: {context: ., dockerfile: infra/image.Dockerfile}
     environment:
+      <<: *blob-env
       STORAGE_ROOT: /data
       HF_HOME: /models
       HF_HUB_OFFLINE: "1"
@@ -184,6 +240,7 @@ volumes:
   auth_database:
   auth_data:
   redis:
+  kafka_data:
   storage:
   embeddings:
   ollama:

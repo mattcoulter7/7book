@@ -1,6 +1,7 @@
 import { pool, type Tx } from "@7book/db";
 
-export type IngestionTask = { id: string; kind: "complete" | "prepare" | "group" | "vision" | "embedding" | "story" | "export"; attempt: number; lease_token: string; payload: unknown };
+export type IngestionTask = { id: string; kind: "complete" | "prepare" | "group" | "vision" | "embedding" | "story" | "suggest" | "export";
+  attempt: number; max_attempts: number; input_key: string; lease_token: string; payload: unknown };
 
 export async function lockIngestionTask(tx: Tx, task: IngestionTask) {
   const result = await tx.query(`SELECT 1 FROM processing_task WHERE id=$1 AND state='running' AND lease_token=$2 FOR UPDATE`,

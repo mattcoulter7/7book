@@ -2,10 +2,12 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { InlineField, MemoryChips, MemoryStory, memorySave } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
-import { useWorkspace, workspaceRequest } from "./workspace-client";
+import { useWorkspace } from "./workspace-client";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 const dimensionLabels = { impact: "Visual impact", composition: "Composition", lightColour: "Light & colour",
@@ -32,70 +34,12 @@ function Score({ photo }: { photo: MemoryPhoto }) {
   </details>;
 }
 
-function StoryDraft({ detail, busy, run }: { detail: Detail; busy: boolean; run: (input: unknown) => void }) {
-  const draft = detail.draft;
-  const [context, setContext] = useState(draft?.context ?? "");
-  const [guided, setGuided] = useState(false);
-  const [step, setStep] = useState(0);
-  const questions = ["What do you remember most?", "Who was with you, if you’d like to say?", "What small detail would you like to keep?"];
-  const [answers, setAnswers] = useState(["", "", ""]);
-  const revision = detail.memory.revision;
-  const request = () => run({ op: "request", revision, context: [...answers, context].filter(Boolean).join("\n").slice(0, 2600) });
-  return <details className="story-draft" open={draft?.state === "pending" || draft?.state === "ready" || undefined}>
-    <summary>Write with AI</summary>
-    <p>7book uses the local model and selected photo observations to draft a story for you to review.</p>
-    <label>What would you like to remember?<textarea rows={3} maxLength={1800} value={context} onChange={(event) => setContext(event.target.value)} /></label>
-    <div className="photo-actions">
-      <button type="button" className="quiet" disabled={busy} onClick={() => setGuided(!guided)}>{guided ? "Stop questions" : "Tell me a little more"}</button>
-      <button type="button" disabled={busy || draft?.state === "pending"} onClick={request}>{draft ? "Regenerate draft" : "Just draft it"}</button>
-    </div>
-    {guided && <div className="interview form-stack">
-      <label>{questions[step]}<textarea rows={2} maxLength={250} value={answers[step]}
-        onChange={(event) => setAnswers(answers.map((answer, index) => index === step ? event.target.value : answer))} /></label>
-      <div className="photo-actions">
-        <button className="quiet" type="button" disabled={step === 0} onClick={() => setStep(step - 1)}>Previous question</button>
-        <button className="quiet" type="button" onClick={() => step === questions.length - 1 ? setGuided(false) : setStep(step + 1)}
-          >{step === questions.length - 1 ? "Finish questions" : answers[step] ? "Next question" : "Skip question"}</button>
-        <button className="quiet" type="button" onClick={() => { setAnswers(["", "", ""]); setStep(0); }}>Clear answers</button>
-      </div>
-    </div>}
-    {draft?.state === "pending" && <p role="status">Drafting on the local model. You can keep editing.</p>}
-    {draft?.state === "failed" && <p role="status">The local draft could not finish. Try again or write in the story fields.</p>}
-    {draft?.state === "applied" && <p role="status">Draft applied.</p>}
-    {draft?.state === "ready" && draft.output && <DraftFields key={draft.id} draft={draft.output} busy={busy}
-      stale={draft.revision !== revision} run={(fields) => run({ op: "apply", revision, draft: draft.id, ...fields })} />}
-    {draft && <button className="quiet" type="button" disabled={busy} onClick={() => {
-      run({ op: "discard", draft: draft.id }); setContext(""); setAnswers(["", "", ""]);
-    }}>{draft.state === "pending" ? "Cancel draft" : "Discard draft and answers"}</button>}
-  </details>;
-}
-
-function DraftFields({ draft, busy, stale, run }: {
-  draft: NonNullable<NonNullable<Detail["draft"]>["output"]>; busy: boolean; stale: boolean;
-  run: (input: { title?: string; description?: string }) => void;
-}) {
-  const [title, setTitle] = useState(draft.title);
-  const [description, setDescription] = useState(draft.description);
-  return <div className="form-stack draft-fields">
-    {stale && <p role="status">The memory changed while this draft was running. Compare it with your current story before applying it.</p>}
-    <label>Draft title<input maxLength={70} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label>Draft description<textarea maxLength={600} rows={4} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
-    {draft.uncertainties?.map((item, index) => <small key={index}>{item}</small>)}
-    <div className="photo-actions">
-      <button type="button" className="quiet" disabled={busy || !title.trim()} onClick={() => run({ title })}>Apply title</button>
-      <button type="button" className="quiet" disabled={busy || !description.trim()} onClick={() => run({ description })}>Apply description</button>
-      <button type="button" disabled={busy || !title.trim() || !description.trim()} onClick={() => run({ title, description })}>Apply both</button>
-    </div>
-  </div>;
-}
-
 export function MemoryEditor({ project, initial, memories, returnPage }: {
   project: string; initial: Detail; memories: Awaited<ReturnType<typeof listMemories>>["memories"]; returnPage?: string;
 }) {
   const { memory, photos, suggestion } = initial;
   const [draftPicks, setDraftPicks] = useState<{ picks: Pick[]; hero: string | null; revision: number } | null>(null);
-  const [storyRevision, setStoryRevision] = useState<number | null>(null);
-  const storyForm = useRef<HTMLFormElement>(null);
+  const router = useRouter();
   const [sort, setSort] = useState("added");
   const [replacement, setReplacement] = useState("");
   const [compare, setCompare] = useState<string[]>([]);
@@ -106,6 +50,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const selection = draftPicks ?? (memory.selection_accepted ? baseline : { ...baseline, picks: suggestion.picks, hero: suggestion.hero });
   const hero = photos.find((photo) => photo.id === selection.hero);
   const suggestionsChanged = JSON.stringify(initial.picks) !== JSON.stringify(suggestion.picks);
+  const stackGroups = Array.from(Map.groupBy(photos, (photo) => photo.stack).values()).filter((group) => group.length > 1);
   const ordered = sort === "score" ? [...photos].sort((a, b) => (b.assessment?.score ?? -1) - (a.assessment?.score ?? -1)) : photos;
   const path = `/projects/${project}`;
   const back = returnPage ? path + "?view=book&page=" + encodeURIComponent(returnPage) : path + "?view=memories#memory-" + memory.id;
@@ -113,12 +58,6 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const dropped = initial.picks.filter((pick) => !suggestion.picks.some((proposed) => proposed.asset === pick.asset));
   const photoName = (id: string) => photos.find((photo) => photo.id === id)?.name ?? "Photo";
 
-  useEffect(() => {
-    document.getElementById("memory-edit-title")?.focus({ preventScroll: true });
-  }, []);
-  useEffect(() => {
-    if (storyRevision === null) storyForm.current?.reset();
-  }, [memory.revision, storyRevision]);
 
   function change(picks: Pick[], preferred = selection.hero) {
     setDraftPicks({ picks, hero: picks.some((pick) => pick.asset === preferred) ? preferred : picks[0]?.asset ?? null, revision: selection.revision });
@@ -140,19 +79,6 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   function edit(input: unknown, message: string, after?: () => void) {
     void mutate({ type: "memory", memory: memory.id, input }, () => { setNotice(message); after?.(); });
   }
-  function saveStory(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const latitude = form.get("latitude");
-    const longitude = form.get("longitude");
-    if (Boolean(latitude) !== Boolean(longitude)) { setNotice("Enter both map coordinates or leave them blank."); return; }
-    edit({ op: "story", fields: {
-      revision: storyRevision ?? memory.revision, title: form.get("title"), description: form.get("description"),
-      startDate: form.get("startDate") || null, endDate: form.get("endDate") || null, location: form.get("location"),
-      included: form.has("included"), position: Number(form.get("position")),
-      locationConfirmed: form.has("locationConfirmed"), coordinates: latitude && longitude ? { latitude: Number(latitude), longitude: Number(longitude) } : null,
-    } }, "Story saved.", () => setStoryRevision(null));
-  }
   function move(merge = false) {
     if (moving && compare.length) edit({ op: "move", revision: memory.revision, assets: compare, to: moving === "new" ? null : moving, merge },
       merge ? "Photos merged. The source story is still available in Memories." : "Photos moved.", () => { setCompare([]); setMoving(""); });
@@ -162,8 +88,9 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     <div className="photo-actions"><Link className="quiet" href={back}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link></div>
     <section className={`memory-hero accent-${memory.accent % 4}`}>
       {hero && <Image src={`/api/photos/${hero.id}/preview`} width={1100} height={520} alt={hero.name} priority unoptimized />}
-      <div><h2 tabIndex={-1} id="memory-edit-title">{memory.title}</h2>
-        <p>{[memory.start_date, memory.location].filter(Boolean).join(" · ")}</p>
+      <div><InlineField kind="title" value={memory.title} revision={memory.revision} storageKey={`7book-draft-${memory.id}-title`}
+        save={async (text, expected) => { const next = await memorySave(project, memory.id, "title")(text, expected); router.refresh(); return next; }} />
+        <MemoryChips project={project} detail={initial} />
         <span className="pill">{selection.picks.length}/7 photos</span></div>
     </section>
     <section className="workspace-section">
@@ -204,6 +131,22 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
           <button className="quiet" type="button" aria-label={"Move " + photoName(pick.asset) + " later"} disabled={index === selection.picks.length - 1} onClick={() => reorder(index, 1)}>→</button>
         </div>
       </li>)}</ol>}
+      {stackGroups.length > 0 && <div className="stack-groups"><h3>Similar shots</h3>
+        {stackGroups.map((group) => <details key={group[0].stack} className="stack-card">
+          <summary><span className="stack-cover"><Image src={`/api/photos/${group[0].id}/thumbnail`} alt="" width={68} height={52} unoptimized /></span>
+            {group.length} similar shots</summary>
+          <div className="board-strip">{group.map((photo) => <div key={photo.id} className="stack-option">
+            <Image src={`/api/photos/${photo.id}/thumbnail`} alt={photo.name} width={160} height={120} unoptimized loading="lazy" />
+            <Score photo={photo} />
+            {selection.picks.some((pick) => pick.asset === photo.id)
+              ? <strong>Keeper</strong>
+              : <button className="quiet" type="button" disabled={photo.excluded} onClick={() => choose(photo.id)}>Choose keeper</button>}
+            <button className="quiet" type="button" disabled={busy} onClick={() => edit({
+              op: "stackGroup", revision: memory.revision, asset: photo.id, destination: null,
+            }, "Photo moved out of the stack.", () => setDraftPicks(null))}>Split out</button>
+          </div>)}</div>
+        </details>)}
+      </div>}
       <ul className="photo-grid editor-grid">{ordered.map((photo) => {
         const pick = selection.picks.find((item) => item.asset === photo.id);
         const stackSize = photos.filter((item) => item.stack === photo.stack).length;
@@ -236,8 +179,6 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
               {!pick && <button className="quiet" type="button" disabled={busy} onClick={() => edit({
                 op: "exclude", revision: memory.revision, asset: photo.id, excluded: !photo.excluded,
               }, photo.excluded ? "Photo restored." : "Photo excluded.")}>{photo.excluded ? "Restore photo" : "Exclude photo"}</button>}
-              {!photo.assessment && photo.visionState !== "pending" && photo.visionState !== "running" &&
-                <button className="quiet" type="button" disabled={busy} onClick={() => void mutate({ type: "analysis", asset: photo.id, mode: "rate" })}>Rate with 7book score</button>}
             </details>
           </div>
         </li>;
@@ -246,9 +187,12 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         {compare.length === 2 && <div className="comparison">{compare.map((id) => <Image key={id} src={`/api/photos/${id}/preview`}
           width={540} height={390} alt={photoName(id)} unoptimized />)}</div>}
         <div className="photo-actions">
-          {compare.length === 2 && [true, false].map((together) => <button type="button" className="quiet" key={String(together)} disabled={busy}
-            onClick={() => edit({ op: "stack", revision: memory.revision, left: compare[0], right: compare[1], together }, "Stack correction saved.", () => setCompare([]))}
-            >{together ? "Same shot stack" : "Different shots"}</button>)}
+          {compare.length === 2 && <><button type="button" className="quiet" disabled={busy}
+            onClick={() => edit({ op: "stackGroup", revision: memory.revision, asset: compare[0], destination: compare[1] }, "Stacks merged.", () => setCompare([]))}
+            >Merge stacks</button>
+            <button type="button" className="quiet" disabled={busy}
+              onClick={() => edit({ op: "stack", revision: memory.revision, left: compare[0], right: compare[1], together: false }, "Shots separated.", () => setCompare([]))}
+            >Different shots</button></>}
           <label>Move {compare.length} photos to <select value={moving} onChange={(event) => setMoving(event.target.value)}>
             <option value="">Choose memory</option><option value="new">New memory</option>
             {memories.filter((item) => item.id !== memory.id).map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
@@ -259,46 +203,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </div>
       </div>}
     </section>
-    <section className="workspace-section story-section">
-      <h2>Memory story</h2>
-      <form ref={storyForm}
-        className="form-stack" onSubmit={saveStory} onChange={() => setStoryRevision(storyRevision ?? memory.revision)}>
-        <label>Title<input name="title" defaultValue={memory.title} required maxLength={70} /></label>
-        <label>Description<textarea name="description" defaultValue={memory.description} rows={5} maxLength={600} /></label>
-        <div className="comparison">
-          <label>First day<input name="startDate" type="date" defaultValue={memory.start_date ?? ""} /></label>
-          <label>Last day<input name="endDate" type="date" defaultValue={memory.end_date ?? ""} /></label>
-          <label>Location label<input name="location" defaultValue={memory.location} maxLength={100} placeholder="Leave blank if unknown" /></label>
-          <label>Book order<input name="position" type="number" min={1} max={100000} defaultValue={memory.position} required /></label>
-        </div>
-        <details><summary>Map coordinates</summary>
-          <div className="comparison">
-            <label>Latitude<input name="latitude" type="number" min="-90" max="90" step="any" defaultValue={memory.latitude ?? ""} /></label>
-            <label>Longitude<input name="longitude" type="number" min="-180" max="180" step="any" defaultValue={memory.longitude ?? ""} /></label>
-          </div>
-        </details>
-        <label><input type="checkbox" name="locationConfirmed" defaultChecked={memory.location_confirmed} /> Confirm this place or mark it unknown</label>
-        <label><input type="checkbox" name="included" defaultChecked={memory.included} /> Include this memory in the book</label>
-        <div className="photo-actions">
-          <button disabled={busy}>Save story</button>
-          <button className="quiet" type="button" onClick={async () => {
-            if (!storyForm.current) return;
-            const form = new FormData(storyForm.current);
-            try {
-              await workspaceRequest(project, { type: "textFit", memory: memory.id, input: {
-                title: form.get("title"), description: form.get("description"), location: form.get("location"),
-                start: form.get("startDate") || null, end: form.get("endDate") || null, picks: selection.picks.length,
-              } });
-              setNotice("This story fits the spread.");
-            } catch (error) { setNotice(error instanceof Error ? error.message : "Could not check the text."); }
-          }}>Check text fit</button>
-        </div>
-      </form>
-      <StoryDraft detail={initial} busy={busy} run={(input) => {
-        void mutate({ type: "story", memory: memory.id, input }, () => setStoryRevision(null));
-      }} />
-      <p className="field-help">Open the book preview to verify text fit and print resolution.</p>
-    </section>
+    <MemoryStory project={project} detail={initial} />
     <div className="editor-footer">
       <Link className="quiet" href={back}>Return</Link>
       <button type="button" disabled={busy || (!draftPicks && memory.selection_accepted)} onClick={() => edit({ op: "selection", fields: {

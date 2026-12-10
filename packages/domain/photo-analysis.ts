@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, ratePhoto, rubric } from "@7book/ai/editorial";
+import { editorialVersion, legacyEditorialVersion, legacyRubric, ratePhoto, rubric } from "@7book/ai/editorial";
 import { BookError, id } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
-import { storagePath } from "@7book/storage";
+import { readBlob } from "@7book/storage";
+import { buffer } from "node:stream/consumers";
+import { queueComparisons } from "./comparison";
 import { lockIngestionTask, finishIngestionTask, type IngestionTask } from "./task-state";
 
 type Stage = "vision" | "embedding";
@@ -20,13 +22,16 @@ export async function queueAnalysis(tx: Tx, asset: string, checksum: string, sta
 
 export async function runPhotoAnalysis(task: IngestionTask, stage: Stage) {
   const { asset, checksum } = payload.parse(task.payload);
+  const legacy = stage === "vision" && task.input_key.includes(":" + legacyEditorialVersion + ":");
+  const kind = legacy ? legacyRubric : rubric;
+  const modelVersion = legacy ? legacyEditorialVersion : editorialVersion;
   const { rows: [file] } = await pool.query<{ storage_key: string; cached: boolean }>(`SELECT d.storage_key,
     CASE WHEN $4='vision' THEN EXISTS (SELECT 1 FROM asset_analysis WHERE asset=a.id AND kind=$5 AND version=$6 AND input_checksum=d.checksum)
     ELSE EXISTS (SELECT 1 FROM asset_embedding WHERE asset=a.id AND space=$7 AND preprocess_version=$3 AND input_checksum=d.checksum)
     END AS cached
     FROM asset_derivative d JOIN asset a ON a.id=d.asset
     WHERE a.id=$1 AND a.deleted_at IS NULL AND d.purpose='analysis' AND d.checksum=$2 AND d.preprocess_version=$3`,
-  [asset, checksum, lock.preprocessingVersion, stage, rubric, editorialVersion, embeddingSpace]);
+  [asset, checksum, lock.preprocessingVersion, stage, kind, modelVersion, embeddingSpace]);
   if (!file || file.cached) return transaction((tx) => finishIngestionTask(tx, task));
   if (stage === "embedding") {
     const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
@@ -43,11 +48,12 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage) {
       await finishIngestionTask(tx, task);
     });
   } else {
-    const { assessment, elapsedMs } = await ratePhoto(storagePath(file.storage_key));
+    const { assessment, elapsedMs } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy);
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
-        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [asset, rubric, editorialVersion, checksum, assessment, elapsedMs]);
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [asset, kind, modelVersion, checksum, assessment, elapsedMs]);
+      if (!legacy) await queueComparisons(tx, asset, assessment.score);
       await finishIngestionTask(tx, task);
     });
   }

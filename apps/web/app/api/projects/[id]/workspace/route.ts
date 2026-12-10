@@ -8,9 +8,11 @@ import { retryPhoto } from "@7book/domain/photo-analysis";
 import { getProject, previewTimezone, saveProjectTimezone } from "@7book/domain/projects";
 import { editStory, storyAction } from "@7book/domain/stories";
 import { checkStoryFit } from "@7book/book/layout";
+import { boardAction, editBoard } from "@7book/domain/board";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("board"), input: boardAction }),
   z.object({ type: z.literal("assign"), input: z.unknown() }),
   z.object({ type: z.literal("memory"), memory: id, input: editMemorySchema }),
   z.object({ type: z.literal("story"), memory: id, input: storyAction }),
@@ -69,6 +71,7 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));
     if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });
     if (data.type === "textFit") {
       if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
@@ -77,8 +80,8 @@ export async function POST(request: Request, { params }: Context) {
       checkStoryFit({ id: data.memory, title: title || "Untitled memory", description, location, dates }, picks);
       return Response.json({ ok: true });
     }
-    if (data.type === "memory") await editMemory(user.id, project, data.memory, data.input);
-    if (data.type === "story") await editStory(user.id, project, data.memory, data.input);
+    if (data.type === "memory") return Response.json(await editMemory(user.id, project, data.memory, data.input));
+    if (data.type === "story") return Response.json(await editStory(user.id, project, data.memory, data.input) ?? { ok: true });
     if (data.type === "book") return Response.json({ job: await editBook(user.id, project, data.input) });
     if (data.type === "library") {
       const { input } = data;

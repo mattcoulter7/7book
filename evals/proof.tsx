@@ -27,7 +27,10 @@ async function proof() {
     "The long way down to the little beach at the far end", "Look back at the cliffs", "One last swim"].map((title, index) => ({
     ...base, id: `memory-${index}`, title, accent: index % 4, hero: photos[index % 2].id, photos: photos.slice(0, index + 1),
   }));
-  stories[3].coordinates = { latitude: -23.55, longitude: -46.63 };
+  stories[3].coordinates = { latitude: -37.814, longitude: 144.963 };
+  stories[3].location = "Melbourne";
+  stories[4].coordinates = { latitude: -37.868, longitude: 144.98 };
+  stories[4].location = "St Kilda";
   stories[4].description = "We took the coast path back to the beach and sat on the warm rocks until the tide came in. Someone had packed a spare towel and biscuits. I can still hear the waves slipping between the stones. After the walk we stopped just long enough to look back at the cliffs.";
   if (includeApollo) {
     stories[0] = { ...stories[0], title: "Apollo 11", dates: "20 July 1969", location: "Sea of Tranquility",

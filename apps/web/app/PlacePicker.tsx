@@ -1,0 +1,109 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { Map as MapInstance, Marker as MapMarker, StyleSpecification } from "maplibre-gl";
+
+type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number };
+type Point = { latitude: number; longitude: number };
+type SearchResult = Point & { placeLabel: string };
+let protocol: { tile: (...args: never[]) => unknown } | undefined;
+
+export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (value: PlaceValue) => void }) {
+  const [label, setLabel] = useState(initial?.placeLabel ?? "");
+  const [chosen, setChosen] = useState<Point | null>(initial?.latitude === undefined || initial.longitude === undefined
+    ? null : { latitude: initial.latitude, longitude: initial.longitude });
+  const [matches, setMatches] = useState<SearchResult[]>([]);
+  const [issue, setIssue] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [search, setSearch] = useState("");
+  const container = useRef<HTMLDivElement>(null);
+  const map = useRef<MapInstance | null>(null);
+  const marker = useRef<MapMarker | null>(null);
+  const Marker = useRef<typeof import("maplibre-gl").Marker | null>(null);
+  const start = useRef(chosen);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    void (async () => {
+      try {
+        const [library, response] = await Promise.all([import("maplibre-gl"), fetch("/api/map", { signal: abort.signal })]);
+        if (!response.ok) throw new Error("Map unavailable");
+        const data = await response.json();
+        if (abort.signal.aborted || !container.current) return;
+        if (data.tiles && !protocol) {
+          const { Protocol } = await import("pmtiles");
+          if (abort.signal.aborted) return;
+          const handler = new Protocol();
+          library.addProtocol("pmtiles", handler.tile);
+          protocol = handler as unknown as typeof protocol;
+        }
+        Marker.current = library.Marker;
+        const startPoint = start.current;
+        const style: StyleSpecification = { version: 8, sources: {
+          world: { type: "geojson", data: data.world, attribution: "Natural Earth" },
+          victoria: { type: "geojson", data: data.local, attribution: data.attribution },
+          ...(data.tiles ? { regional: { type: "vector", url: "pmtiles://" + window.location.origin + "/api/map?tiles=1", attribution: "© OpenStreetMap contributors" } } : {}),
+        }, layers: [
+          { id: "water-colour", type: "background", paint: { "background-color": "#b9dfe5" } },
+          { id: "land", type: "fill", source: "world", paint: { "fill-color": "#c7ddc4" } },
+          { id: "vic-land", type: "fill", source: "victoria", filter: ["==", ["get", "kind"], "land"], paint: { "fill-color": "#d9e4cb" } },
+          { id: "vic-roads", type: "line", source: "victoria", filter: ["==", ["get", "kind"], "road"], minzoom: 9,
+            paint: { "line-color": "#fff8ee", "line-width": 1.6 } },
+          ...(data.tiles ? [
+            { id: "water", type: "fill" as const, source: "regional", "source-layer": "water", paint: { "fill-color": "#b9dfe5" } },
+            { id: "roads", type: "line" as const, source: "regional", "source-layer": "roads", minzoom: 9,
+              paint: { "line-color": "#fff8ee", "line-width": 1.4 } },
+          ] : []),
+        ] };
+        const instance = new library.Map({ container: container.current, style,
+          center: startPoint ? [startPoint.longitude, startPoint.latitude] : [144.963, -37.814], zoom: startPoint ? 11 : 9,
+          attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxZoom: 16 });
+        map.current = instance;
+        instance.addControl(new library.NavigationControl({ showCompass: false }), "top-right");
+        instance.on("click", (event) => setChosen({ longitude: event.lngLat.wrap().lng, latitude: event.lngLat.lat }));
+        instance.on("load", () => setLoaded(true));
+        instance.on("error", () => setIssue("Some map detail is unavailable. You can still use a place name."));
+      } catch {
+        if (!abort.signal.aborted) setIssue("The map couldn’t open. You can still use a place name.");
+      }
+    })();
+    return () => { abort.abort(); marker.current?.remove(); marker.current = null; map.current?.remove(); map.current = null; };
+  }, []);
+
+  useEffect(() => {
+    if (!loaded || !map.current || !Marker.current) return;
+    if (!chosen) { marker.current?.remove(); marker.current = null; return; }
+    if (!marker.current) {
+      marker.current = new Marker.current({ color: "#ba380a", draggable: true }).setLngLat([chosen.longitude, chosen.latitude]).addTo(map.current);
+      marker.current.on("dragend", () => {
+        const point = marker.current?.getLngLat().wrap();
+        if (point) setChosen({ longitude: point.lng, latitude: point.lat });
+      });
+    } else marker.current.setLngLat([chosen.longitude, chosen.latitude]);
+  }, [chosen, loaded]);
+
+  useEffect(() => {
+    if (search.trim().length < 2) { setMatches([]); return; }
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch("/api/map?q=" + encodeURIComponent(search), { signal: abort.signal }).then(async (response) => {
+        if (response.ok) setMatches(await response.json());
+      }).catch(() => {});
+    }, 250);
+    return () => { abort.abort(); window.clearTimeout(timer); };
+  }, [search]);
+
+  return <div className="place-picker">
+    <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Try Melbourne or Fitzroy" /></label>
+    {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={item.placeLabel} type="button" className="quiet"
+      onClick={() => { setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]); map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: 11 }); }}>{item.placeLabel}</button>)}</div>}
+    <div ref={container} className="interactive-map" aria-label="Click the map to place a pin. Use place search as a keyboard alternative." />
+    {issue && <p>{issue}</p>}
+    <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={chosen ? "Name this spot" : "Add a place name"} /></label>
+    <div className="photo-actions">
+      <button type="button" disabled={!label.trim() && !chosen} onClick={() => save({ placeLabel: label.trim(), ...chosen })}>Save place</button>
+      {chosen && <button type="button" className="quiet" onClick={() => setChosen(null)}>Remove pin</button>}
+      <button type="button" className="quiet" onClick={() => save({ placeLabel: "" })}>Leave unknown</button>
+    </div>
+  </div>;
+}

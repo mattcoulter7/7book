@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, rubric } from "@7book/ai/editorial";
+import { editorialVersion, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
@@ -10,7 +10,7 @@ import type { AssetGeometry, Story } from "../../packages/book/types";
 import { lockProject, touchBook } from "./memories";
 
 type Book = { id: string; title: string; revision: number; map: boolean; cover_asset: string | null; cover_focal_x: number; cover_focal_y: number };
-type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean };
+type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
 const focal = z.number().min(0).max(1);
 export const bookAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("map"), revision, enabled: z.boolean() }),
@@ -19,10 +19,12 @@ export const bookAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("retryExport"), job: id }),
 ]);
 
-export function suggestCover<T extends AssetGeometry & { score: number | null }>(photos: T[], heroes: (string | null)[]) {
+export function suggestCover<T extends AssetGeometry & { score: number | null; ratingKind?: string | null; uncertainty?: string | null }>(photos: T[], heroes: (string | null)[]) {
   const suitability = (p: T) => Math.min(p.width / p.height / (315 / 514), (315 / 514) / (p.width / p.height));
-  const rated = photos.filter((photo) => photo.score !== null).sort((a, b) =>
-    b.score! - a.score! || suitability(b) - suitability(a));
+  const modern = photos.some((photo) => photo.ratingKind === rubric && photo.score !== null);
+  const value = (photo: T) => photo.score! + (modern ? suitability(photo) * 6 - (photo.uncertainty === "high" ? 3 : 0) : 0);
+  const rated = photos.filter((photo) => photo.score !== null && (!modern || photo.ratingKind === rubric)).sort((a, b) =>
+    value(b) - value(a) || suitability(b) - suitability(a));
   return rated[0] ?? photos.find((photo) => photo.id === heroes.find(Boolean)) ?? photos[0];
 }
 
@@ -37,15 +39,17 @@ async function loadBook(tx: Tx, owner: string, project: string) {
     FROM memory WHERE project=$1 AND included ORDER BY position,start_date NULLS LAST,id`, [project]);
   const { rows: photos } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
     ma.focal_x AS "focalX",ma.focal_y AS "focalY",(aa.result->>'score')::int AS score,
+    aa.kind AS "ratingKind",aa.result->>'uncertainty' AS uncertainty,
     EXISTS (SELECT 1 FROM asset_embedding ae WHERE ae.asset=a.id AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum AND ae.space=$6) AS embedding
     FROM selection_item s JOIN memory m ON m.id=s.memory AND m.project=$1 AND m.included AND m.selection_accepted
     JOIN memory_asset ma ON ma.memory=s.memory AND ma.asset=s.asset AND NOT ma.excluded
     JOIN project_asset pa ON pa.project=m.project AND pa.asset=s.asset AND pa.included
     JOIN asset a ON a.id=s.asset AND a.owner=$2 AND a.state='ready' AND a.deleted_at IS NULL
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
-    LEFT JOIN asset_analysis aa ON aa.asset=a.id AND aa.kind=$3 AND aa.version=$4 AND aa.input_checksum=d.checksum
+    LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
+      AND ((r.kind=$3 AND r.version=$4) OR (r.kind=$7 AND r.version=$8)) ORDER BY (r.kind=$3) DESC LIMIT 1) aa ON true
     ORDER BY m.position,m.start_date NULLS LAST,m.id,s.position`, [project, owner, rubric, editorialVersion, lock.preprocessingVersion,
-      embeddingSpace]);
+      embeddingSpace, legacyRubric, legacyEditorialVersion]);
   const grouped = Map.groupBy(photos, (photo) => photo.memory);
   const stories = memories.map((memory) => ({ ...memory, photos: grouped.get(memory.id) ?? [] }));
   const suggested = suggestCover(photos, memories.map((memory) => memory.hero));

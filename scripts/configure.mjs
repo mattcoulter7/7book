@@ -8,6 +8,7 @@ const rounds = 1_000_000;
 const config = {
   APP_DB_PASSWORD: random(), AUTH_DB_PASSWORD: random(), AUTHENTIK_SECRET_KEY: random(),
   AUTH_CLIENT_SECRET: random(), BETTER_AUTH_SECRET: random(),
+  LITELLM_KEY: "sk-" + random(),
   AUTHENTIK_BOOTSTRAP_TOKEN: random(),
   AUTHENTIK_BOOTSTRAP_PASSWORD_HASH: "pbkdf2_sha256$" + rounds + "$" + salt + "$" +
     pbkdf2Sync(recovery, salt, rounds, 32, "sha256").toString("base64"),

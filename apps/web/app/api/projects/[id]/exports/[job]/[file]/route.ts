@@ -13,5 +13,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     WHERE project=$1 AND id=$2 AND owner=$3 AND state='done' AND artifact IS NOT NULL AND expires_at>now()`, [project, job, user.id]);
   if (!record || (page && Number(page[1]) > record.artifact.pages)) return new Response(null, { status: 404 });
   const mime = file.endsWith(".zip") ? "application/zip" : file.endsWith(".png") ? "image/png" : "application/pdf";
-  return fileResponse(record.artifact.key + "/" + file, mime, file).catch(() => new Response(null, { status: 404 }));
+  return fileResponse(record.artifact.key + "/" + file, mime, file, false, request).catch(() => new Response(null, { status: 404 }));
 }
+export const HEAD = GET;

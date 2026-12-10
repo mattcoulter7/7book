@@ -9,9 +9,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const asset = id.safeParse((await params).id);
     if (!asset.success) return new Response(null, { status: 404 });
     const thumbnail = await findPhotoThumbnail(user.id, asset.data);
-    return thumbnail ? await fileResponse(thumbnail, "image/jpeg") : new Response(null, { status: 404 });
+    return thumbnail ? await fileResponse(thumbnail, "image/jpeg", undefined, false, request) : new Response(null, { status: 404 });
   } catch (error) {
     const status = error instanceof BookError ? error.status : (error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 500;
     return new Response(null, { status, headers: { "Cache-Control": "private, no-store" } });
   }
 }
+export const HEAD = GET;

@@ -1,6 +1,4 @@
-import { geoNaturalEarth1, geoPath } from "d3-geo";
-import { feature } from "topojson-client";
-import land from "world-atlas/land-110m.json";
+import { regionalMap } from "./regional-map";
 import { BookError } from "../contracts";
 import { lineMetrics, measure } from "./fonts";
 import { ACCENTS, HEIGHT, INK, PAPER, STYLE, WIDTH, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
@@ -144,19 +142,25 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
 }
 
 function mapSpread(stories: Story[]): Page[] {
-  const left = blank(2, "Memory map", "#e4efeb");
-  const right = blank(3, "Places in this book", "#e4efeb");
-  left.text.push({ x: 42, y: 75, size: 36, font: "title", text: "Places we remember" });
-  right.text.push({ x: 48, y: 75, size: 34, font: "title", text: "Memory map" });
-  const projection = geoNaturalEarth1().scale(125).translate([360, 302]);
-  const topology = land as unknown as Parameters<typeof feature>[0];
-  const geography = feature(topology, "land") as unknown as Parameters<ReturnType<typeof geoPath>>[0];
-  left.paths = [{ path: geoPath(projection)(geography) ?? "", fill: "#aac8ad", stroke: "#f5faf5" }];
-  left.dots = [];
+  const left = blank(2, "Memory map", "#e5efe4");
+  const right = blank(3, "Places in this book", "#e5efe4");
   const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1, label: story.location }] : []);
+  const map = regionalMap(mapped);
+  left.text.push({ x: 42, y: 75, size: 36, font: "title", text: map?.local && map.width < 2 ? "Around Melbourne" : "Places we remember" });
+  right.text.push({ x: 48, y: 75, size: 34, font: "title", text: "Memory map" });
+  if (!map) {
+    left.text.push({ x: 42, y: 175, size: 17, font: "body", text: "There are no confirmed map locations in this book yet." });
+    right.text.push({ x: 48, y: 120, size: 13, font: "body", text: "Locations can be added from a memory’s place chip." });
+    return [left, right];
+  }
+  left.rectangles.push({ x: 42, y: 101, w: 636, h: 392, fill: "#b9dfe5" });
+  left.mapSource = { version: map.source, bounds: map.bounds };
+  left.paths = map.shapes;
+  left.dots = [];
+  for (const place of map.labels) left.text.push({ x: place.x, y: place.y, size: 9, font: "body", text: place.name });
   const markers: { x: number; y: number; ids: number[] }[] = [];
   for (const item of mapped) {
-    const coordinate = projection([item.longitude, item.latitude]);
+    const coordinate = map.project(item);
     if (!coordinate) continue;
     const [x, y] = coordinate;
     const overlap = markers.find((marker) => Math.hypot(marker.x - x, marker.y - y) < 18);
@@ -185,7 +189,26 @@ function mapSpread(stories: Story[]): Page[] {
   if (groups.length > entries.length) {
     right.text.push({ x: 48, y: 489, size: 11, font: "body", text: (groups.length - entries.length) + " additional locations plotted" });
   }
-  left.text.push({ x: 42, y: 525, size: 10, font: "body", text: "Map data from Natural Earth" });
+  const nearby = mapped.filter((item) => item.longitude > 144.72 && item.longitude < 145.24 && item.latitude > -38.08 && item.latitude < -37.62);
+  if (map.width > 18 && nearby.length > 1) {
+    const inset = regionalMap(nearby, { x: 453, y: 306, w: 214, h: 177 });
+    if (inset) {
+      left.paths.push({ path: "M448,289 H673 V488 H448 Z", fill: PAPER, stroke: INK },
+        { path: "M453,306 H667 V483 H453 Z", fill: "#b9dfe5" }, ...inset.shapes);
+      left.text.push({ x: 455, y: 302, size: 9, font: "body", text: "Melbourne detail" });
+      for (const item of nearby) {
+        const local = inset.project(item);
+        if (local) {
+          left.dots.push({ x: local[0], y: local[1], r: 6, color: INK });
+          left.text.push({ x: local[0] - 2, y: local[1] + 2, size: 6, font: "body", text: String(item.index), color: PAPER });
+        }
+      }
+    }
+  }
+  left.text.push({ x: 42, y: 525, size: 10, font: "body", text: map.attribution });
+  if (!map.local && map.width < 4) {
+    left.text.push({ x: 42, y: 545, size: 10, font: "body", text: "Regional street detail is unavailable for this area." });
+  }
   return [left, right];
 }
 

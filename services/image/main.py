@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel
+from . import blobs
 
 if os.name != "nt":
     import resource
@@ -55,8 +56,10 @@ def extract_metadata(path, image):
     if tool:
         try:
             values = json.loads(subprocess.check_output(
-                [tool, "-json", "-G1", "-n", "-EXIF:all", "-XMP:all", "-Composite:GPSLatitude",
-                 "-Composite:GPSLongitude", str(path)], timeout=20, stderr=subprocess.DEVNULL
+                [tool, "-json", "-G1", "-n", "-EXIF:all", "-XMP:all", "-IPTC:DateCreated", "-IPTC:TimeCreated",
+                 "-Keys:CreationDate", "-QuickTime:CreateDate", "-PNG:CreationTime",
+                 "-Composite:GPSLatitude", "-Composite:GPSLongitude", "-Composite:GPSDateTime",
+                 str(path)], timeout=20, stderr=subprocess.DEVNULL
             ))[0]
             values.pop("SourceFile", None)
             return values
@@ -66,7 +69,8 @@ def extract_metadata(path, image):
     tags = exif.get_ifd(ExifTags.IFD.Exif)
     gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
     raw = {}
-    for name, tag in (("DateTimeOriginal", 36867), ("OffsetTimeOriginal", 36881), ("SubSecTimeOriginal", 37521)):
+    for name, tag in (("DateTimeOriginal", 36867), ("OffsetTimeOriginal", 36881), ("SubSecTimeOriginal", 37521),
+                      ("CreateDate", 36868), ("OffsetTimeDigitized", 36882)):
         value = tags.get(tag, exif.get(tag))
         if value is not None:
             raw["ExifIFD:" + name] = str(value)
@@ -116,6 +120,7 @@ def derivative(image, prefix, kind, size=None):
         temporary.unlink(missing_ok=True)
     with target.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    blobs.publish(key, target, checksum)
     return {"key": key, "width": result.width, "height": result.height, "checksum": checksum}
 
 
@@ -170,8 +175,7 @@ def health():
 def process(request: ImageRequest):
     start = time.perf_counter()
     try:
-        original = storage_path(request.original)
-        with Image.open(original) as raw:
+        with blobs.source(request.original, storage_path(request.original)) as original, Image.open(original) as raw:
             if raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
                 raise ValueError("Photo exceeds the 100 megapixel limit")
             if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1:
@@ -191,6 +195,8 @@ def process(request: ImageRequest):
         )}
         return {"metadata": metadata, "width": image.width, "height": image.height, "mime": mime,
                 "derivatives": files, "technical": technical(image)}
+    except blobs.BlobUnavailable as error:
+        raise HTTPException(503, "Private photo storage is temporarily unavailable") from error
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as error:
         code = 503 if request.operation == "embedding" else 422
         info = str(error) if isinstance(error, ValueError) else "The photo or required local model could not be opened"

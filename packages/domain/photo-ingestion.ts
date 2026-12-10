@@ -8,12 +8,14 @@ import { immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
+import { normalizeMetadata } from "@7book/clustering/metadata";
+import { directoryName, reconcileSidecars } from "./metadata";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 
 export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
-  upload: string; project: string; owner: string; batch: string; name: string; bytes: number;
+  upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string;
 }) {
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
@@ -25,8 +27,8 @@ export async function registerPhotoUpload(input: {
       SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2
       ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL RETURNING id`, [input.project, input.owner, input.batch]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [input.upload, input.owner, input.project, batch.id, input.name, input.bytes]);
+    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [input.upload, input.owner, input.project, batch.id, input.name, input.bytes, input.relative ? directoryName(input.relative, input.name) : ""]);
     // Persist reconciliation before accepting any bytes. A lost last PATCH still gets processed.
     await tx.query(`INSERT INTO processing_task(kind,input_key,payload,available_at)
       VALUES ('complete',$1,$2,now()+interval '30 seconds')`, [input.upload, { upload: input.upload }]);
@@ -44,8 +46,8 @@ async function clearStaging(upload: string) {
 
 async function completeUpload(task: IngestionTask, upload: string) {
   const { rows: [session] } = await pool.query<{
-    owner: string; project: string; batch: string; name: string; bytes: string; created_at: Date; state: string;
-  }>(`SELECT owner,project,batch,name,bytes,created_at,state FROM upload_session WHERE id=$1`, [upload]);
+    owner: string; project: string; batch: string; name: string; bytes: string; created_at: Date; state: string; relative_dir: string;
+  }>(`SELECT owner,project,batch,name,bytes,created_at,state,relative_dir FROM upload_session WHERE id=$1`, [upload]);
   if (!session || session.state !== "transferring") {
     await transaction((tx) => finishIngestionTask(tx, task));
     return;
@@ -75,13 +77,16 @@ async function completeUpload(task: IngestionTask, upload: string) {
     const { rows: [asset] } = await tx.query<{ id: string; state: string }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL
       RETURNING id,state`, [session.owner, original.sha, original.key, session.bytes, session.name]);
-    const { rows: [book] } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean }>(
-      `SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 AND owner=$2 FOR UPDATE`, [session.project, session.owner],
+    const { rows: [book] } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean; library_import: boolean }>(
+      `SELECT id,timezone,timezone_confirmed,library_import FROM project WHERE id=$1 AND owner=$2 FOR UPDATE`, [session.project, session.owner],
     );
     if (!book) {
       await finishIngestionTask(tx, task);
       return;
     }
+    await tx.query(`INSERT INTO imported_photo_name(batch,directory,filename,asset) VALUES ($1,$2,$3,$4)
+      ON CONFLICT DO NOTHING`, [session.batch, session.relative_dir, session.name, asset.id]);
+    if (asset.state === "ready") await reconcileSidecars(tx, session.batch, session.owner, session.relative_dir);
     const attached = await tx.query(`INSERT INTO project_asset(project,owner,asset) VALUES ($1,$2,$3)
       ON CONFLICT (project,asset) DO UPDATE SET included=true WHERE NOT project_asset.included`, [book.id, session.owner, asset.id]);
     if (attached.rowCount) {
@@ -91,7 +96,7 @@ async function completeUpload(task: IngestionTask, upload: string) {
       await tx.query(`INSERT INTO processing_task(kind,input_key,payload) VALUES ('prepare',$1,$2)
         ON CONFLICT (kind,input_key) DO NOTHING`, [`${asset.id}:${versions.preprocessingVersion}`, { asset: asset.id }]);
     }
-    if (asset.state === "ready" && attached.rowCount) {
+    if (asset.state === "ready" && attached.rowCount && !book.library_import) {
       const { rows } = await tx.query<{ asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> }>(
         `SELECT pa.asset,m.raw,pa.overrides FROM project_asset pa JOIN asset_metadata m ON m.asset=pa.asset
          WHERE pa.project=$1 AND pa.asset=$2`, [book.id, asset.id],
@@ -142,9 +147,12 @@ async function preparePhoto(task: IngestionTask, id: string) {
     const saved = await tx.query(`UPDATE asset SET state='ready',mime=$2,width=$3,height=$4,issue=NULL
       WHERE id=$1 AND state='queued' AND deleted_at IS NULL`, [id, photo.mime, photo.width, photo.height]);
     if (saved.rowCount) {
-      await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical) VALUES ($1,1,$2,$3)
-        ON CONFLICT (asset) DO UPDATE SET extractor_version=1,raw=excluded.raw,technical=excluded.technical`,
-      [id, photo.metadata, photo.technical]);
+      await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES ($1,2,$2,$3,$4)
+        ON CONFLICT (asset) DO UPDATE SET extractor_version=2,raw=excluded.raw,technical=excluded.technical,normalized=excluded.normalized`,
+      [id, photo.metadata, photo.technical, normalizeMetadata(photo.metadata)]);
+      const { rows: names } = await tx.query<{ batch: string; directory: string }>(
+        "SELECT DISTINCT batch,directory FROM imported_photo_name WHERE asset=$1 ORDER BY batch,directory", [id]);
+      for (const name of names) await reconcileSidecars(tx, name.batch, asset.owner, name.directory);
       for (const [purpose, file] of files) {
         await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
           VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (asset,purpose,preprocess_version) DO UPDATE SET
@@ -152,11 +160,12 @@ async function preparePhoto(task: IngestionTask, id: string) {
         [id, purpose, versions.preprocessingVersion, file.key, file.width, file.height, file.checksum]);
       }
       const { rows: books } = await tx.query<{ id: string }>(
-        `SELECT project AS id FROM project_asset WHERE asset=$1 AND owner=$2 AND included ORDER BY project`, [id, asset.owner],
+        `SELECT pa.project AS id FROM project_asset pa JOIN project p ON p.id=pa.project
+         WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import ORDER BY pa.project`, [id, asset.owner],
       );
       for (const book of books) await queueGrouping(tx, book.id, id);
       await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "embedding");
-      if (!(await tx.query("SELECT 1 FROM asset_analysis WHERE asset=$1 AND kind<>'instagram_worthiness_v2' LIMIT 1", [id])).rowCount) {
+      if (!(await tx.query("SELECT 1 FROM asset_analysis WHERE asset=$1 LIMIT 1", [id])).rowCount) {
         await queueAnalysis(tx, id, photo.derivatives.analysis.checksum, "vision");
       }
     }

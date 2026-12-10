@@ -14,7 +14,7 @@ const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,
   FROM project p WHERE p.owner=$1`;
 
 export async function listProjects(owner: string) {
-  return (await pool.query<Project>(selectProject + " ORDER BY p.updated_at DESC,p.id", [owner])).rows;
+  return (await pool.query<Project>(selectProject + " AND NOT p.library_import ORDER BY p.updated_at DESC,p.id", [owner])).rows;
 }
 
 export async function getProject(owner: string, id: string) {

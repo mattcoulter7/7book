@@ -1,0 +1,76 @@
+export type Place = { latitude: number; longitude: number };
+export type RawMetadata = Record<string, unknown>;
+type DateCandidate = { source: string; day: string; wall: string | null; instant: string | null; offset: string | null };
+type PlaceCandidate = Place & { source: string };
+
+export function point(latitude: unknown, longitude: unknown, explicit = false): Place | null {
+  if (typeof latitude !== "number" || typeof longitude !== "number" || !Number.isFinite(latitude) || !Number.isFinite(longitude)
+    || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || (!explicit && latitude === 0 && longitude === 0)) return null;
+  return { latitude, longitude };
+}
+
+export function parseCapture(value: unknown, source: string, offset?: unknown, subsecond?: unknown): DateCandidate | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().replace(/^(\d{4}):(\d\d):(\d\d)/u, "$1-$2-$3").replace(" ", "T");
+  const match = /^(\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?)?$/iu.exec(normalized);
+  if (!match) return null;
+  const [, day, clock, fraction, zone] = match;
+  if (day < "1839-01-01" || day === "1904-01-01" || day > "2199-12-31") return null;
+  const dayCheck = new Date(day + "T00:00:00Z");
+  if (!Number.isFinite(+dayCheck) || dayCheck.toISOString().slice(0, 10) !== day) return null;
+  if (!clock) return { source, day, wall: null, instant: null, offset: null };
+  const extra = typeof subsecond === "string" && /^\d{1,9}$/u.test(subsecond) ? "." + subsecond : "";
+  const wall = day + "T" + clock + (fraction ?? extra);
+  const check = new Date(wall + "Z");
+  if (!Number.isFinite(+check) || check.toISOString().slice(0, 19) !== wall.slice(0, 19)) return null;
+  const valueOffset = (zone ?? (typeof offset === "string" ? offset : "")).trim().toUpperCase().replace(/^([+-]\d\d)(\d\d)$/u, "$1:$2");
+  const offsetMatch = /^[+-](\d\d):(\d\d)$/u.exec(valueOffset);
+  const validOffset = valueOffset === "Z" || Boolean(offsetMatch && (+offsetMatch[1] < 14 && +offsetMatch[2] < 60 || offsetMatch[1] === "14" && offsetMatch[2] === "00"));
+  if (!validOffset) return { source, day, wall, instant: null, offset: null };
+  const timestamp = new Date(wall + valueOffset);
+  return Number.isFinite(+timestamp) ? { source, day, wall, instant: timestamp.toISOString(), offset: valueOffset } : null;
+}
+
+function record(value: unknown): RawMetadata {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as RawMetadata : {};
+}
+
+export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {}) {
+  const corrections = { ...record(raw["7book:Corrections"]), ...overrides };
+  const sourceList = Object.values(record(raw["7book:Sidecars"])).map(record);
+  const sidecarTimes = sourceList.map((data) => parseCapture(data.capture, String(data.source)));
+  const times = [
+    parseCapture(raw["ExifIFD:DateTimeOriginal"], "EXIF capture", raw["ExifIFD:OffsetTimeOriginal"], String(raw["ExifIFD:SubSecTimeOriginal"] ?? "")),
+    parseCapture(raw["XMP-exif:DateTimeOriginal"], "XMP capture"),
+    parseCapture(raw["Keys:CreationDate"], "QuickTime creation date"),
+    ...sidecarTimes,
+    parseCapture(raw["XMP-photoshop:DateCreated"], "XMP date created"),
+    parseCapture(raw["ExifIFD:CreateDate"], "EXIF digitized", raw["ExifIFD:OffsetTimeDigitized"]),
+    parseCapture(raw["XMP-xmp:CreateDate"], "XMP creation"),
+    parseCapture(typeof raw["IPTC:DateCreated"] === "string" && typeof raw["IPTC:TimeCreated"] === "string"
+      ? raw["IPTC:DateCreated"] + " " + raw["IPTC:TimeCreated"] : raw["IPTC:DateCreated"], "IPTC date created"),
+    parseCapture(raw["Composite:GPSDateTime"], "GPS time", "Z"),
+    parseCapture(raw["QuickTime:CreateDate"], "QuickTime creation"),
+    parseCapture(raw["PNG:CreationTime"], "PNG creation"),
+  ].filter((date): date is DateCandidate => date !== null);
+  const manualDate = corrections.capture === undefined && corrections.day === undefined ? undefined
+    : parseCapture(corrections.capture ?? corrections.day, "Your correction");
+  const chosenDate = manualDate === undefined ? times.find((item) => item.instant) ?? times.find((item) => item.wall) ?? times[0] : manualDate;
+  const placeSources: PlaceCandidate[] = [];
+  const addPlace = (value: Place | null, source: string) => { if (value) placeSources.push({ ...value, source }); };
+  addPlace(point(raw["Composite:GPSLatitude"], raw["Composite:GPSLongitude"]), "Camera GPS");
+  for (const source of sourceList) addPlace(point(source.latitude, source.longitude), String(source.source));
+  const chosenPlace = "latitude" in corrections || "longitude" in corrections
+    ? point(corrections.latitude, corrections.longitude, true) : placeSources[0] ?? null;
+  const dateConflict = manualDate === undefined && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
+      (candidate.instant && chosenDate.instant ? Math.abs(Date.parse(candidate.instant) - Date.parse(chosenDate.instant)) > 15 * 60_000 : true)));
+  const placeConflict = !("latitude" in corrections) && Boolean(chosenPlace && placeSources.some((candidate) =>
+    Math.abs(candidate.latitude - chosenPlace.latitude) > .025 || Math.abs(candidate.longitude - chosenPlace.longitude) > .025));
+  return {
+    instant: chosenDate?.instant ?? null, localDateTime: chosenDate?.wall ?? null, localDate: chosenDate?.day ?? null,
+    precision: chosenDate?.instant ? "instant" : chosenDate?.wall ? "local_datetime" : chosenDate ? "day" : "unknown",
+    offset: chosenDate?.offset ?? null, dateSource: chosenDate?.source ?? null, dateConflict, placeConflict, place: chosenPlace,
+    placeSource: "latitude" in corrections ? "Your correction" : placeSources[0]?.source ?? null,
+    label: typeof corrections.placeLabel === "string" ? corrections.placeLabel : null, times, places: placeSources,
+  };
+}

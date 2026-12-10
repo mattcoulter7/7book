@@ -20,6 +20,7 @@ export type Page = {
   number: number; side: "left" | "right"; label: string; memory?: string;
   background: string; text: SceneText[]; frames: SceneFrame[]; rectangles: (Rect & { fill: string })[];
   paths?: ScenePath[]; dots?: SceneDot[];
+  mapSource?: { version: string; bounds: [number, number, number, number] };
 };
 export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[] };
 export type Warning = { page: number; asset: string; ppi: number; level: "note" | "warning" | "strong" };

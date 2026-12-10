@@ -1,13 +1,11 @@
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { access, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { pool, transaction } from "@7book/db";
-import { storagePath, temporaryDirectory } from "@7book/storage";
+import { deleteBlobPrefix, headBlob, readBlob, temporaryDirectory } from "@7book/storage";
 import { printDocument } from "../../packages/book/PrintDocument";
 import { fontHashes } from "../../packages/book/fonts";
 import type { Scene } from "../../packages/book/types";
@@ -52,19 +50,20 @@ async function render(job: Job) {
       if (!original) throw new Error("Snapshot image missing");
       const prefix = `derivatives/${job.owner}/${id}/v${scene.preprocessVersion}`;
       const key = prefix + "/print.jpg";
-      await access(storagePath(key)).catch(async () => {
+      if (!await headBlob(key)) {
         const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ original, prefix, operation: "print" }), signal: AbortSignal.timeout(120_000),
         });
         if (!response.ok || (await response.json()).key !== key) throw new Error("Print image preparation failed");
-      });
-      sources.set(id, storagePath(key));
+      }
+      sources.set(id, key);
     }
-    const server = createServer((request, response) => {
+    const server = createServer(async (request, response) => {
       const file = sources.get(request.url?.slice(1) ?? "");
       if (!file) { response.writeHead(404).end(); return; }
-      const stream = createReadStream(file);
+      const stream = await readBlob(file).catch(() => null);
+      if (!stream) { response.writeHead(404).end(); return; }
       stream.on("error", () => response.destroy());
       response.on("close", () => stream.destroy());
       response.writeHead(200, { "content-type": "image/jpeg" });
@@ -132,7 +131,7 @@ async function run() {
       const { rows } = await pool.query<{ id: string; artifact: { key: string } }>(`SELECT id,artifact FROM export_job
         WHERE state='done' AND expires_at<=now() AND artifact IS NOT NULL LIMIT 10`);
       for (const old of rows) {
-        await rm(storagePath(old.artifact.key), { recursive: true, force: true });
+        await deleteBlobPrefix(old.artifact.key);
         await pool.query("UPDATE export_job SET artifact=NULL WHERE id=$1", [old.id]);
       }
     } catch (error) { console.warn("Renderer will retry", error instanceof Error ? error.name : "Error"); }

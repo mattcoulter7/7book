@@ -9,5 +9,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!user || !parsed.success) return new Response(null, { status: 404 });
   const key = await findPhotoThumbnail(user.id, parsed.data, "preview");
   if (!key) return new Response(null, { status: 404 });
-  return fileResponse(key, "image/jpeg").catch(() => new Response(null, { status: 404 }));
+  return fileResponse(key, "image/jpeg", undefined, false, request).catch(() => new Response(null, { status: 404 }));
 }
+export const HEAD = GET;
