@@ -21,7 +21,8 @@ jobs:
         env:
           NEXT_TELEMETRY_DISABLED: '1'
   workspace-ux:
-    runs-on: ubuntu-latest
+    # Playwright 1.56 uses Ubuntu 24.04 system dependencies.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
       db:
