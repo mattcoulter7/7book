@@ -28,8 +28,9 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string) {
 
 export function summarizeMemory(memory: MemoryPosition, evidence: Evidence[]) {
   const dates = evidence.filter(({ localDate, dateConflict }) => localDate && !dateConflict);
-  const day = memory.start_date ?? (memory.date_confirmed ? memory.end_date : dates.flatMap(({ localDate }) =>
-    localDate && (!memory.end_date || localDate <= memory.end_date) ? [localDate] : []).sort()[0] ?? memory.end_date);
+  const observedDays = dates.flatMap(({ localDate }) => localDate ?? []).sort();
+  const day = memory.date_confirmed ? memory.start_date ?? memory.end_date : observedDays[0] ?? memory.start_date ?? memory.end_date;
+  const end = memory.date_confirmed ? memory.end_date : observedDays.at(-1) ?? memory.end_date;
   const time = dates.flatMap((date) => date.localDate === day && date.localDateTime ? [date.localDateTime] : []).sort()[0] ?? null;
   const places = evidence.flatMap(({ place, label, placeConflict }) => place && !placeConflict ? [{ place, label }] : []);
   const first = places[0]?.place;
@@ -37,8 +38,8 @@ export function summarizeMemory(memory: MemoryPosition, evidence: Evidence[]) {
     ? { latitude: first.latitude, longitude: first.longitude } : null;
   const labels = [...new Set(places.flatMap(({ label }) => label ? [label] : []))];
   const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true) : inferred;
-  const location = memory.location_confirmed ? memory.location : inferred && labels.length === 1 ? labels[0] : "";
-  return { day, time, place, inferred: Boolean(inferred), location };
+  const location = memory.location_confirmed ? memory.location : inferred && labels.length === 1 ? labels[0] : memory.location;
+  return { day, end, time, place, inferred: Boolean(inferred), location };
 }
 
 export function orderMemories<T extends MemoryPosition>(memories: T[], evidence: Map<string, Evidence[]>, order: MemoryOrder) {

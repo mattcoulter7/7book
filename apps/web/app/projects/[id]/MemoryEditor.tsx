@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookOpen, Check, Layers, Pin, Star } from "lucide-react";
+import { BookOpen, Check, Crop, Layers, Pin, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
@@ -10,6 +10,7 @@ import type { Pick } from "@7book/selection";
 import { PhotoLightbox } from "../../PhotoLightbox";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
+import { PhotoCrop } from "./PhotoCrop";
 import { useWorkspace, workspaceRequest } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
 
@@ -102,6 +103,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const [replacement, setReplacement] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const [stack, setStack] = useState<string | null>(null);
+  const [cropping, setCropping] = useState<string | null>(null);
   const [compare, setCompare] = useState<string | null>(null);
   const [against, setAgainst] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -118,6 +120,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const arranged = [...selection.picks.flatMap((pick) => photos.find((photo) => photo.id === pick.asset) ?? []), ...alternatives];
   const viewIndex = arranged.findIndex(({ id }) => id === viewing);
   const viewed = arranged[viewIndex];
+  const cropFrame = !editing.pending && initial.cropFrames.find((frame) => frame.asset === viewed?.id);
+  const stackRepresentatives = new Set([...Map.groupBy(arranged, (photo) => photo.stack).values()].map((group) => group[0].id));
   const comparePhoto = photos.find(({ id }) => id === compare);
   const againstPhoto = photos.find(({ id }) => id === against);
   const suggested = suggestion.picks.some((item) => !selectedIds.has(item.asset));
@@ -235,7 +239,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       </div>}
       {!photos.length && <p>Photos added to this memory will appear here.</p>}
       <div className="curation-grid">
-        {arranged.map((photo) => {
+        {arranged.filter((photo) => selectedIds.has(photo.id) || stackRepresentatives.has(photo.id) || compare).map((photo) => {
           const pick = selection.picks.find((item) => item.asset === photo.id);
           const stackSize = byStack.get(photo.stack)?.length ?? 0;
           return <div key={photo.id} className={"board-tile curation-tile" + (!pick && editing.accepted && selection.picks.length ? " alternate" : "")}>
@@ -249,8 +253,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
               aria-label={pick ? "Remove pick" : "Pick photo"} title={pick ? "Remove pick" : "Pick photo"} onClick={() => choose(photo)}><Check size={16} /></button>}
             {pick?.pinned && <span className="tile-badge tile-keeper" role="img" aria-label="Pinned" title="Pinned"><Pin size={15} /></span>}
             {selection.hero === photo.id && <span className="tile-badge curation-featured" role="img" aria-label="Featured" title="Featured"><Star size={15} /></span>}
-            {stackSize > 1 && <button className="tile-badge tile-stack stack-trigger" aria-label={"Compare " + stackSize + " similar shots"}
-              title="Compare similar shots" onClick={() => { setStack(photo.stack); setViewing(photo.id); }}><Layers size={15} />{stackSize}</button>}
+            {stackSize > 1 && <button className="tile-badge tile-stack stack-trigger" aria-label={"Open stack of " + stackSize + " photos"}
+              title={`${stackSize} similar photos`} onClick={() => { setStack(photo.stack); setViewing(photo.id); }}><Layers size={15} />{stackSize}</button>}
           </div>;
         })}
       </div>
@@ -268,7 +272,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </div>
       </div>}
     </section>
-    {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} close={() => { setViewing(null); setStack(null); }}
+    {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score}
+      close={() => { setViewing(null); setStack(null); setCropping(null); }}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(arranged[viewIndex - 1].id); } : undefined}
       next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}
       actions={<>
@@ -279,6 +284,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
             aria-label="Pin pick" title="Pin pick" onClick={() => change(selection.picks.map((pick) => pick.asset === viewed.id ? { ...pick, pinned: !pick.pinned } : pick))}><Pin size={20} /></button>
           <button className="icon-button" aria-pressed={selection.hero === viewed.id} aria-label="Feature photo" title="Feature photo"
             onClick={() => change(selection.picks, viewed.id)}><Star size={21} /></button>
+          {cropFrame && <button className="icon-button" aria-expanded={cropping === viewed.id} aria-label="Adjust book crop" title="Adjust book crop"
+            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Crop size={20} /></button>}
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}
@@ -291,6 +298,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
             {selectedIds.has(viewed.id) && selection.picks.at(-1)?.asset !== viewed.id &&
               <button className="quiet" onClick={() => changeOrder(viewed.id, 1)}>Move pick right</button>}
       </div>}>
+      {cropFrame && cropping === viewed.id && <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} />}
       {stack && <div className="lightbox-info" aria-label="Compare similar shots">
         <PhotoStrip>{byStack.get(stack)?.map((photo) => <button className="suggestion-photo" key={photo.id}
           aria-label={"View " + photo.name} aria-pressed={viewed.id === photo.id} onClick={() => setViewing(photo.id)}>

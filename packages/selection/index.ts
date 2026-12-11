@@ -3,6 +3,7 @@ import { BookError } from "../contracts";
 export type Candidate = {
   id: string; stack?: string; at?: number | null; excluded?: boolean;
   hash?: string | null; vector?: number[] | null; quality?: number | null; type?: string;
+  variantKeys?: string[];
 };
 export type Override = { left: string; right: string; together: boolean };
 export type Pick = { asset: string; pinned: boolean };
@@ -24,6 +25,7 @@ function hashDistance(a?: string | null, b?: string | null) {
 }
 
 export function duplicate(a: Candidate, b: Candidate) {
+  if (a.variantKeys?.some((key) => b.variantKeys?.includes(key))) return true;
   const hash = hashDistance(a.hash, b.hash);
   const close = a.at != null && b.at != null && Math.abs(a.at - b.at) <= 10_000;
   const visual = a.vector && b.vector ? similarity(a.vector, b.vector) : null;
@@ -54,6 +56,19 @@ export function stacks(photos: Candidate[], overrides: Override[], detect = true
     }
   }
   if (detect) {
+    const byFamily = new Map<string, string[]>();
+    for (const photo of sorted) for (const key of photo.variantKeys ?? []) {
+      const family = byFamily.get(key) ?? [];
+      family.push(photo.id);
+      byFamily.set(key, family);
+    }
+    for (const family of byFamily.values()) for (const [index, left] of family.entries()) {
+      for (const right of family.slice(index + 1)) {
+        const first = groups.get(membership.get(left)!)!;
+        const second = groups.get(membership.get(right)!)!;
+        if (first !== second && first.every((a) => second.every((b) => !apart.has(pairKey(a.id, b.id))))) merge(left, right);
+      }
+    }
     const clustered: Candidate[][] = [];
     const candidates = Array.from(groups.values());
     for (const group of candidates) {

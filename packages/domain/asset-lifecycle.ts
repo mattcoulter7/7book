@@ -77,6 +77,7 @@ export async function clearPendingPurge(tx: Tx, owner: string, sha256: string) {
   if (!shared.rowCount) await purgePrivateObject(asset.original_key);
   await tx.query("DELETE FROM photo_comparison WHERE left_asset=$1 OR right_asset=$1", [asset.id]);
   await tx.query("UPDATE imported_sidecar SET asset=NULL WHERE asset=$1", [asset.id]);
+  await tx.query("UPDATE imported_sidecar SET related_assets=array_remove(related_assets,$1) WHERE $1=ANY(related_assets)", [asset.id]);
   await tx.query("DELETE FROM imported_photo_name WHERE asset=$1", [asset.id]);
   await tx.query("DELETE FROM project_asset WHERE asset=$1", [asset.id]);
   await tx.query("DELETE FROM asset WHERE id=$1", [asset.id]);

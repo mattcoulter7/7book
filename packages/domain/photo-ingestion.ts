@@ -10,7 +10,7 @@ import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { directoryName, extractorVersion, photoSidecarNames, receiveSidecar, reconcileSidecars } from "./metadata";
+import { aliasesForImport, directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
 import { finishIngestionTask, lockIngestionTask, recoveryDelay, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, originalPhotoLimit, takeHostedUsage } from "./credits";
@@ -175,8 +175,7 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     await tx.query(`INSERT INTO imported_photo_name(batch,directory,filename,asset) VALUES ($1,$2,$3,$4)
       ON CONFLICT DO NOTHING`, [session.batch, session.relative_dir, session.name, asset.id]);
     // The owner-scoped hash identifies the asset. Every import can add metadata, including an existing asset.
-    const { exact, clipped } = photoSidecarNames(session.name);
-    await reconcileSidecars(tx, session.batch, session.owner, session.relative_dir, [...new Set([...exact, ...clipped])]);
+    await reconcileSidecars(tx, session.batch, session.owner, session.relative_dir, aliasesForImport(session.name), undefined, session.name);
     const attached = await tx.query(`INSERT INTO project_asset(project,owner,asset) VALUES ($1,$2,$3)
       ON CONFLICT (project,asset) DO UPDATE SET included=true WHERE NOT project_asset.included`, [book.id, session.owner, asset.id]);
     if (attached.rowCount) {

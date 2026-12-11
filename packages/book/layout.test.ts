@@ -45,6 +45,19 @@ test("adding the offline map preserves memory parity and the cover uses the high
   assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
 });
 
+test("the featured photo stays with the story and two portrait picks share the collage width", () => {
+  const photoSet = [photos[0], photos[1], { ...photos[1], id: "another-portrait", width: 1000, height: 2000 }];
+  const story = { ...memory, hero: photos[0].id, photos: photoSet };
+  const [text, collage] = layoutMemory(story, 2);
+  assert.deepEqual(text.frames.map(({ asset }) => asset), [photos[0].id]);
+  assert.equal(collage.frames[0].y, collage.frames[1].y);
+  assert.ok(collage.frames[0].x + collage.frames[0].w < collage.frames[1].x);
+  const fill = collage.frames[0];
+  assert.ok(fill.crop.w < fill.width || fill.crop.h < fill.height);
+  const [, fitted] = layoutMemory({ ...story, photoFit: "fit" }, 2);
+  assert.ok(fitted.frames.every((frame) => Math.abs(frame.crop.w - frame.width) < .01 && Math.abs(frame.crop.h - frame.height) < .01));
+});
+
 test("cover and closing can be excluded independently without breaking facing spreads", () => {
   for (const cover of [true, false]) for (const closing of [true, false]) for (const map of [true, false]) {
     const { pages } = layoutBook("Our photos", 1, [memory], map, true, photos[0], undefined, { cover, closing });

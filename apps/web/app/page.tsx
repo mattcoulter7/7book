@@ -9,6 +9,8 @@ import { ProfileForm } from "./ProfileForm";
 import { hosted } from "@7book/domain/credits";
 import { PublicFooter } from "./PublicFooter";
 import { BookCollection } from "./BookCollection";
+import { sharedProjects } from "@7book/domain/sharing";
+import Link from "next/link";
 
 const signInMessages: Record<string, string> = {
   expired: "Your sign-in expired. Sign in again.",
@@ -42,6 +44,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
         </form>
       </section>
       <Projects owner={user.id} />
+      <SharedProjects viewer={user.id} />
       {hosted && <section className="workspace-section local-story">
         <h2>Made in Melbourne</h2>
         <p>7book is a small, independent Melbourne business. I built it to help keep family photos safe and turn forgotten folders into books worth passing around. Thanks for supporting the project.</p>
@@ -50,6 +53,13 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
     </>}
     {hosted && !user?.onboarded && <PublicFooter />}
   </>;
+}
+
+async function SharedProjects({ viewer }: { viewer: string }) {
+  const books = await sharedProjects(viewer);
+  return books.length ? <section className="workspace-section"><h2>Shared with you</h2>
+    <ul className="activity-list">{books.map(({ id, title }) => <li key={id}><Link href={`/projects/${id}?view=book`}>{title}</Link></li>)}</ul>
+  </section> : null;
 }
 
 async function ArchivedBooks({ owner }: { owner: string }) {

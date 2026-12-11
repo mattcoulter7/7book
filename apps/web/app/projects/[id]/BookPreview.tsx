@@ -19,6 +19,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
+    | { op: "photo_fit"; fit: "fill" | "fit"; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
@@ -29,6 +30,13 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
+        <label>Photo framing <select value={pending?.op === "photo_fit" ? pending.fit : book.photo_fit} disabled={busy || !!pending}
+          onChange={async (event) => {
+            const input = { op: "photo_fit" as const, fit: event.target.value === "fit" ? "fit" as const : "fill" as const, revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }}><option value="fill">Fill frames</option><option value="fit">Fit whole photos</option></select></label>
         {([["include_cover", "Include cover page"], ["map", "Include the two-page memory map"],
           ["include_closing", "Include closing page"]] as const).map(([op, label]) =>
           <label className="check-line" key={op}><input type="checkbox" checked={pending?.op === op ? pending.enabled : book[op]}

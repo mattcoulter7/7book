@@ -69,8 +69,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({ asset, ...(project ? { project } : {}) });
-    void fetch("/api/library?" + query, { signal: controller.signal, cache: "no-store" })
+    void Promise.resolve().then(() => controller.signal.aborted ? null : fetch("/api/library?" + query, { signal: controller.signal, cache: "no-store" }))
       .then(async (response) => {
+        if (!response) return;
         if (!response.ok) throw new Error();
         const result = await response.json();
         if (!controller.signal.aborted) setDetail({ asset, value: result });
@@ -163,6 +164,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {metadata?.place && <p>{metadata.place.latitude.toFixed(4)}, {metadata.place.longitude.toFixed(4)}</p>}
+          {metadata?.people?.length ? <p>People · {metadata.people.join(", ")}</p> : null}
+          {metadata?.sourceUrl && <a href={metadata.sourceUrl} target="_blank" rel="noreferrer">Open in Google Photos</a>}
           <h3>7book assessment</h3>
           {grade != null ? <>
             <p><strong>{grade}/100</strong>{typeof rating?.positive === "string" && " · " + rating.positive}</p>

@@ -12,11 +12,13 @@ import { lockProject, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 
-type Book = { id: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder;
+type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder;
+  photo_fit: "fill" | "fit";
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
 const focal = z.number().min(0).max(1);
 export const bookAction = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("photo_fit"), revision, fit: z.enum(["fill", "fit"]) }),
   z.object({ op: z.literal("map"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_cover"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_closing"), revision, enabled: z.boolean() }),
@@ -33,9 +35,11 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
   return rated[0] ?? photos.find((photo) => photo.id === heroes.find(Boolean)) ?? photos[0];
 }
 
-async function loadBook(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order
-    FROM project WHERE id=$1 AND owner=$2`, [project, owner]);
+async function loadBook(tx: Tx, viewer: string, project: string, shared = false) {
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit
+    FROM project p WHERE id=$1 AND (NOT $3 AND owner=$2 OR $3 AND NOT p.library_import AND p.archived_at IS NULL
+      AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2)
+      AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "description" | "accent" | "hero">>(`SELECT
     id,title,description,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed
@@ -52,13 +56,13 @@ async function loadBook(tx: Tx, owner: string, project: string) {
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
     LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
       AND ((r.kind=$3 AND r.version=$4) OR (r.kind=$7 AND r.version=$8)) ORDER BY (r.kind=$3) DESC LIMIT 1) aa ON true
-    ORDER BY s.memory,s.position`, [project, owner, rubric, editorialVersion, lock.preprocessingVersion,
+    ORDER BY s.memory,s.position`, [project, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
       embeddingSpace, legacyRubric, legacyEditorialVersion]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
-  const stories = ordered.map(({ memory, day, location, place }) => ({
+  const stories = ordered.map(({ memory, day, end, location, place }) => ({
     id: memory.id, title: memory.title, description: memory.description, accent: memory.accent, hero: memory.hero, location,
-    dates: day && memory.end_date && day !== memory.end_date ? day + " – " + memory.end_date : day ?? "",
-    coordinates: place, photos: grouped.get(memory.id) ?? [],
+    dates: day && end && day !== end ? day + " – " + end : day ?? "",
+    coordinates: place, photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
   const photos = stories.flatMap((story) => story.photos);
   const suggested = suggestCover(photos, stories.map((memory) => memory.hero));
@@ -69,10 +73,18 @@ async function loadBook(tx: Tx, owner: string, project: string) {
 
 async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<ReturnType<typeof loadBook>>>, strict: boolean) {
   return layoutBook(book.title, book.revision, stories, book.map, strict, cover, book.map ? await mapRegions() : undefined,
-    { cover: book.include_cover, closing: book.include_closing });
+    { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit });
 }
 
 export type ExportRecord = { id: string; state: string; issue: string | null; created_at: Date; expires_at: Date; pages: number | null };
+export async function readSharedBook(viewer: string, project: string) {
+  return transaction(async (tx) => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const data = await loadBook(tx, viewer, project, true);
+    return data ? { title: data.book.title, pages: (await sceneForBook(data, false)).pages } : null;
+  });
+}
+
 export async function readBook(owner: string, project: string, coverOnly = false) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -128,6 +140,11 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
   return transaction(async (tx) => {
     const current = await lockProject(tx, owner, project);
     if ("revision" in data && current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "The book changed. Reload the preview and try again.", 409);
+    if (data.op === "photo_fit") {
+      await tx.query("UPDATE project SET photo_fit=$2 WHERE id=$1", [project, data.fit]);
+      await touchBook(tx, project);
+      return;
+    }
     if (data.op === "map" || data.op === "include_cover" || data.op === "include_closing") {
       await tx.query(`UPDATE project SET ${data.op}=$2 WHERE id=$1`, [project, data.enabled]);
       await touchBook(tx, project);

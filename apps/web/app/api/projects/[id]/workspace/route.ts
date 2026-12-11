@@ -6,16 +6,19 @@ import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
 import { assignPhotos, editMemory, editMemorySchema, readMemory } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
 import { getProject } from "@7book/domain/projects";
-import { editStory, storyAction } from "@7book/domain/stories";
+import { editStory, regenerateNames, storyAction } from "@7book/domain/stories";
 import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
+import { editSharing, sharingAction } from "@7book/domain/sharing";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("sharing"), input: sharingAction }),
   z.object({ type: z.literal("board"), input: boardAction }),
   z.object({ type: z.literal("assign"), input: z.unknown() }),
   z.object({ type: z.literal("memory"), memory: id, input: editMemorySchema }),
   z.object({ type: z.literal("story"), memory: id, input: storyAction }),
+  z.object({ type: z.literal("storyBatch"), memories: z.union([z.literal("all"), z.array(id).min(1).max(1000)]) }),
   z.object({ type: z.literal("book"), input: bookAction }),
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
@@ -69,6 +72,7 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "sharing") return Response.json(await editSharing(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));
     if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });
     if (data.type === "textFit") {
@@ -80,6 +84,7 @@ export async function POST(request: Request, { params }: Context) {
     }
     if (data.type === "memory") return Response.json(await editMemory(user.id, project, data.memory, data.input));
     if (data.type === "story") return Response.json(await editStory(user.id, project, data.memory, data.input) ?? { ok: true });
+    if (data.type === "storyBatch") return Response.json(await regenerateNames(user.id, project, data.memories));
     if (data.type === "book") return Response.json({ job: await editBook(user.id, project, data.input) });
     if (data.type === "library") await editLibrary(user.id, project, data.input);
     if (data.type === "analysis") await retryPhoto(user.id, project, data.asset, data.mode);

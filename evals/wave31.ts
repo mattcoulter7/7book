@@ -525,10 +525,7 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await pool.query(`INSERT INTO memory_story_draft(memory,revision,context,input,state,output)
     SELECT id,revision-1,'','{}','ready','{"title":"Draft from earlier","description":"An earlier draft."}' FROM memory WHERE id=$1`, [id]);
   await visit(page, detail);
-  await editor.getByRole("heading", { name: "Draft from earlier" }).waitFor();
-  await title.filter({ hasText: "A quieter sunrise" }).waitFor();
-  await editor.getByRole("button", { name: "Keep mine" }).click();
-  await editor.getByRole("heading", { name: "Draft from earlier" }).waitFor({ state: "hidden" });
+  assert.equal(await editor.getByRole("heading", { name: "Draft from earlier" }).count(), 0);
   await title.filter({ hasText: "A quieter sunrise" }).waitFor();
   await visit(page, path + "?view=book");
   await page.getByRole("heading", { name: "Book pages" }).waitFor();

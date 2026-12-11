@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
-import { ArrowDownUp, Check, Grid2X2, GripVertical, Images, Layers, List, Move, Plus, Star, X } from "lucide-react";
+import { ArrowDownUp, Check, Grid2X2, GripVertical, Images, Layers, List, Move, Plus, Sparkles, Star, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
@@ -23,9 +23,10 @@ const titleFor = (board: Board, id: string | null) => board.memories.find((memor
 const sameSpot = (left: Spot | null, right: Spot | null) => JSON.stringify(left) === JSON.stringify(right);
 const distanceFormat = new Intl.NumberFormat("en-AU", { style: "unit", unit: "kilometer", maximumFractionDigits: 1 });
 
-function BoardTile({ photo, selected, selecting, incoming, hero, muted, stackSize, source, toggle, open, onKey }: {
+function BoardTile({ photo, selected, selecting, incoming, hero, muted, stackSize, source, toggle, open, openStack, onKey }: {
   photo: BoardPhoto; selected: boolean; selecting: boolean; incoming: boolean; hero: boolean; muted: boolean; stackSize: number;
   source: Source; toggle: () => void; open: () => void; onKey: (source: Source, event: KeyboardEvent) => void;
+  openStack: () => void;
 }) {
   const drag = useDraggable({ id: "photo:" + photo.id, data: source, disabled: incoming });
   return <div className={"board-tile" + (selected ? " chosen" : "") + (muted && !incoming ? " alternate" : "")}
@@ -39,19 +40,22 @@ function BoardTile({ photo, selected, selecting, incoming, hero, muted, stackSiz
       onKeyDown={(event) => onKey(source, event)}>
       <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading={incoming ? "eager" : "lazy"}
         decoding={incoming ? "sync" : "async"} draggable={false} />
-      {(hero || photo.position || stackSize > 1) && <span className="tile-badge tile-stack">
-        {hero ? <Star size={14} /> : photo.position}{stackSize > 1 && <><Layers size={14} />{stackSize}</>}
+      {(hero || photo.position) && <span className="tile-badge curation-featured">
+        {hero ? <Star size={14} /> : photo.position}
       </span>}
     </button>
+    {!incoming && stackSize > 1 && <button className="tile-badge tile-stack stack-trigger" type="button"
+      aria-label={`Open stack of ${stackSize} photos`} title={`${stackSize} similar photos`} onClick={openStack}><Layers size={15} />{stackSize}</button>}
     {!incoming && <button className="check-circle tile-select" type="button" aria-pressed={selected}
       aria-label={(selected ? "Deselect " : "Select ") + photo.name} title={selected ? "Deselect photo" : "Select photo"}
       onClick={toggle}><Check size={16} /></button>}
   </div>;
 }
 
-function MemoryCard({ memory, compact, lifted, target, children, open, keyboard, placing, place, project, showDistance }: {
+function MemoryCard({ memory, compact, lifted, target, children, open, keyboard, placing, place, project, showDistance, checked, toggleMemory }: {
   memory: BoardMemory; compact: boolean; lifted?: boolean; target?: boolean; children?: ReactNode; open: string; project: string; showDistance: boolean;
   keyboard: (source: Source, event: KeyboardEvent) => void; placing: boolean; place: () => void;
+  checked?: boolean; toggleMemory: () => void;
 }) {
   const source: Source = { kind: "memory", memory: memory.id };
   const drag = useDraggable({ id: memory.id, data: source, disabled: memory.id === provisionalMemory });
@@ -64,11 +68,16 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
     className={"board-memory accent-" + memory.accent % 4 + (lifted ? " lifted" : "") + (target ? " receiving" : "") + (isPreview ? " new-memory-preview" : "")}>
     <div className="board-heading">
       {isPreview ? <div className="board-title"><h3><Plus size={18} /> New memory</h3></div> : <>
-        <button ref={drag.setActivatorNodeRef} className="icon-button order-grip" type="button"
+        {checked !== undefined ? <button type="button" className="check-circle memory-check" aria-pressed={checked}
+          aria-label={(checked ? "Deselect " : "Select ") + memory.title} onClick={toggleMemory}><Check size={17} /></button>
+          : <button ref={drag.setActivatorNodeRef} className="icon-button order-grip" type="button"
           aria-label={"Reorder " + memory.title} aria-describedby="board-keyboard-help" title="Drag to reorder" onKeyDown={(event) => keyboard(source, event)}
-          {...drag.listeners}><GripVertical size={21} /></button>
-        <Link className="board-title" href={open} {...(placing ? {} : drag.listeners)}
-          onClick={(event) => { if (placing) { event.preventDefault(); place(); } }}
+          {...drag.listeners}><GripVertical size={21} /></button>}
+        <Link className="board-title" href={open} {...(placing || checked !== undefined ? {} : drag.listeners)}
+          onClick={(event) => {
+            if (placing) { event.preventDefault(); place(); }
+            else if (checked !== undefined) { event.preventDefault(); toggleMemory(); }
+          }}
           onNavigate={() => rememberMemoryNavigation(project, memory.id, "detail",
             document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null)}>
           <h3>{memory.title}</h3>
@@ -86,6 +95,8 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
   const [view, setView] = useState<"compact" | "expanded" | null>(null);
   const [optimistic, setOptimistic] = useState<Board | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
+  const [selectedMemories, setSelectedMemories] = useState<string[] | null>(null);
+  const [viewStack, setViewStack] = useState<string[] | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
@@ -108,6 +119,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
   const data = optimistic && optimistic.revision > initial.revision ? optimistic : initial;
   const rendered = session ? projectBoard(session.base, session.source, session.spot) : data;
   const ordered = [...data.tray, ...data.memories.flatMap((memory) => memory.photos)];
+  const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : ordered;
   const compact = view !== "expanded";
   const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 7 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
@@ -370,12 +382,14 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
     return <PhotoStrip compact={isCompact}>{showing.map((photo) => <BoardTile key={photo.id} photo={photo} hero={photo.id === hero}
       selected={selection.includes(photo.id)} selecting={selection.length > 0} source={photoSource(photo.id)} muted={muted && !photo.position}
       incoming={session?.source.kind !== "memory" && Boolean(session?.source.ids.includes(photo.id))}
-      stackSize={counts.get(photo.stack)?.length ?? 0} toggle={() => select(photo.id)} open={() => setViewing(photo.id)} onKey={keyboard} />)}</PhotoStrip>;
+      stackSize={counts.get(photo.stack)?.length ?? 0} toggle={() => select(photo.id)} open={() => { setViewStack(null); setViewing(photo.id); }}
+      openStack={() => { setViewStack(counts.get(photo.stack)?.map(({ id }) => id) ?? null); setViewing(photo.id); }} onKey={keyboard} />)}</PhotoStrip>;
   }
 
   const activeSource = session?.source;
   const lifted = activeSource?.kind === "memory" ? data.memories.find((memory) => memory.id === activeSource.memory) : null;
-  const viewerIndex = viewing ? ordered.findIndex(({ id }) => id === viewing) : -1;
+  const viewerIndex = viewing ? viewerPhotos.findIndex(({ id }) => id === viewing) : -1;
+  const selectedCount = selectedMemories?.filter((id) => data.memories.some((memory) => memory.id === id)).length ?? 0;
   const placeLabel = session?.spot?.kind === "order" ? (session.spot.before ? "Before " + titleFor(data, session.spot.before) : "End of the board")
     : session?.spot?.kind === "strip" ? titleFor(data, session.spot.memory) : session?.spot?.kind === "new" ? "New memory" : "";
   return <DndContext sensors={sensors} autoScroll={false} onDragStart={pickup} onDragCancel={() => finish(false)} onDragEnd={() => finish(true)}>
@@ -399,9 +413,12 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
           if (event.key !== "Escape") return;
           if (sortPanel) { event.stopPropagation(); closeSort(); }
           else if (current.current) finish(false);
-          else { setSelection([]); setPlacePhotos(null); }
+          else { setSelection([]); setPlacePhotos(null); setSelectedMemories(null); }
         }}>
         <div className="section-heading"><h2>Memories</h2><div className="photo-actions">
+          {data.memories.length > 0 && <button type="button" className="quiet" aria-pressed={selectedMemories !== null}
+            disabled={Boolean(session || placePhotos || busy)} onClick={() => { setSelection([]); setSelectedMemories(selectedMemories ? null : []); }}>
+            {selectedMemories ? "Done selecting" : "Select memories"}</button>}
           {data.memories.length > 0 && <button ref={sortTrigger} type="button" className="quiet board-sort-toggle" aria-label={"Sort memories · " + sortLabel}
             title={"Sort memories · " + sortLabel}
             aria-expanded={Boolean(sortPanel)} aria-controls={sortPanel ? "memory-order" : undefined} disabled={Boolean(session || placePhotos)}
@@ -414,6 +431,19 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
             onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
         </div></div>
+        {selectedMemories && <div className="photo-actions memory-batch" role="group" aria-label="Selected memories">
+          <span role="status">{selectedCount} selected</span>
+          <button type="button" className="quiet" disabled={busy || selectedCount === data.memories.length}
+            onClick={() => setSelectedMemories(data.memories.map(({ id }) => id))}>Select all</button>
+          <button type="button" className="quiet" disabled={busy || !selectedCount} onClick={() => {
+            void mutate({ type: "storyBatch", memories: selectedCount === data.memories.length ? "all" : selectedMemories }, ({ queued, skipped }) => {
+              setSelectedMemories(null);
+              const count = Number(queued);
+              setNotice({ message: (count ? `Renaming ${count} ${count === 1 ? "memory" : "memories"}.` : "No memories queued.") +
+                (Number(skipped) ? ` ${skipped} need a photo pick or a story note first.` : "") });
+            });
+          }}><Sparkles size={17} /> Regenerate names</button>
+        </div>}
         {sortPanel && <div className="chip-panel board-order" id="memory-order" aria-label="Book order">
           <p>This order is used in your book.</p>
           <div className="photo-actions">
@@ -456,6 +486,8 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "#add-photos"}>Add photos to make a memory</Link></p>}
         <div data-board-list className={compact ? "board-cards" : "board-rows"}>
           {rendered.memories.map((memory) => <MemoryCard key={memory.id} project={project} memory={memory} compact={compact} keyboard={keyboard} open={path + memory.id}
+            checked={selectedMemories?.includes(memory.id)} toggleMemory={() => setSelectedMemories((ids) => ids?.includes(memory.id)
+              ? ids.filter((id) => id !== memory.id) : [...ids ?? [], memory.id])}
             showDistance={rendered.order.kind === "distance"}
             lifted={lifted?.id === memory.id} placing={Boolean(placePhotos)} place={() => put({ kind: "strip", memory: memory.id, beforePhoto: null })}
             target={session?.spot?.kind === "strip" && session.spot.memory === memory.id}>
@@ -467,9 +499,15 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         {session?.input === "library" && <div className="board-native-surface" data-native-drag-surface aria-hidden="true" />}
       </section>
     </div>
-    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={ordered[viewerIndex].id} label={ordered[viewerIndex].name} close={() => setViewing(null)}
-      previous={viewerIndex ? () => setViewing(ordered[viewerIndex - 1].id) : undefined}
-      next={viewerIndex < ordered.length - 1 ? () => setViewing(ordered[viewerIndex + 1].id) : undefined} />}
+    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name}
+      close={() => { setViewing(null); setViewStack(null); }}
+      previous={viewerIndex ? () => setViewing(viewerPhotos[viewerIndex - 1].id) : undefined}
+      next={viewerIndex < viewerPhotos.length - 1 ? () => setViewing(viewerPhotos[viewerIndex + 1].id) : undefined}>
+      {viewStack && <div className="lightbox-info" aria-label="Photo stack"><PhotoStrip>{viewerPhotos.map((photo) =>
+        <button className="suggestion-photo" key={photo.id} aria-label={photo.name} aria-pressed={photo.id === viewing} onClick={() => setViewing(photo.id)}>
+          <img src={`/api/photos/${photo.id}/thumbnail`} alt="" />
+        </button>)}</PhotoStrip></div>}
+    </PhotoLightbox>}
     {typeof document !== "undefined" && createPortal(<DragOverlay dropAnimation={null} zIndex={20} style={{ pointerEvents: "none" }}>
       {session?.input === "pointer" && (lifted ? <div className={"board-memory drag-memory accent-" + lifted.accent % 4}>
         <h3>{lifted.title}</h3>

@@ -35,4 +35,5 @@ test("a single geotag establishes an inferred location and conflicting locations
   assert.equal(sorted[0].inferred, true);
   assert.deepEqual(summarizeMemory({ ...a, location_confirmed: true, ...far }, evidence.get(a.id)!).place, far);
   assert.equal(summarizeMemory({ ...a, location_confirmed: true }, evidence.get(a.id)!).place, null);
+  assert.equal(summarizeMemory({ ...a, location: "Mornington Peninsula" }, []).location, "Mornington Peninsula");
 });

@@ -7,9 +7,10 @@ export const ACCENTS = ["#ff795f", "#f7d66b", "#b7b0ed", "#b8ddc9"];
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type AssetGeometry = { id: string; width: number; height: number; focalX: number; focalY: number; alt: string };
+export type PhotoFit = "fill" | "fit";
 export type Story = {
   id: string; title: string; description: string; location: string; dates: string; accent: number;
-  names?: string[]; hero: string | null; photos: AssetGeometry[];
+  names?: string[]; hero: string | null; photos: AssetGeometry[]; photoFit?: PhotoFit;
   coordinates: { latitude: number; longitude: number } | null;
 };
 export type SceneText = { x: number; y: number; size: number; text: string; font: "title" | "body"; color?: string; bounds?: Rect };

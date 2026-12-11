@@ -39,6 +39,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [filter, setFilter] = useState("all");
   const [day, setDay] = useState("");
   const [membership, setMembership] = useState("");
+  const [person, setPerson] = useState("");
   const [targetBook, setTargetBook] = useState(project ?? "");
   const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(null);
@@ -127,12 +128,15 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (selecting) actionPanel.current?.focus({ preventScroll: true });
     else setAction(null);
   }, [action, selecting]);
+  const people = useMemo(() => [...new Map(gallery.photos.flatMap((photo) => (photo.people ?? []).map((name) => [name.toLowerCase(), name] as const))).entries()]
+    .sort(([, a], [, b]) => a.localeCompare(b)), [gallery.photos]);
   const visible = useMemo(() => gallery.photos.filter((photo) => (!day || photo.day === day)
+    && (!person || photo.people?.some((name) => name.toLowerCase() === person))
     && (!membership || photo.projects.includes(membership))
     && (filter === "all" || filter === "selected" && allSelected.has(photo.id) || filter === "unpicked" && !photo.keeper
       || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict)
       || filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state))
-      || filter === "standouts" && (photo.score ?? 0) >= 80)), [gallery.photos, day, membership, filter, allSelected]);
+      || filter === "standouts" && (photo.score ?? 0) >= 80)), [gallery.photos, day, membership, filter, allSelected, person]);
   const groups = useMemo(() => layoutGallery(visible, width), [visible, width]);
   const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
@@ -246,6 +250,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <option value="selected">My current selection</option><option value="unpicked">Not in a spread</option><option value="standouts">Standouts</option>
       </select></label>
       <label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
+      {(people.length > 0 || person) && <label>People <select value={person} onChange={(event) => setPerson(event.target.value)}>
+        <option value="">Everyone</option>
+        {people.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select></label>}
       {!project && books.length > 0 && <label>Book <select value={membership} onChange={(event) => setMembership(event.target.value)}>
         <option value="">All books</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}

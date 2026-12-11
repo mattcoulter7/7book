@@ -247,7 +247,7 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
       void save({ startDate: values.get("day") || null, endDate: values.get("end") || values.get("day") || null });
     }}>
       <label>Day<input name="day" type="date" defaultValue={context.day ?? ""} /></label>
-      <label>Last day, if this lasted longer<input name="end" type="date" defaultValue={memory.end_date !== memory.start_date ? memory.end_date ?? "" : ""} /></label>
+      <label>Last day, if this lasted longer<input name="end" type="date" defaultValue={context.end !== context.day ? context.end ?? "" : ""} /></label>
       <button>Save date</button>
     </form>}
     {panel === "place" && <div className="chip-panel">
@@ -315,18 +315,17 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
     };
   }
 
-  async function story(op: "request" | "discard" | "apply" | "undo") {
+  async function story(op: "request" | "discard" | "undo") {
     setBusy(true); setError("");
     try {
-      if (op === "request" || op === "apply") {
+      if (op === "request") {
         for (const field of [titleFlush, descriptionFlush, noteFlush]) {
           if (await field.current?.() === false) { setError("Resolve the unsaved edit before continuing."); return; }
         }
       }
       const input = op === "request" ? { op, revision: revision.current }
         : op === "discard" ? { op, draft: draft?.id }
-        : op === "undo" ? { op, draft: draft?.id, revision: revision.current }
-        : { op, draft: draft?.id, revision: revision.current, title: draft?.output?.title, description: draft?.output?.description };
+        : { op, draft: draft?.id, revision: revision.current };
       const result = await workspaceRequest(project, { type: "story", memory: memory.id, input });
       if (result.revision) revision.current = result.revision;
       router.refresh();
@@ -357,10 +356,10 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
                 throw new DraftConflict(latest.memory.context_note, latest.memory.context_revision);
               }
             }} />
-          <small>Your private note helps 7book draft a story.</small>
-          {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Writing your draft…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
+          <small>Your private note helps 7book write the story.</small>
+          {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Writing your story…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
             : <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate story</button>}
-          {draft?.state === "failed" && <p role="status">The draft couldn’t finish. You can ask for another draft.</p>}
+          {draft?.state === "failed" && <p role="status">The story couldn’t finish.</p>}
         </div>
       </div>
       <details className="memory-more">
@@ -378,16 +377,10 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
       save={save("description")} onDraft={setDescriptionDraft} flushRef={descriptionFlush} />
     {fit && <p className="fit-warning" role="status">{fit}</p>}
     {error && <p role="alert">{error}</p>}
-    {!noteOpen && draft?.state === "pending" && <p role="status"><Cloud size={16} /> Writing your draft…</p>}
-    {draft?.state === "ready" && draft.output && <aside className="draft-fields private-note">
-      <h3>{draft.output.title}</h3><p>{draft.output.description}</p>
-      {(draft.revision !== memory.revision || titleDraft !== null || descriptionDraft !== null) && <p>Review both versions before applying the draft.</p>}
-      <div className="photo-actions">
-        <button disabled={busy} onClick={() => void story("apply")}>Apply draft</button>
-        <button className="quiet" disabled={busy} onClick={() => void story("discard")}>Keep mine</button>
-      </div>
-    </aside>}
+    {!noteOpen && draft?.state === "pending" && <p role="status"><Cloud size={16} /> Writing your story…</p>}
+    {draft?.state === "cancelled" && draft.output && draft.applied_revision === null && draft.revision !== memory.revision &&
+      <p role="status">Your current story is saved.</p>}
     {draft?.state === "applied" && draft.applied_revision === memory.revision &&
-      <button className="quiet" disabled={busy} onClick={() => void story("undo")}>Undo draft</button>}
+      <button className="quiet" disabled={busy} onClick={() => void story("undo")}>Undo story change</button>}
   </div>;
 }

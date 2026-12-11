@@ -3,7 +3,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { id } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
-import { readBook } from "@7book/domain/books";
+import { readBook, readSharedBook } from "@7book/domain/books";
+import { projectRecipients, sharedPhotos } from "@7book/domain/sharing";
 import { listMemories, readMemory } from "@7book/domain/memories";
 import { readBoard } from "@7book/domain/board";
 import { readAccountGallery } from "@7book/domain/account-gallery";
@@ -16,6 +17,8 @@ import { MemoryBoard } from "./MemoryBoard";
 import { PhotoGallery } from "../../PhotoGallery";
 import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
+import { BookPages } from "./BookPages";
+import { ShareProject } from "./ShareProject";
 import { WorkspaceRefresh } from "./WorkspaceControls";
 import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 
@@ -29,15 +32,33 @@ export default async function ProjectPage({ params, searchParams }: {
   const query = await searchParams;
   const view = query.view === "memories" || query.view === "book" ? query.view : "photos";
   const project = await getProject(user.id, key.data);
-  if (!project) notFound();
+  if (!project) {
+    const shared = user.onboarded && await readSharedBook(user.id, key.data);
+    if (!shared) notFound();
+    const photos = await sharedPhotos(user.id, key.data);
+    return <section className="workspace-content">
+      <Link href="/" className="back-link">← My books</Link>
+      <h1>{shared.title}</h1>
+      <p>Shared with you · Can view</p>
+      <BookPages pages={shared.pages} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
+      {!!photos.length && <details className="workspace-section"><summary>Project photos</summary>
+        <div className="shared-photos">{photos.map(({ id }, index) => {
+          const source = `/api/projects/${key.data}/shared-photo/${id}`;
+          return <a key={id} href={source} target="_blank" rel="noreferrer" aria-label={`Open photo ${index + 1}`}>
+            <img src={source} alt="" loading="lazy" /></a>;
+        })}</div>
+      </details>}
+    </section>;
+  }
   const path = "/projects/" + project.id;
-  const [photos, collection, board, gallery, book, balance] = await Promise.all([
+  const [photos, collection, board, gallery, book, balance, recipients] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
     view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
     view === "memories" && !query.memory ? readBoard(user.id, project.id) : null,
     view === "photos" ? readAccountGallery(user.id, project.id) : null,
     view === "book" ? readBook(user.id, project.id) : null,
     hosted && view === "photos" ? getCreditBalance(user.id) : null,
+    projectRecipients(user.id, project.id),
   ]);
   const selection = id.safeParse(query.memory);
   if (query.memory && !selection.success) notFound();
@@ -51,7 +72,10 @@ export default async function ProjectPage({ params, searchParams }: {
         <h1>{project.title}</h1>
         <p className="summary"><ProjectPhotoCount /> · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
       </div>
-      {view !== "photos" && <div className="photo-actions"><Link className="button coral" href={path + "#add-photos"}>Add photos</Link></div>}
+      <div className="photo-actions">
+        <ShareProject project={project.id} initial={recipients} />
+        {view !== "photos" && <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>}
+      </div>
       <nav className="project-tabs" aria-label="Book workspace">
         {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
           aria-current={view === tab ? "page" : undefined}>

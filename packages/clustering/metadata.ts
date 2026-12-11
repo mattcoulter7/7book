@@ -36,6 +36,15 @@ function record(value: unknown): RawMetadata {
   return value && typeof value === "object" && !Array.isArray(value) ? value as RawMetadata : {};
 }
 
+export function googlePhotoUrl(value: unknown) {
+  if (typeof value !== "string" || value.length > 512) return null;
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://photos.google.com" && !url.username && !url.password && /^\/photo\/[\w-]+$/u.test(url.pathname)) return url.origin + url.pathname;
+  } catch {}
+  return null;
+}
+
 const wallFormats = new Map<string, Intl.DateTimeFormat>();
 function wallAt(at: number, zone: string) {
   let format = wallFormats.get(zone);
@@ -72,6 +81,13 @@ function localizeTakeoutTime(time: DateCandidate, zone: string): DateCandidate {
 export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {}) {
   const corrections = { ...record(raw["7book:Corrections"]), ...overrides };
   const sourceList = Object.values(record(raw["7book:Sidecars"])).map(record);
+  const google = sourceList.filter((data) => data.source === "Google Photos");
+  const people = new Map<string, string>();
+  for (const data of google) for (const name of Array.isArray(data.people) ? data.people : []) {
+    if (typeof name === "string" && name.trim()) people.set(name.trim().normalize("NFC").toLowerCase(), name.trim().normalize("NFC"));
+  }
+  const urls = google.map((data) => googlePhotoUrl(data.url)).filter((url): url is string => Boolean(url));
+  const variantKeys = [...new Set([...urls, ...google.flatMap((data) => typeof data.variantKey === "string" ? [data.variantKey] : [])])];
   const placeSources: PlaceCandidate[] = [];
   const addPlace = (value: Place | null, source: string) => {
     if (value && !placeSources.some((other) => other.source === source && other.latitude === value.latitude && other.longitude === value.longitude)) {
@@ -126,6 +142,7 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
   const dateConflict = outsideRange || !manualDate && Boolean(chosenDate && times.some((candidate) => candidate.day !== chosenDate.day &&
       (candidate.instant && instant ? Math.abs(Date.parse(candidate.instant) - Date.parse(instant)) > 15 * 60_000 : true)));
   return {
+    people: [...people.values()].sort((a, b) => a.localeCompare(b)), sourceUrl: urls[0] ?? null, variantKeys,
     instant, inferredZone: chosenDate?.zone ?? matching?.zone ?? inferred?.zone ?? null, localDateTime: chosenDate?.wall ?? null, localDate: chosenDate?.day ?? null,
     precision: instant ? "instant" : chosenDate?.wall ? "local_datetime" : chosenDate ? "day" : "unknown",
     offset: chosenDate?.offset ?? matching?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,

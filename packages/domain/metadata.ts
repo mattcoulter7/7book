@@ -1,12 +1,17 @@
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { BookError, id } from "@7book/contracts";
-import { normalizeMetadata, parseCapture, point } from "@7book/clustering/metadata";
+import { googlePhotoUrl, normalizeMetadata, parseCapture, point } from "@7book/clustering/metadata";
 import { pool, transaction, type Tx } from "@7book/db";
 import { queueGrouping } from "./memory-grouping";
 
 const sidecarName = /\.(?:json|xmp)$/iu;
 const filenameKey = (filename: string) => filename.normalize("NFC").toLowerCase();
+
+export function originalTakeoutFilename(filename: string) {
+  const match = /^(.+?)(\(\d+\))?[-_](?:edited|modifi[ée]|modificato|bearbeitet|editad[oa]|bewerkt|redigerad|redigert|muokattu)(\(\d+\))?(\.[^.]+)$/iu.exec(filename.normalize("NFC"));
+  return match && !(match[2] && match[3]) ? match[1] + (match[2] ?? match[3] ?? "") + match[4] : null;
+}
 
 export function photoSidecarNames(filename: string) {
   const name = filename.normalize("NFC");
@@ -26,6 +31,14 @@ export function photoSidecarNames(filename: string) {
     }
   }
   return { original: filenameKey(original), exact, clipped };
+}
+
+export function aliasesForImport(filename: string) {
+  return [filename, originalTakeoutFilename(filename)].flatMap((name) => {
+    if (!name) return [];
+    const { exact, clipped } = photoSidecarNames(name);
+    return [...exact, ...clipped];
+  });
 }
 
 export function matchPhotoSidecars(photos: { filename: string; asset: string }[], sidecars: { filename: string; title?: string }[]) {
@@ -68,6 +81,7 @@ export function parseSidecar(filename: string, text: string) {
     const data = z.object({ title: z.string().max(255).optional().catch(undefined),
       photoTakenTime: z.object({ timestamp: numeric }).optional().catch(undefined),
       geoData: coordinates, geoDataExif: coordinates,
+      people: z.array(z.unknown()).max(200).optional().catch(undefined), url: z.unknown().optional(),
     }).parse(json);
     const seconds = data.photoTakenTime?.timestamp;
     const instant = seconds && Number.isSafeInteger(seconds) && seconds >= -4_000_000_000 && seconds < 7_258_118_400
@@ -75,8 +89,13 @@ export function parseSidecar(filename: string, text: string) {
     const capture = parseCapture(instant, "Google Photos")?.instant ?? null;
     const { latitude, longitude } = data.geoData ?? {};
     const places = point(latitude, longitude) ?? point(data.geoDataExif?.latitude, data.geoDataExif?.longitude);
-    if (!capture && !places) throw new BookError("SIDECAR_EMPTY", "This JSON file has no photo date or location.");
-    return { source: "Google Photos", title: data.title, capture, ...places };
+    const people = data.people?.flatMap((person) => {
+      const result = z.object({ name: z.string().trim().min(1).max(150).regex(/^[^\p{Cc}]+$/u) }).safeParse(person);
+      return result.success ? [result.data.name.normalize("NFC")] : [];
+    });
+    const url = googlePhotoUrl(data.url);
+    if (!capture && !places && !people?.length && !url) throw new BookError("SIDECAR_EMPTY", "This JSON file has no supported photo metadata.");
+    return { source: "Google Photos", title: data.title, capture, ...places, ...(people?.length ? { people } : {}), ...(url ? { url } : {}) };
   }
   if (/<!DOCTYPE|<!ENTITY/iu.test(text)) throw new BookError("SIDECAR_XML", "This XMP file could not be imported.");
   const tag = (name: string) => new RegExp(name + "=[\"']([^\"']{1,100})[\"']", "iu").exec(text)?.[1]
@@ -95,7 +114,8 @@ export function parseSidecar(filename: string, text: string) {
 export async function regroupAsset(tx: Tx, asset: string, owner: string) {
   const { rows } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
     WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import
-      AND NOT EXISTS (SELECT 1 FROM memory_asset ma WHERE ma.project=pa.project AND ma.asset=pa.asset)
+      AND NOT EXISTS (SELECT 1 FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=pa.project AND ma.asset=pa.asset
+        AND (ma.provenance<>'suggested' OR ma.excluded OR ma.focal_x<>0.5 OR ma.focal_y<>0.5 OR m.protected OR m.context_note<>'' OR NOT m.automatic_picks OR NOT m.included))
       AND NOT EXISTS (SELECT 1 FROM clustering_exception e WHERE e.project=pa.project AND e.asset=pa.asset AND e.resolution IS NOT NULL)
     ORDER BY pa.project`, [asset, owner]);
   for (const { project } of rows) await queueGrouping(tx, project, asset);
@@ -154,20 +174,35 @@ export async function refreshMetadata(tx: Tx, asset: string, sidecar: Record<str
 }
 
 export async function reconcileSidecars(tx: Tx, batch: string, owner: string, directory: string,
-  only?: string[], incoming?: { filename: string; data: Record<string, unknown> }) {
+  only?: string[], incoming?: { filename: string; data: Record<string, unknown> }, completedName?: string) {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["sidecars:" + batch + ":" + directory]);
-  const { rows } = await tx.query<{ filename: string; asset: string | null; data: Record<string, unknown> }>(
-    "SELECT filename,asset,data FROM imported_sidecar WHERE batch=$1 AND directory=$2 ORDER BY filename", [batch, directory]);
+  const { rows } = await tx.query<{ filename: string; asset: string | null; data: Record<string, unknown>; related_assets: string[] }>(
+    "SELECT filename,asset,data,related_assets FROM imported_sidecar WHERE batch=$1 AND directory=$2 ORDER BY filename", [batch, directory]);
   const aliases = only && new Set(only);
-  const scoped = aliases ? rows.filter(({ filename }) => aliases.has(filenameKey(filename))) : rows;
-  if (!scoped.length) return;
   const { rows: photos } = await tx.query<{ filename: string; asset: string }>(
     "SELECT filename,asset FROM imported_photo_name WHERE batch=$1 AND directory=$2", [batch, directory]);
+  if (completedName && aliases) {
+    const family = filenameKey(originalTakeoutFilename(completedName) ?? completedName);
+    for (const { filename } of photos) {
+      const original = originalTakeoutFilename(filename);
+      if (original && filenameKey(original) === family) for (const alias of aliasesForImport(filename)) aliases.add(alias);
+    }
+  }
+  const scoped = aliases ? rows.filter(({ filename }) => aliases.has(filenameKey(filename))) : rows;
+  if (!scoped.length) return;
+  const byAsset = Map.groupBy(photos, (photo) => photo.asset);
+  const byName = Map.groupBy(photos, (photo) => filenameKey(photo.filename));
   const titleKey = (value: unknown) => typeof value === "string" ? filenameKey(value) : undefined;
-  const matches = matchPhotoSidecars(photos, scoped.map(({ filename, data }) => {
+  const descriptors = scoped.map(({ filename, data }) => {
     const title = incoming?.filename === filename ? incoming.data.title ?? data.title : data.title;
     return { filename, title: typeof title === "string" ? title : undefined };
-  }));
+  });
+  const matches = matchPhotoSidecars(photos, descriptors);
+  const variants = photos.flatMap((photo) => {
+    const filename = originalTakeoutFilename(photo.filename);
+    return filename ? [{ filename, asset: photo.asset }] : [];
+  });
+  const matchedVariants = matchPhotoSidecars(variants, descriptors);
   const patches = new Map<string, Record<string, unknown>>();
   function record(asset: string, key: string, data: unknown) {
     const patch = patches.get(asset) ?? {};
@@ -184,16 +219,32 @@ export async function reconcileSidecars(tx: Tx, batch: string, owner: string, di
       if ((asset && asset === file.asset) || newTitle === undefined || newTitle === titleKey(file.data.title)) {
         const supplied = Object.entries(incoming.data).filter(([, value]) => value != null);
         data = { ...file.data, ...Object.fromEntries(supplied) };
+        if (Array.isArray(file.data.people) && Array.isArray(incoming.data.people)) {
+          data.people = [...new Set([...file.data.people, ...incoming.data.people])].slice(0, 200);
+        }
       } else data = incoming.data;
     }
-    if (file.asset && file.asset !== asset) record(file.asset, key, null);
-    if (asset) record(asset, key, data);
-    if (file.asset !== asset || !isDeepStrictEqual(file.data, data)) await tx.query(
-      "UPDATE imported_sidecar SET asset=$4,data=$5 WHERE batch=$1 AND directory=$2 AND filename=$3",
-      [batch, directory, file.filename, asset, data]);
+    const named = asset ? byAsset.get(asset) : undefined;
+    const primary = named?.find((photo) => photoSidecarNames(photo.filename).exact.has(filenameKey(file.filename))) ?? named?.[0];
+    const edited = data.source === "Google Photos" ? matchedVariants.get(file.filename) : null;
+    const original = primary && originalTakeoutFilename(primary.filename);
+    const editedName = edited ? variants.find((variant) => variant.asset === edited)?.filename : undefined;
+    const family = data.source === "Google Photos" && (edited || original) ? filenameKey(original ?? primary?.filename ?? editedName ?? file.filename) : null;
+    const originalAssets = original ? [...new Set(byName.get(filenameKey(original))?.map((photo) => photo.asset))] : [];
+    const related = [...new Set([edited, originalAssets.length === 1 ? originalAssets[0] : null].filter((id): id is string => Boolean(id && id !== asset)))].sort();
+    for (const previous of [file.asset, ...file.related_assets]) if (previous && previous !== asset && !related.includes(previous)) record(previous, key, null);
+    const changed = file.asset !== asset || !isDeepStrictEqual(file.data, data) || !isDeepStrictEqual(file.related_assets, related);
+    for (const current of [asset, ...related]) if (current) record(current, key, family ? { ...data, variantKey: JSON.stringify([batch, directory, family]) } : data);
+    if (changed) await tx.query(
+      "UPDATE imported_sidecar SET asset=$4,data=$5,related_assets=$6 WHERE batch=$1 AND directory=$2 AND filename=$3",
+      [batch, directory, file.filename, asset, data, related]);
+    if (!asset && related.length) matches.set(file.filename, related[0]);
   }
   for (const asset of [...patches.keys()].sort()) {
-    if (await refreshMetadata(tx, asset, patches.get(asset))) await regroupAsset(tx, asset, owner);
+    if (await refreshMetadata(tx, asset, patches.get(asset))) {
+      await regroupAsset(tx, asset, owner);
+      await tx.query(`UPDATE memory SET refresh_picks_at=now() WHERE id IN (SELECT memory FROM memory_asset WHERE asset=$1)`, [asset]);
+    }
   }
   return matches;
 }
