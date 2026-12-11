@@ -68,14 +68,14 @@ function storyText(page: Page, story: Story, limit: number, strict = true) {
 }
 
 export function checkStoryFit(story: Pick<Story, "id" | "title" | "description" | "location" | "dates">, photoCount: number) {
-  return storyText(blank(2, story.title), { ...story, accent: 0, hero: null, photos: [], coordinates: null }, photoCount > 1 ? 346 : 510);
+  return storyText(blank(2, story.title), { ...story, accent: 0, hero: null, photos: [], coordinates: null }, photoCount ? 320 : 510);
 }
 
-function frame(asset: AssetGeometry, bounds: Rect) {
+function frame(asset: AssetGeometry, bounds: Rect, fit: "fill" | "fit" = "fill") {
   const ratio = asset.width / asset.height;
   const desired = bounds.w / bounds.h;
   let rect = bounds;
-  if (Math.min(ratio / desired, desired / ratio) < 0.65) {
+  if (fit === "fit") {
     const w = Math.min(bounds.w, bounds.h * ratio);
     const h = w / ratio;
     rect = { x: bounds.x + (bounds.w - w) / 2, y: bounds.y + (bounds.h - h) / 2, w, h };
@@ -88,18 +88,51 @@ function frame(asset: AssetGeometry, bounds: Rect) {
     ppi: Math.floor(72 * Math.min(w / rect.w, h / rect.h)), alt: asset.alt };
 }
 
-function row(photos: AssetGeometry[], rect: Rect) {
-  const gap = 12;
-  const weights = photos.map((photo) => Math.min(1.75, Math.max(0.72, photo.width / photo.height)));
-  const sum = weights.reduce((a, b) => a + b, 0);
-  const space = rect.w - (photos.length - 1) * gap;
-  let x = rect.x;
-  return photos.map((photo, index) => {
-    const w = space * weights[index] / sum;
-    const result = frame(photo, { ...rect, x, w });
-    x += w + gap;
-    return result;
-  });
+const collageGap = 12;
+const aspect = (photo: AssetGeometry) => photo.width / photo.height;
+
+function singleFrame(photo: AssetGeometry, bounds: Rect) {
+  const width = Math.min(bounds.w, bounds.h * Math.max(.72, aspect(photo)));
+  return { ...bounds, x: bounds.x + (bounds.w - width) / 2, w: width };
+}
+
+function collage(photos: AssetGeometry[], bounds: Rect) {
+  if (photos.length === 1) return [singleFrame(photos[0], bounds)];
+  let best: Rect[] = [];
+  let highest = -Infinity;
+  for (const rows of [true, false]) {
+    for (let cuts = 0; cuts < 1 << (photos.length - 1); cuts++) {
+      const strips: AssetGeometry[][] = [[]];
+      for (const [index, photo] of photos.entries()) {
+        strips.at(-1)!.push(photo);
+        if (cuts & (1 << index)) strips.push([]);
+      }
+      const weights = strips.map((strip) => strip.map((photo) => Math.min(2.6, Math.max(.38, rows ? aspect(photo) : 1 / aspect(photo)))));
+      const totals = weights.map((strip) => strip.reduce((sum, value) => sum + value, 0));
+      const available = (rows ? bounds.h : bounds.w) - collageGap * (strips.length - 1);
+      const natural = totals.map((total) => Math.max(.25, 1 / total));
+      const totalSize = natural.reduce((sum, value) => sum + value, 0);
+      let offset = rows ? bounds.y : bounds.x;
+      const frames = weights.flatMap((strip, index) => {
+        const size = available * natural[index] / totalSize;
+        let cross = rows ? bounds.x : bounds.y;
+        const space = (rows ? bounds.w : bounds.h) - collageGap * (strip.length - 1);
+        const result = strip.map((weight) => {
+          const width = space * weight / totals[index];
+          const rect = rows ? { x: cross, y: offset, w: width, h: size } : { x: offset, y: cross, w: size, h: width };
+          cross += width + collageGap;
+          return rect;
+        });
+        offset += size + collageGap;
+        return result;
+      });
+      const retention = frames.map((rect, index) => Math.min(rect.w / rect.h / aspect(photos[index]), aspect(photos[index]) * rect.h / rect.w));
+      const balance = Math.min(...frames.map((rect) => rect.w * rect.h)) / (bounds.w * bounds.h / photos.length);
+      const score = retention.reduce((sum, value) => sum + value, 0) / photos.length + .22 * Math.min(...retention) + .18 * balance;
+      if (score > highest) { best = frames; highest = score; }
+    }
+  }
+  return best;
 }
 
 export function layoutMemory(story: Story, number: number, strict = false): [Page, Page] {
@@ -114,39 +147,22 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   if (count > 7 || new Set(story.photos.map((photo) => photo.id)).size !== count) {
     throw new BookError("INVALID_GEOMETRY", "This memory has an invalid photo selection.", 409);
   }
-  const end = storyText(left, story, count > 1 ? 346 : 510, strict);
+  const end = storyText(left, story, count ? 320 : 510, strict);
   if (!count) return [left, right];
   const hero = story.photos.find((photo) => photo.id === story.hero) ?? story.photos[0];
   const others = story.photos.filter((photo) => photo.id !== hero.id);
-  const leftCount = [0, 0, 1, 2, 2, 2, 3, 3][count];
-  const leftPhotos = others.slice(0, leftCount);
-  const supports = others.slice(leftCount);
-  if (leftPhotos.length) {
-    const top = Math.max(254, end + 15);
-    left.frames = row(leftPhotos, { x: 42, y: top, w: 632, h: 511 - top });
-  } else {
-    left.rectangles.push({ x: 42, y: 490, w: 145, h: 25, fill: accent });
-  }
-  if (!supports.length) {
-    right.frames = [frame(hero, { x: 44, y: 39, w: 635, h: 498 })];
-  } else if (hero.width / hero.height < 0.9 && supports.length > 1) {
-    const w = 407;
-    right.frames = [frame(hero, { x: 44, y: 39, w, h: 498 })];
-    const h = (498 - 12 * (supports.length - 1)) / supports.length;
-    right.frames.push(...supports.map((photo, index) => frame(photo, { x: 44 + w + 12, y: 39 + index * (h + 12), w: 635 - w - 12, h })));
-  } else {
-    right.frames = [
-      frame(hero, { x: 44, y: 39, w: 635, h: 333 }),
-      ...row(supports, { x: 44, y: 384, w: 635, h: 153 }),
-    ];
-  }
+  const top = Math.max(196, end + 18);
+  left.frames = [frame(hero, singleFrame(hero, { x: 42, y: top, w: 632, h: 534 - top }), story.photoFit)];
+  if (others.length) right.frames = collage(others, { x: 44, y: 39, w: 632, h: 498 })
+    .map((rect, index) => frame(others[index], rect, story.photoFit));
   return [left, right];
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const left = blank(2, "Memory map", "#e5efe4");
   const right = blank(3, "Places in this book", "#e5efe4");
-  const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1, label: story.location }] : []);
+  const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1,
+    label: story.location || story.title, key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, undefined, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: 42, y: 75, size: 36, font: "title", text: measure(mapTitle, 36, "title") <= 636 ? mapTitle : "Places we remember" });
@@ -172,11 +188,11 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
     left.dots.push({ x: mark.x, y: mark.y, r: radius, color: INK });
     left.text.push({ x: mark.x - measure(label, 8, "body") / 2, y: mark.y + 3, size: 8, text: label, font: "body", color: "#ffffff" });
   }
-  const grouped = new Map<string, number[]>();
-  for (const item of mapped) grouped.set(item.label, [...(grouped.get(item.label) ?? []), item.index]);
-  const groups = Array.from(grouped);
+  const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
   const entries = groups.slice(0, 40);
-  for (const [index, [label, membership]] of entries.entries()) {
+  for (const [index, group] of entries.entries()) {
+    const membership = group.map((item) => item.index);
+    const label = group[0].label;
     const x = index < 20 ? 48 : 365;
     const maximum = 275;
     const display = membership.slice(0, 6).join(", ") + (membership.length > 6 ? " +" + (membership.length - 6) : "") + "  " + label;
@@ -215,12 +231,12 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   return [left, right];
 }
 
-export function layoutCover(title: string, cover?: AssetGeometry, strict = false): Page {
+export function layoutCover(title: string, cover?: AssetGeometry, strict = false, fit?: "fill" | "fit"): Page {
   const front = blank(1, "Title", INK);
   front.rectangles.push({ x: 44, y: 66, w: 72, h: 8, fill: ACCENTS[0] });
   if (cover) {
     front.rectangles.push({ x: 353, y: 0, w: 367, h: HEIGHT, fill: ACCENTS[0] });
-    front.frames.push(frame(cover, { x: 374, y: 31, w: 315, h: 514 }));
+    front.frames.push(frame(cover, { x: 374, y: 31, w: 315, h: 514 }, fit));
   }
   const size = cover ? 38 : 52;
   const width = cover ? 296 : 625;
@@ -241,8 +257,8 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
 }
 
 export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false,
-  cover?: AssetGeometry, regions = [localMap], ends = { cover: true, closing: true }): Scene {
-  const pages = ends.cover ? [layoutCover(title, cover, strict)] : [];
+  cover?: AssetGeometry, regions = [localMap], ends: { cover: boolean; closing: boolean; photoFit?: "fill" | "fit" } = { cover: true, closing: true }): Scene {
+  const pages = ends.cover ? [layoutCover(title, cover, strict, ends.photoFit)] : [];
   if (withMap) pages.push(...mapSpread(stories, regions).map((page, index) => ({ ...page, number: pages.length + index + 1 })));
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict));
   if (ends.closing) {

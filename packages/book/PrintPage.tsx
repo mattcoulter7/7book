@@ -13,7 +13,9 @@ export function PrintPage({ page, source, fallback, id }: {
       viewBox={[frame.crop.x, frame.crop.y, frame.crop.w, frame.crop.h].join(" ")} overflow="hidden" preserveAspectRatio="none">
       <title>{frame.alt}</title>
       {fallback && <image href={fallback(frame.asset)} width={frame.width} height={frame.height} preserveAspectRatio="none" />}
-      <image href={source(frame.asset)} width={frame.width} height={frame.height} preserveAspectRatio="none" />
+      <image href={source(frame.asset)} width={frame.width} height={frame.height} preserveAspectRatio="none"
+        onError={fallback ? (event) => { event.currentTarget.style.visibility = "hidden"; } : undefined}
+        onLoad={fallback ? (event) => { event.currentTarget.style.visibility = ""; } : undefined} />
     </svg>)}
     {page.text.map((line, index) => <text key={index} x={line.x} y={line.y} fill={line.color ?? INK} fontSize={line.size}
       fontFamily={(line.font === "title" ? "'7book Title', 'Titan One'" : "'7book Body', 'DM Sans'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}

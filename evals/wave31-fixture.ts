@@ -27,6 +27,8 @@ export async function seed() {
     await tx.query(`INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$1,now()+interval '2 hours',now(),now())`, [owner, token]);
     await tx.query(`INSERT INTO project(id,owner,title,timezone) SELECT id,$1,title,'Australia/Sydney'
       FROM unnest($2::uuid[],$3::text[]) AS p(id,title)`, [owner, projects, ["Coast and country", "Empty book", "One photo", "Five dates"]]);
+    // This fixture starts with an explicitly arranged book to exercise moves and undo in that order.
+    await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
     const data = assets.map((id, i) => {
       const image = i % dimensions.length;
       const [width, height] = dimensions[image];

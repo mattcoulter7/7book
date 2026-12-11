@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { interpret } from "@7book/clustering";
+import { normalizeMetadata } from "@7book/clustering/metadata";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
 import { comparisonVersion, editorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
 import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7book/contracts";
@@ -9,10 +9,13 @@ import { pairKey, stacks, suggest, validateSelection, type Candidate, type Overr
 import { queueReadyComparisons } from "./comparison";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
+import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
+import { layoutMemory } from "@7book/book/layout";
+import type { PhotoFit } from "@7book/book/types";
 
 export type Memory = {
   id: string; title: string; description: string; location: string; location_confirmed: boolean;
-  start_date: string | null; end_date: string | null; latitude: number | null; longitude: number | null;
+  start_date: string | null; end_date: string | null; date_confirmed: boolean; latitude: number | null; longitude: number | null;
   position: number; revision: number; membership_revision: number; stack_revision: number;
   selection_revision: number; selection_accepted: boolean; included: boolean; accent: number; hero: string | null;
   context_note: string; context_revision: number;
@@ -20,6 +23,7 @@ export type Memory = {
 };
 export type MemoryPhoto = {
   id: string; name: string; stack: string; excluded: boolean; focal_x: number; focal_y: number;
+  width: number; height: number;
   assessment: Editorial | null; legacy: { summary: string | null; explanation: string | null; score: number | null } | null;
   embedded: boolean; visionState: string | null; embeddingState: string | null;
 };
@@ -37,12 +41,13 @@ export const editMemorySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("exclude"), revision, asset: id, excluded: z.boolean() }),
 ]);
 type MemoryEdit = z.infer<typeof editMemorySchema>;
-const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,
+const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
   m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.automatic_picks`;
 
 export async function lockProject(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+  const { rows: [book] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
+    "SELECT revision,memory_order FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   return book;
 }
@@ -52,41 +57,54 @@ export async function touchBook(tx: Tx, project: string) {
 }
 
 export async function listMemories(owner: string, project: string) {
+  return transaction(async (tx) => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   const [memories, exceptions] = await Promise.all([
-    pool.query<Memory & { photo: string | null; picked: number; total: number }>(`SELECT ${memoryColumns},
+    tx.query<Memory & { photo: string | null; picked: number; total: number; memory_order: MemoryOrder }>(`SELECT ${memoryColumns},p.memory_order,
       coalesce(m.hero,(SELECT asset FROM memory_asset WHERE memory=m.id AND NOT excluded ORDER BY asset LIMIT 1)) AS photo,
       (SELECT count(*)::int FROM selection_item WHERE memory=m.id) AS picked,
       (SELECT count(*)::int FROM memory_asset WHERE memory=m.id AND NOT excluded) AS total
-      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2
-      ORDER BY m.start_date NULLS LAST,m.position,m.id`, [project, owner]),
-    pool.query<{ id: string; name: string; reasons: string[]; suggestion: string | null }>(`SELECT a.id,a.name,e.reasons,e.suggestion
+      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2`, [project, owner]),
+    tx.query<{ id: string; name: string; reasons: string[]; suggestion: string | null }>(`SELECT a.id,a.name,e.reasons,e.suggestion
       FROM clustering_exception e JOIN project_asset pa ON pa.project=e.project AND pa.asset=e.asset
       JOIN asset a ON a.id=e.asset AND a.owner=pa.owner
       WHERE e.project=$1 AND pa.owner=$2 AND pa.included AND e.resolution IS NULL AND a.state='ready' AND a.deleted_at IS NULL
       ORDER BY a.created_at,a.id LIMIT 501`, [project, owner]),
   ]);
-  return { memories: memories.rows, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
+  const ordered = memories.rows.length ? orderMemories(memories.rows, await memoryEvidence(tx, project), memories.rows[0].memory_order)
+    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location })) : [];
+  return { memories: ordered, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
+  });
 }
 
 export async function readMemory(owner: string, project: string, memory: string) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const { rows: [record] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m JOIN project p ON p.id=m.project
+    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit }>(`SELECT ${memoryColumns},p.photo_fit FROM memory m JOIN project p ON p.id=m.project
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
     if (!record) return null;
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
+    const context = summarizeMemory(record, (await memoryEvidence(tx, project, memory)).get(memory) ?? []);
     const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides);
     const { rows: [draft] } = await tx.query<{
       id: string; revision: number; context: string; state: string; applied_revision: number | null;
       output: { title: string; description: string; uncertainties?: string[] } | null;
     }>(`SELECT id,revision,context,state,output,applied_revision FROM memory_story_draft
       WHERE memory=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [memory]);
-    return { memory: record, photos, picks, suggestion, draft: draft ?? null };
+    const geometry = picks.flatMap(({ asset }) => {
+      const photo = photos.find((item) => item.id === asset);
+      return photo?.width && photo.height ? [{ id: photo.id, alt: photo.name, width: photo.width, height: photo.height,
+        focalX: photo.focal_x, focalY: photo.focal_y }] : [];
+    });
+    const dates = [context.day, context.end !== context.day ? context.end : null].filter(Boolean).join(" – ");
+    const cropFrames = layoutMemory({ ...record, location: context.location, coordinates: context.place, dates, photos: geometry,
+      photoFit: record.photo_fit }, 1).flatMap((page) => page.frames).filter((frame) => frame.crop.w < frame.width - 1 || frame.crop.h < frame.height - 1);
+    return { memory: record, context, photos, picks, suggestion, draft: draft ?? null, cropFrames };
   });
 }
 
 async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
-  const { rows } = await tx.query<Row>(`SELECT a.id,a.name,ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
+  const { rows } = await tx.query<Row>(`SELECT a.id,a.name,a.width,a.height,ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
     editorial.result AS assessment,
     previous.result AS legacy,
     (ae.asset IS NOT NULL) AS embedded,ae.embedding::text AS vector,md.technical->>'hash' AS hash,
@@ -116,13 +134,16 @@ async function reviewData(tx: Tx, memory: string, pending?: Override, automatic 
     const winner = pair.winner === "left" ? pair.left_asset : pair.winner === "right" ? pair.right_asset : null;
     if (winner) adjustments.set(winner, Math.min(.06, (adjustments.get(winner) ?? 0) + .035));
   }
-  const candidates: Candidate[] = rows.map((row) => ({
+  const candidates: Candidate[] = rows.map((row) => {
+    const metadata = normalizeMetadata(row.raw ?? {}, row.overrides);
+    return {
     id: row.id, excluded: row.excluded, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
-    at: interpret(row.raw ?? {}, row.overrides).at,
+    at: metadata.instant ? Date.parse(metadata.instant) : null, variantKeys: metadata.variantKeys,
     quality: row.assessment ? Math.min(1, row.assessment.score / 100 + (automatic ? 0 : adjustments.get(row.id) ?? 0))
       : rows.every((photo) => !photo.assessment) && typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
     type: row.assessment?.shotType,
-  }));
+    };
+  });
   // An emerging automatic stack may suggest a change, but it cannot invalidate accepted picks.
   const confirmed = overrides.map((pair) => pairKey(pair.left, pair.right));
   const protectedPairs = picks.flatMap((a, index) => picks.slice(index + 1).flatMap((b) =>
@@ -167,20 +188,33 @@ async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | n
 
 export async function refreshAutomaticPicks() {
   const { rows } = await pool.query<{ id: string; project: string }>(`SELECT m.id,m.project FROM memory m
-    JOIN project p ON p.id=m.project WHERE m.automatic_picks AND m.refresh_picks_at IS NOT NULL AND p.archived_at IS NULL
+    JOIN project p ON p.id=m.project WHERE m.refresh_picks_at IS NOT NULL AND p.archived_at IS NULL
     ORDER BY m.refresh_picks_at,m.id LIMIT 24`);
   for (const item of rows) await transaction(async (tx) => {
     const project = await tx.query("SELECT 1 FROM project WHERE id=$1 AND archived_at IS NULL FOR UPDATE", [item.project]);
     if (!project.rowCount) return;
     const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m
-      WHERE m.id=$1 AND m.project=$2 AND m.automatic_picks AND m.refresh_picks_at IS NOT NULL FOR UPDATE`, [item.id, item.project]);
+      WHERE m.id=$1 AND m.project=$2 AND m.refresh_picks_at IS NOT NULL FOR UPDATE`, [item.id, item.project]);
     if (!memory) return;
-    const { candidates, overrides, picks } = await reviewData(tx, memory.id, undefined, true);
-    const next = suggest(candidates, picks.filter((pick) => pick.pinned), overrides, true);
+    const { candidates, overrides, picks, map } = await reviewData(tx, memory.id, undefined, memory.automatic_picks);
+    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, true) : { picks, hero: memory.hero };
+    let changed = false;
     if (next.hero === memory.hero && next.picks.length === picks.length && next.picks.every((pick, index) => picks[index].asset === pick.asset)) {
-      await tx.query("UPDATE memory SET refresh_picks_at=NULL WHERE id=$1", [memory.id]);
+      const selectionChanges = await tx.query(`SELECT 1 FROM selection_item s JOIN jsonb_each_text($2::jsonb) entry ON s.asset=entry.key::uuid
+        WHERE s.memory=$1 AND s.stack<>entry.value::uuid LIMIT 1`, [memory.id, map]);
+      if (selectionChanges.rowCount) await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
+      const { rowCount } = await tx.query(`UPDATE memory_asset ma SET stack=entry.value::uuid FROM jsonb_each_text($2::jsonb) entry
+        WHERE ma.memory=$1 AND ma.asset=entry.key::uuid AND ma.stack<>entry.value::uuid`, [memory.id, map]);
+      if (selectionChanges.rowCount) await tx.query(`INSERT INTO selection_item(memory,asset,stack,position,pinned)
+        SELECT $1,asset,stack,position,pinned FROM jsonb_to_recordset($2::jsonb) AS s(asset uuid,stack uuid,position int,pinned bool)`,
+        [memory.id, JSON.stringify(picks.map((pick, index) => ({ ...pick, stack: map[pick.asset], position: index + 1 })))]);
+      changed = Boolean(rowCount);
+      await tx.query(`UPDATE memory SET refresh_picks_at=NULL,stack_revision=stack_revision+$2,revision=revision+$2 WHERE id=$1`, [memory.id, Number(changed)]);
     } else {
       await savePicks(tx, memory, next.picks, next.hero, "automatic");
+      changed = true;
+    }
+    if (changed) {
       await tx.query(`WITH updated AS (UPDATE project SET revision=revision+1,updated_at=now()
         WHERE id=$1 RETURNING revision)
         UPDATE board_change SET after_revision=updated.revision FROM updated
@@ -270,11 +304,13 @@ export async function editMemory(owner: string, project: string, memory: string,
       const end = fields.endDate === undefined ? record.end_date : fields.endDate;
       if (start && end && start > end) throw new BookError("DATE_ORDER", "The end date must be on or after the start date.");
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
-        included=$8,position=$9,latitude=$10,longitude=$11,revision=revision+1,protected=true WHERE id=$1`,
+        included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,protected=true WHERE id=$1`,
       [memory, fields.title || record.title, fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
-        fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null]);
+        fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null,
+        fields.startDate !== undefined || fields.endDate !== undefined]);
+      if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
     } else if (data.op === "selection") {
       await savePicks(tx, record, data.fields.picks, data.fields.hero, "reviewed");
     } else if (data.op === "stack") {

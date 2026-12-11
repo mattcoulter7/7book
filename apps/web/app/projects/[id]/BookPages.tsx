@@ -10,19 +10,20 @@ import { curlStrips, type Curl } from "./page-curl";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
-const sheet = (page?: Page, id?: string) => page && <PrintPage id={id} page={page} source={full} fallback={thumbnail} />;
+const sheet = (page?: Page, id?: string, sharedSource?: (asset: string) => string) => page &&
+  <PrintPage id={id} page={page} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
 
-function TurningLeaf({ turn, front, back }: { turn: Curl; front?: Page; back?: Page }) {
+function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: Page; back?: Page; sharedSource?: (asset: string) => string }) {
   const id = useId();
   const width = turn.width / stripCount;
   const overlap = 1.5;
   return <div className="book-turn" aria-hidden="true" data-page-turn={turn.progress.toFixed(3)}>
     <svg className="book-turn-defs" width="0" height="0"><defs>
-      {sheet(front, id + "-front")}
-      {sheet(back, id + "-back")}
+      {sheet(front, id + "-front", sharedSource)}
+      {sheet(back, id + "-back", sharedSource)}
     </defs></svg>
     {curlStrips(turn, stripCount).map((strip) => {
       const page = strip.back ? back : front;
@@ -42,9 +43,10 @@ function TurningLeaf({ turn, front, back }: { turn: Curl; front?: Page; back?: P
   </div>;
 }
 
-export function BookPages({ pages, requested, memory, project, zoom }: {
-  pages: Page[]; requested?: string; memory?: string; project: string; zoom: boolean;
+export function BookPages({ pages, requested, memory, project, zoom, shared }: {
+  pages: Page[]; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
 }) {
+  const sharedSource = shared ? (asset: string) => `/api/projects/${project}/shared-photo/${asset}` : undefined;
   const spreads: Page[][] = [];
   for (const page of pages) {
     if (page.side === "right" && spreads.at(-1)?.[0].side === "left") spreads.at(-1)!.push(page);
@@ -156,12 +158,12 @@ export function BookPages({ pages, requested, memory, project, zoom }: {
         onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
         onLostPointerCapture={(event) => finish(event, false)}>
         <div className="book-open" style={{ transform: `translateX(${offset}%)` }}>
-          <div className="print-sheet book-leaf">{sheet(target && !forward ? left(target) : left(spread))}</div>
-          <div className="print-sheet book-leaf">{sheet(target && forward ? right(target) : right(spread))}</div>
+          <div className="print-sheet book-leaf">{sheet(target && !forward ? left(target) : left(spread), undefined, sharedSource)}</div>
+          <div className="print-sheet book-leaf">{sheet(target && forward ? right(target) : right(spread), undefined, sharedSource)}</div>
           {turn && <>
             <div aria-hidden="true" className="book-curl-shadow" style={{ opacity: shadow * .76,
               transform: `translate(${turn.direction * Math.cos(turn.progress * Math.PI) * 34}%, ${turn.pull * .4}px)` }} />
-            <TurningLeaf turn={turn} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} />
+            <TurningLeaf turn={turn} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} sharedSource={sharedSource} />
           </>}
         </div>
       </div>
@@ -171,7 +173,7 @@ export function BookPages({ pages, requested, memory, project, zoom }: {
           <span aria-live="polite">{spread.length === 2 ? `Pages ${page.number}–${spread[1].number}` : `Page ${page.number}`} of {pages.length}</span>
           <button type="button" className="quiet" aria-disabled={index === spreads.length - 1 || !!turn} onClick={() => turnPage(1)}>Next →</button>
         </div>
-        {page.memory && <Link className="button coral" href={`/projects/${project}?view=memories&memory=${page.memory}&page=${page.number}`}>Edit memory</Link>}
+        {!shared && page.memory && <Link className="button coral" href={`/projects/${project}?view=memories&memory=${page.memory}&page=${page.number}`}>Edit memory</Link>}
       </div>
       <nav className="spread-index" aria-label="Jump to a spread">
         {spreads.map(([item], position) => <button type="button" className="quiet" key={item.number} aria-disabled={!!turn}

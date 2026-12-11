@@ -11,14 +11,15 @@ type PageOption = "include_cover" | "map" | "include_closing";
 export function BookPreview({ project, book: data, requested, memory, zoom }: {
   project: string; book: Book; requested?: string; memory?: string; zoom: boolean;
 }) {
-  const { book, scene, cover, issues, warnings, manual, blocked, exports } = data;
+  const { book, scene, cover, issues, warnings, manual, blocked, exports, previewHash } = data;
   const [review, setReview] = useState("");
   const reviewNeeded = Boolean(issues.length || warnings.length || manual);
-  const reviewKey = JSON.stringify([book.revision, cover?.id, issues, warnings, manual]);
+  const reviewKey = JSON.stringify([previewHash, book.revision, cover?.id, issues, warnings, manual]);
   const confirmed = review === reviewKey;
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
+    | { op: "photo_fit"; fit: "fill" | "fit"; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
@@ -29,6 +30,13 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
+        <label>Photo framing <select value={pending?.op === "photo_fit" ? pending.fit : book.photo_fit} disabled={busy || !!pending}
+          onChange={async (event) => {
+            const input = { op: "photo_fit" as const, fit: event.target.value === "fit" ? "fit" as const : "fill" as const, revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }}><option value="fill">Fill frames</option><option value="fit">Fit whole photos</option></select></label>
         {([["include_cover", "Include cover page"], ["map", "Include the two-page memory map"],
           ["include_closing", "Include closing page"]] as const).map(([op, label]) =>
           <label className="check-line" key={op}><input type="checkbox" checked={pending?.op === op ? pending.enabled : book[op]}
@@ -71,7 +79,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
           I’ve reviewed the preview and want to export it as shown.</label>}
         <button disabled={busy || !!pending || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
-            manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null } },
+            manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
           () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>
         {exporting && error ? <p role="alert">{error}</p> : notice && <p role="status">{notice}</p>}
         {exports.length > 0 && <div><h3>Exports</h3>

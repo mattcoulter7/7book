@@ -20,6 +20,7 @@ export async function libraryImport(owner: string) {
 
 type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
 export type GalleryPhoto = {
+  people?: string[];
   id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
@@ -72,7 +73,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   }
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
-    return { id: row.id, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
+    return { id: row.id, people: meta.people, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [

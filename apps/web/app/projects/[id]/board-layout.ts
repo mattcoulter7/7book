@@ -2,7 +2,7 @@ import type { BoardMemory, BoardPhoto, readBoard } from "@7book/domain/board";
 
 export type Board = Awaited<ReturnType<typeof readBoard>>;
 export type Source = { kind: "memory"; memory: string } | { kind: "photos" | "library"; ids: string[]; lead: string };
-export type Spot = { kind: "order"; before: string | null } | { kind: "new"; before: string | null }
+export type Spot = { kind: "order"; before: string | null } | { kind: "new"; before: string | null; keepPosition?: boolean }
   | { kind: "strip"; memory: string | null; beforePhoto: string | null };
 export type Point = { x: number; y: number };
 export const provisionalMemory = "new-memory-preview";
@@ -44,7 +44,8 @@ export function projectBoard(board: Board, source: Source, spot: Spot | null): B
     const index = spot.before ? memories.findIndex((memory) => memory.id === spot.before) : memories.length;
     if (index >= 0) {
       const preview: BoardMemory = { id: provisionalMemory, title: "New memory", accent: 2, day: null, location: "", hero: null,
-        included: true, revision: 1, photos: photos.map((photo) => ({ ...photo, position: photo.pinned ? photo.position : null })) };
+        included: true, revision: 1, place: null, inferred: false, distance: null,
+        photos: photos.map((photo) => ({ ...photo, position: photo.pinned ? photo.position : null })) };
       memories.splice(index, 0, preview);
     }
   }

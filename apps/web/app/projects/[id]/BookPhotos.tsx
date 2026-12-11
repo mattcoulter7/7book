@@ -153,7 +153,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       } catch { messages.push(`Could not read ${file.name}.`); }
     }
     if (linked) messages.push(`${linked} metadata files matched.`);
-    if (waiting) messages.push(`${waiting} metadata files are awaiting an exact photo match in this import.`);
+    if (waiting) messages.push("Photo dates are applied when their matching photos finish uploading in the same import.");
     setNotice(messages.join(" "));
   }
 
@@ -186,13 +186,16 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
             <button type="button" className="quiet" aria-expanded={googleOpen} onClick={() => setGoogleOpen(!googleOpen)}>
               <ImagePlus size={17} /> Google Photos
             </button>
-            {googleOpen && (allowGoogle ? <form method="post" action="/api/imports/google/start" className="service-option form-stack">
-              <input type="hidden" name="project" value={project} />
-              <label><input type="checkbox" name="consent" value="selected-photos" required />
-                Allow 7book to download, store and process the photos I select.</label>
-              <button type="submit">Open Google Photos</button>
-              <a href="/legal/privacy">Privacy policy</a>
-            </form> : <p role="status">Google Photos isn’t available here yet.</p>)}
+            {googleOpen && <>
+              <p>To keep dates from Google Takeout, choose the ZIP under Photos or add the extracted folder with its JSON files.</p>
+              {allowGoogle ? <form method="post" action="/api/imports/google/start" className="service-option form-stack">
+                <input type="hidden" name="project" value={project} />
+                <label><input type="checkbox" name="consent" value="selected-photos" required />
+                  Allow 7book to download, store and process the photos I select.</label>
+                <button type="submit">Open Google Photos</button>
+                <a href="/legal/privacy">Privacy policy</a>
+              </form> : <p role="status">Direct import isn’t available here yet.</p>}
+            </>}
             {credits !== undefined && <small>New photos use 1 credit each. <a href="/billing">{credits} available</a></small>}
           </div>}
           <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />

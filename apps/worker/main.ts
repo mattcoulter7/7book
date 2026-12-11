@@ -7,7 +7,7 @@ import { groupPhoto, type PhotoBook, type PhotoMetadata } from "@7book/domain/me
 import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
 import { cleanFinishedUploads, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { finishIngestionTask, lockIngestionTask, recoversAutomatically, recoveryDelay, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
-import { runStory } from "@7book/domain/stories";
+import { queueAutomaticStories, runStory } from "@7book/domain/stories";
 import { runComparison } from "@7book/domain/comparison";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
@@ -24,19 +24,29 @@ const reportQueueError = (error: Error) => console.warn("Background work error",
 async function runGrouping(task: IngestionTask) {
   const { project, asset } = z.object({ project: id, asset: id }).parse(task.payload);
   await transaction(async (tx) => {
-    const { rows: [book] } = await tx.query<PhotoBook>("SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 FOR UPDATE", [project]);
+    const { rows: [book] } = await tx.query<PhotoBook>("SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 AND archived_at IS NULL AND NOT library_import FOR UPDATE", [project]);
     if (!await lockIngestionTask(tx, task)) return;
     if (book) {
-      const { rows: [photo] } = await tx.query<PhotoMetadata>(`SELECT pa.asset,am.raw,pa.overrides
+      const pendingImport = await tx.query(`SELECT 1 FROM upload_session own
+        JOIN import_batch b ON b.id=own.batch AND b.canceled_at IS NULL AND b.created_at>now()-interval '30 minutes'
+        JOIN upload_session other ON other.batch=b.id AND other.id<>own.id
+        LEFT JOIN asset pending ON pending.id=other.asset AND pending.state='queued' AND pending.processing_canceled_at IS NULL AND pending.deleted_at IS NULL
+        WHERE own.project=$1 AND own.asset=$2 AND (other.state='transferring' AND other.updated_at>now()-interval '5 minutes' OR pending.id IS NOT NULL)
+        LIMIT 1`, [project, asset]);
+      if (pendingImport.rowCount) {
+        await tx.query(`UPDATE processing_task SET state='pending',available_at=now()+interval '20 seconds',dispatched_at=NULL,
+          lease_until=NULL,lease_token=NULL,attempt=greatest(0,attempt-1) WHERE id=$1`, [task.id]);
+        return;
+      }
+      const { rows: [photo] } = await tx.query<PhotoMetadata>(`SELECT pa.asset,am.raw,pa.overrides,ma.memory AS "currentMemory"
         FROM project_asset pa JOIN asset_metadata am ON am.asset=pa.asset
         JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready' AND a.processing_canceled_at IS NULL
+        LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset LEFT JOIN memory m ON m.id=ma.memory
         WHERE pa.project=$1 AND pa.asset=$2 AND pa.included
-          AND NOT EXISTS (SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2)
+          AND (ma.memory IS NULL OR ma.provenance='suggested' AND NOT ma.excluded AND ma.focal_x=0.5 AND ma.focal_y=0.5
+            AND m.automatic_picks AND NOT m.protected AND m.context_note='' AND m.included)
           AND NOT EXISTS (SELECT 1 FROM clustering_exception WHERE project=$1 AND asset=$2 AND resolution IS NOT NULL)`, [project, asset]);
-      if (photo) {
-        await groupPhoto(tx, book, photo);
-        await touchBook(tx, project);
-      }
+      if (photo && await groupPhoto(tx, book, photo)) await touchBook(tx, project);
     }
     await finishIngestionTask(tx, task);
   });
@@ -132,7 +142,8 @@ async function cleanup() {
 
 async function processServiceEvents() {
   while (!shutdown.signal.aborted) {
-    const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(), refreshAutomaticPicks()]);
+    const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
+      refreshAutomaticPicks().then(queueAutomaticStories)]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }

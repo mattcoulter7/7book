@@ -33,3 +33,32 @@ export function groupingFit(capture: Capture, first: Capture, closest: Capture) 
   if (gap <= 120 && span <= 390 && distance <= 5) return "uncertain";
   return "separate";
 }
+
+export type GroupCapture = { day: string; clock: number | null; place: Point | null; families: string[] };
+const hour = 3_600_000;
+const dayMillis = 24 * hour;
+const midnight = (day: string) => Date.parse(day + "T00:00:00Z");
+
+export function groupCapture(raw: Record<string, unknown>, overrides: Record<string, unknown>): GroupCapture {
+  const metadata = normalizeMetadata(raw, overrides);
+  return { day: metadata.localDate ?? "", clock: metadata.localDateTime ? Date.parse(metadata.localDateTime + "Z") : null,
+    place: metadata.placeConflict ? null : metadata.place, families: metadata.variantKeys };
+}
+
+export function groupDistance(photo: GroupCapture, members: GroupCapture[], bookDays: number) {
+  if (photo.families.some((id) => members.some((member) => member.families.includes(id)))) return -1;
+  if (!photo.day) return members.every((member) => !member.day) ? 0 : null;
+  const dated = members.filter((member) => member.day);
+  if (!dated.length) return null;
+  const [maxGap, maxSpan, maxKm] = bookDays <= 7 ? [2, 6, 4] : bookDays <= 35 ? [12, 32, 8] : [36, 72, 15];
+  let nearest = Infinity;
+  for (const member of dated) {
+    if (bookDays <= 7 && photo.day !== member.day) return null;
+    const dayGap = Math.abs(midnight(photo.day) - midnight(member.day));
+    const gap = photo.clock !== null && member.clock !== null ? Math.abs(photo.clock - member.clock) : dayGap;
+    if (gap > maxSpan * hour || (photo.place && member.place && distanceKm(photo.place, member.place) > maxKm)) return null;
+    nearest = Math.min(nearest, gap);
+  }
+  const days = [photo, ...dated].map((item) => midnight(item.day));
+  return Math.max(...days) - Math.min(...days) <= Math.ceil(maxSpan / 24) * dayMillis && nearest <= maxGap * hour ? nearest : null;
+}

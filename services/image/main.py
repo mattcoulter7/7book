@@ -13,9 +13,10 @@ from typing import Literal
 
 import numpy as np
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
 from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from . import blobs
 
 if os.name != "nt":
@@ -34,6 +35,35 @@ class ImageRequest(BaseModel):
     original: str
     prefix: str
     operation: Literal["prepare", "print", "embedding", "metadata"]
+
+
+class ContactCardRequest(BaseModel):
+    thumbnails: list[str] = Field(min_length=1, max_length=7)
+
+
+def render_contact_card(thumbnails):
+    columns = (1, 2, 3, 2, 3, 3, 4)[len(thumbnails) - 1]
+    rows = (len(thumbnails) + columns - 1) // columns
+    cell = 228
+    card = Image.new("RGB", (columns * cell, rows * cell), "#eee8df")
+    for index, key in enumerate(thumbnails):
+        if not re.fullmatch(r"derivatives/[a-f0-9-]{36}/[a-f0-9-]{36}/v\d+/thumb\.jpg", key):
+            raise ValueError("Invalid thumbnail key")
+        with blobs.source(key, storage_path(key)) as path, Image.open(path) as photo:
+            tile = ImageOps.contain(photo.convert("RGB"), (cell - 10, cell - 10))
+            cx, cy = index % columns * cell, index // columns * cell
+            card.paste(tile, (cx + (cell - tile.width) // 2, cy + (cell - tile.height) // 2))
+    out = io.BytesIO()
+    card.save(out, format="JPEG", quality=84, optimize=True)
+    return out.getvalue()
+
+
+@app.post("/contact-card")
+def contact_card(request: ContactCardRequest):
+    try:
+        return Response(render_contact_card(request.thumbnails), media_type="image/jpeg")
+    except (OSError, ValueError, blobs.BlobUnavailable) as exc:
+        raise HTTPException(status_code=422, detail="Contact card could not be rendered") from exc
 
 
 def storage_path(key: str) -> Path:

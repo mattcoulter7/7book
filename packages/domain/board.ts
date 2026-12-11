@@ -1,23 +1,34 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { BookError, id, ids, revision } from "@7book/contracts";
-import { distanceKm } from "@7book/clustering";
+import type { Place } from "@7book/clustering/metadata";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { transaction, type Tx } from "@7book/db";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
+import { memoryEvidence, memoryOrder, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
-  included: boolean; revision: number; photos: BoardPhoto[] };
+  included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null };
 
-export async function readBoard(owner: string, project: string): Promise<{ revision: number; memories: BoardMemory[]; tray: BoardPhoto[] }> {
+async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
+  const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision">>(`SELECT
+    id,title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,revision
+    FROM memory WHERE project=$1`, [project]);
+  return orderMemories(rows, await memoryEvidence(tx, project), sort);
+}
+
+const orderKeyFor = (ids: string[]) => createHash("sha256").update(ids.join(",")).digest("hex");
+
+export async function readBoard(owner: string, project: string): Promise<{ revision: number; order: MemoryOrder; orderKey: string; memories: BoardMemory[]; tray: BoardPhoto[] }> {
   return transaction(async (tx) => {
   await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-  const { rows: [record] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL", [project, owner]);
+  const { rows: [record] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
+    "SELECT revision,memory_order FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL", [project, owner]);
   if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const { rows: memories } = await tx.query<Omit<BoardMemory, "photos">>(`SELECT id,title,start_date::text AS day,location,hero,accent,included,revision
-    FROM memory WHERE project=$1 ORDER BY position,start_date NULLS LAST,id`, [project]);
+  const memories = await orderedBoardMemories(tx, project, record.memory_order);
   const { rows } = await tx.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
     s.position,coalesce(s.pinned,false) AS pinned
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
@@ -25,19 +36,23 @@ export async function readBoard(owner: string, project: string): Promise<{ revis
     LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=a.id
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
-  return { revision: record.revision, memories: memories.map((memory) => ({ ...memory, photos: byMemory.get(memory.id) ?? [] })),
+  return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
+    memories: memories.map(({ memory: { id, title, hero, accent, included, revision }, day, location, place, inferred, distance }) =>
+      ({ id, title, hero, accent, included, revision, day, location, place, inferred, distance, photos: byMemory.get(id) ?? [] })),
     tray: byMemory.get(null) ?? [] };
   });
 }
 
 const memoryDestination = z.object({ kind: z.literal("memory"), memory: id, beforePhoto: id.nullable().optional() });
-const newDestination = z.object({ kind: z.literal("new"), before: id.nullable() });
+const newDestination = z.object({ kind: z.literal("new"), before: id.nullable(), keepPosition: z.boolean().default(true) });
+const orderKey = z.string().regex(/^[a-f0-9]{64}$/u).optional();
 const addDestination = z.discriminatedUnion("kind", [memoryDestination, newDestination]);
 const destination = z.discriminatedUnion("kind", [memoryDestination, newDestination, z.object({ kind: z.literal("tray"), beforePhoto: id.nullable().optional() })]);
 export const boardAction = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("move"), revision, request: id, from: id.nullable().optional(), assets: ids, target: destination }),
-  z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination }),
-  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable() }),
+  z.object({ op: z.literal("move"), revision, request: id, from: id.nullable().optional(), assets: ids, target: destination, orderKey }),
+  z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination, orderKey }),
+  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable(), orderKey }),
+  z.object({ op: z.literal("sort"), revision, request: id, order: memoryOrder }),
   z.object({ op: z.literal("undo"), change: id }),
 ]);
 async function positions(tx: Tx, project: string, order: string[]) {
@@ -85,6 +100,7 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);
+      if (before.memoryOrder) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, before.memoryOrder]);
       await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [action.change]);
       await touchBook(tx, project);
       return { revision: current.revision + 1, message: "Change undone." };
@@ -93,8 +109,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       [action.request, project, owner]);
     if (old) return old.result;
     if (current.revision !== action.revision) throw new BookError("BOARD_CHANGED", "The board changed. Try the move on the refreshed board.", 409);
-    const requested = action.op !== "order" && action.target.kind === "memory" ? action.target.memory : null;
-    const assets = action.op === "order" ? [] : [...new Set(action.assets)];
+    const requested = "target" in action && action.target.kind === "memory" ? action.target.memory : null;
+    const assets = "assets" in action ? [...new Set(action.assets)] : [];
     const membership = action.op === "move" ? (await tx.query<{ asset: string; memory: string | null }>(`SELECT pa.asset,ma.memory
       FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
       LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
@@ -106,12 +122,22 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     const changed = [...new Set([...sources.keys(), requested].filter((value): value is string => Boolean(value)))];
     const before = await captureBoardChange(tx, project, changed, assets);
     if (before.memories.length !== changed.length) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
-    const order = before.positions.map((memory) => memory.id);
+    const reordering = action.op === "order" || ("target" in action && action.target.kind === "new" && action.target.keepPosition);
+    const order = reordering && current.memory_order.kind !== "manual"
+      ? (await orderedBoardMemories(tx, project, current.memory_order)).map(({ memory }) => memory.id)
+      : before.positions.map(({ id }) => id);
+    if (reordering && "orderKey" in action && action.orderKey && orderKeyFor(order) !== action.orderKey) {
+      throw new BookError("BOARD_CHANGED", "The order changed. Try the move on the refreshed board.", 409);
+    }
+    if (action.op === "sort" || reordering && current.memory_order.kind !== "manual") {
+      before.memoryOrder = current.memory_order;
+      await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, action.op === "sort" ? action.order : { kind: "manual" }]);
+    }
     let target: string | null = null;
     if (action.op === "order") {
       if (!order.includes(action.memory)) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
       if (action.memory !== action.before) await positions(tx, project, positionBefore(order, action.memory, action.before));
-    } else {
+    } else if (action.op !== "sort") {
       target = requested;
       if (action.op === "move" || action.target.kind === "memory") {
         before.photoPositions = (await tx.query<{ asset: string; board_position: number | null }>(`SELECT pa.asset,pa.board_position FROM project_asset pa
@@ -133,19 +159,14 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       if (action.target.kind === "new") {
         target = await newMemory(tx, project);
         before.created = target;
-        await positions(tx, project, positionBefore(order, target, action.target.before));
+        if (action.target.keepPosition) await positions(tx, project, positionBefore(order, target, action.target.before));
         const { rows } = await tx.query<{ raw: Record<string, unknown>; overrides: Record<string, unknown> }>(`SELECT md.raw,pa.overrides
           FROM project_asset pa JOIN asset_metadata md ON md.asset=pa.asset WHERE pa.project=$1 AND pa.asset=ANY($2::uuid[])`, [project, assets]);
         if (rows.length === assets.length) {
           const evidence = rows.map((row) => normalizeMetadata(row.raw, row.overrides));
           const dates = evidence.flatMap((row) => row.localDate && !row.dateConflict ? [row.localDate] : []).sort();
-          const first = evidence[0];
-          const place = first.place && evidence.every((row) => row.place && !row.placeConflict && distanceKm(first.place!, row.place) <= 2)
-            ? first.place : null;
-          const label = first.label && evidence.every((row) => row.label === first.label && !row.placeConflict) ? first.label : "";
-          await tx.query("UPDATE memory SET start_date=$2,end_date=$3,location=$4,latitude=$5,longitude=$6 WHERE id=$1",
-            [target, dates.length === assets.length ? dates[0] : null, dates.length === assets.length ? dates.at(-1) : null,
-              label, place?.latitude ?? null, place?.longitude ?? null]);
+          if (dates.length === assets.length) await tx.query("UPDATE memory SET start_date=$2,end_date=$3 WHERE id=$1",
+            [target, dates[0], dates.at(-1)]);
         }
       }
       if (action.op === "add") await movePhotos(tx, project, assets, target, undefined, false);
@@ -172,7 +193,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     }
     await touchBook(tx, project);
     const result = { change: action.request, revision: current.revision + 1, memory: target,
-      message: action.op === "order" ? "Spread moved." : action.op === "add" ? "Photos added to the memory." : target ? "Photos moved." : "Photos returned to Unsorted." };
+      message: action.op === "sort" ? "Book order updated." : action.op === "order" ? "Spread moved."
+        : action.op === "add" ? "Photos added to the memory." : target ? "Photos moved." : "Photos returned to Unsorted." };
     await saveBoardChange(tx, owner, project, before, result);
     return result;
   });

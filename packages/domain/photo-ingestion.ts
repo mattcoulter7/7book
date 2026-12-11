@@ -10,7 +10,7 @@ import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
 import { normalizeMetadata } from "@7book/clustering/metadata";
-import { directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
+import { aliasesForImport, directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
 import { finishIngestionTask, lockIngestionTask, recoveryDelay, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, originalPhotoLimit, takeHostedUsage } from "./credits";
@@ -152,6 +152,8 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
   if (isPhotoArchive(session.name)) return completeArchive(task, upload, staged, session, signal);
   const sha = await checksum(staged);
   await transaction(async (tx) => {
+    // Match the batch lock order used by cancellation and sidecar uploads.
+    await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
     if (!await lockIngestionTask(tx, task)) return;
     await lockOriginal(tx, session.owner, sha);
     await clearPendingPurge(tx, session.owner, sha);
@@ -172,7 +174,8 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     }
     await tx.query(`INSERT INTO imported_photo_name(batch,directory,filename,asset) VALUES ($1,$2,$3,$4)
       ON CONFLICT DO NOTHING`, [session.batch, session.relative_dir, session.name, asset.id]);
-    if (asset.state === "ready") await reconcileSidecars(tx, session.batch, session.owner, session.relative_dir);
+    // The owner-scoped hash identifies the asset. Every import can add metadata, including an existing asset.
+    await reconcileSidecars(tx, session.batch, session.owner, session.relative_dir, aliasesForImport(session.name), undefined, session.name);
     const attached = await tx.query(`INSERT INTO project_asset(project,owner,asset) VALUES ($1,$2,$3)
       ON CONFLICT (project,asset) DO UPDATE SET included=true WHERE NOT project_asset.included`, [book.id, session.owner, asset.id]);
     if (attached.rowCount) {
@@ -244,9 +247,13 @@ async function preparePhoto(task: IngestionTask, id: string, signal?: AbortSigna
     const saved = await tx.query(`UPDATE asset SET state='ready',mime=$2,width=$3,height=$4,issue=NULL
       WHERE id=$1 AND state='queued' AND deleted_at IS NULL`, [id, photo.mime, photo.width, photo.height]);
     if (saved.rowCount) {
+      const { rows: [existing] } = await tx.query<{ raw: Record<string, unknown>; technical: Record<string, unknown> }>(
+        "SELECT raw,technical FROM asset_metadata WHERE asset=$1 FOR UPDATE", [id]);
+      const raw = { ...existing?.raw, ...photo.metadata };
+      const technical = { ...existing?.technical, ...photo.technical };
       await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT (asset) DO UPDATE SET extractor_version=excluded.extractor_version,raw=excluded.raw,technical=excluded.technical,normalized=excluded.normalized`,
-      [id, extractorVersion, photo.metadata, photo.technical, normalizeMetadata(photo.metadata)]);
+      [id, extractorVersion, raw, technical, normalizeMetadata(raw)]);
       const { rows: names } = await tx.query<{ batch: string; directory: string }>(
         "SELECT DISTINCT batch,directory FROM imported_photo_name WHERE asset=$1 ORDER BY batch,directory", [id]);
       for (const name of names) await reconcileSidecars(tx, name.batch, asset.owner, name.directory);

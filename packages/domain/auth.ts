@@ -83,14 +83,14 @@ const authentik = {
         const { rows: [existing] } = await tx.query("SELECT id,enabled FROM app_profile WHERE issuer=$1 AND subject=$2", [issuer, subject]);
         if (existing) {
           if (!existing.enabled) return null;
-          if (hosted) await tx.query("UPDATE app_profile SET verified_email=$2 WHERE id=$1", [existing.id, verifiedEmail]);
+          await tx.query("UPDATE app_profile SET verified_email=$2 WHERE id=$1 AND verified_email IS DISTINCT FROM $2", [existing.id, verifiedEmail]);
           return existing.id as string;
         }
         const { rowCount } = await tx.query("SELECT 1 FROM app_profile WHERE is_owner");
         if (!hosted && !rowCount && !isOwner) return null;
         const { rows: [profile] } = await tx.query(
           "INSERT INTO app_profile(issuer,subject,display_name,is_owner,verified_email) VALUES ($1,$2,$3,$4,$5) RETURNING id",
-          [issuer, subject, name, !rowCount && isOwner, hosted ? verifiedEmail : null],
+          [issuer, subject, name, !rowCount && isOwner, verifiedEmail],
         );
         const internalEmail = createHash("sha256").update(issuer).update("\0").update(subject).digest("hex") + "@identity.invalid";
         await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,false,null,now(),now())', [profile.id, name, internalEmail]);

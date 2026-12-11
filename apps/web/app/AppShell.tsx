@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Activity, Archive, Bell, BookOpen, CircleHelp, Images, PanelTop, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { stopActivity, useUploadStatus } from "./UploadManager";
+import { useUploadStatus } from "./UploadManager";
+import { ActivityList, needsAttention } from "./ActivityList";
 import { SignOut } from "./SignOut";
 import type { readActivity } from "@7book/domain/activity";
 
@@ -69,15 +70,11 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
   const localIds = new Set(uploads.files.map((file) => file.transfer));
   const shown = activity.filter((item) => (!item.upload || !localIds.has(item.upload)) &&
     (!isComplete(item) || !dismissed.includes(item.id)));
-  const transferring = uploads.count - uploads.failed;
   const active = (activity[0]?.currentTotal ?? 0) + uploads.files.filter((file) =>
     !file.failed && !activity.some((item) => item.cancelable && item.upload === file.transfer)).length;
   const fresh = shown.some((item) => item.status === "Ready" && item.finished && Date.now() - new Date(item.finished).getTime() < 90_000);
   const attention = shown.some((item) => needsAttention(item) && item.finished && Date.now() - new Date(item.finished).getTime() < 86_400_000);
   const showActivity = active > 0 || fresh || attention || uploads.failed > 0;
-  const groups = [...Map.groupBy(shown, (item) => item.asset ?? item.upload ?? item.id)];
-  const batches = [...Map.groupBy(uploads.files, (file) => file.project + "/" + (file.batch ?? file.id))];
-  const bytes = (count: number) => count < 1024 ** 2 ? Math.round(count / 1024) + " KB" : (count / 1024 ** 2).toFixed(1) + " MB";
   function openActivity(from: HTMLButtonElement | null) {
     activityOpener.current = from;
     setActionStatus("");
@@ -95,6 +92,7 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
     try { sessionStorage.setItem(dismissKey, JSON.stringify(next)); } catch {}
   }
   async function cancel(action: () => Promise<unknown>) {
+    panel.current?.focus({ preventScroll: true });
     setCanceling(true);
     setActionStatus("");
     try {
@@ -162,56 +160,12 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
     {open && <aside ref={panel} tabIndex={-1} className="activity-overlay panel" id="activity-overlay" aria-label="Activity"
       onKeyDown={(event) => { if (event.key === "Escape") closeActivity(); }}>
       <div className="section-heading"><h2>Activity</h2><button className="icon-button" aria-label="Close activity" title="Close activity" onClick={closeActivity}><X size={19} /></button></div>
-      {external && <p>Photo processing may send photos to an external service.</p>}
-      {uploads.count > 0 && <div>
-        {transferring > 0 && <>
-          <p>Uploading {transferring} {transferring === 1 ? "file" : "files"} · {bytes(uploads.bytes)} of {bytes(uploads.total)}</p>
-          <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
-        </>}
-        {uploads.failed > 0 && <p>Some uploads need attention. Open the book’s photo uploads to resume them.</p>}
-        {batches.map(([key, files]) => <div key={key}>
-          {files.length > 1 && <button type="button" className="quiet" disabled={canceling} onClick={() => void cancel(async () => {
-            const { project, batch } = files[0];
-            await Promise.all(files.map((file) => file.cancel()));
-            if (batch) await stopActivity({ project, batch });
-          })}>Cancel this upload ({files.length} files)</button>}
-          <ul className="activity-list">{files.map((file) => <li key={file.id}>
-            <span>{file.name}{file.failed && <small>Transfer interrupted</small>}</span><button type="button" className="quiet" disabled={canceling}
-              aria-label={"Cancel upload of " + file.name} onClick={() => void cancel(file.cancel)}>Cancel upload</button>
-          </li>)}</ul>
-        </div>)}
-      </div>}
-      {actionStatus && <p role="status">{actionStatus}</p>}
-      {!shown.length && !uploads.count && <p>No recent activity.</p>}
-      <ul className="activity-list">
-        {groups.map(([key, items]) => {
-          const item = items.find((step) => step.cancelable) ?? items[0];
-          const issue = items.find(needsAttention);
-          const estimate = items.find((step) => step.estimate)?.estimate;
-          return <li key={key}>
-            <div className="activity-item">
-              {item.asset && <img src={`/api/photos/${item.asset}/thumbnail`} width={38} height={38} loading="lazy" alt="" />}
-              {items.length === 1 ? <span>{item.name ?? item.label}<small>{item.status === item.label ? item.status : `${item.label} · ${item.status}`}</small>
-                {item.export && item.project && <Link href={"/projects/" + item.project + "?view=book#export"}
-                  onClick={closeActivity}>Open export</Link>}</span>
-                : <details><summary>{item.name ?? item.label} · {(issue ?? item).status}</summary>
-                  <ul>{items.map((step) => <li key={step.id}>{step.label} · {step.status}</li>)}</ul>
-                </details>}
-            </div>
-            {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"} · {estimate.perMinute} photos/min across 7book</small>}
-            {item.status === "Waiting for credits" && <Link href="/billing">Top up credits</Link>}
-            {item.cancelable && (item.asset || item.upload && item.project) && <div className="photo-actions">
-              <button className="quiet" type="button" disabled={canceling} aria-label={`Cancel ${item.asset ? "processing" : "upload"} for ${item.name ?? "this photo"}`}
-                onClick={() => void cancel(() => stopActivity(item.asset ? { asset: item.asset } : { project: item.project!, upload: item.upload! }))}>
-                {item.asset ? "Cancel processing" : "Cancel upload"}
-              </button>
-              {item.batch && item.project && <button type="button" className="quiet" disabled={canceling}
-                onClick={() => void cancel(() => stopActivity({ project: item.project!, batch: item.batch! }))}>Cancel entire upload</button>}
-            </div>}
-          </li>;
-        })}
-      </ul>
-      {shown.some(isComplete) && <button className="quiet" onClick={dismiss}>Clear completed</button>}
+      <div className="activity-content">
+        {external && <p>Photo processing may send photos to an external service.</p>}
+        {actionStatus && <p role="status">{actionStatus}</p>}
+        <ActivityList items={shown} uploads={uploads} canceling={canceling} cancel={cancel} close={closeActivity} />
+        {shown.some(isComplete) && <button className="quiet" onClick={dismiss}>Clear completed</button>}
+      </div>
     </aside>}
     <div className="wave-content" onFocusCapture={(event) => {
       const band = dock.current?.getBoundingClientRect();
@@ -220,10 +174,6 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
       if (clipped > 0) window.scrollBy(0, clipped + 8);
     }}>{children}</div>
   </>;
-}
-
-function needsAttention(item: Item) {
-  return item.status === "Could not finish" || item.status === "Could not open this photo";
 }
 
 function isComplete(item: Item) {
