@@ -557,8 +557,12 @@ async function verifyActivity(page: Page, fixture: Awaited<ReturnType<typeof see
   await overlay.getByText("Looking at photos · Ready", { exact: true }).waitFor();
   await overlay.getByRole("button", { name: "Clear completed" }).click();
   await overlay.getByText("No recent activity.").waitFor();
+  assert.equal(await overlay.evaluate((node) => node === document.activeElement), true, "Clearing completed items should keep focus in Activity");
   await page.keyboard.press("Escape");
+  await overlay.waitFor({ state: "hidden" });
   await activity.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("button", { name: /UX fixture/ }).evaluate((node) => node === document.activeElement), true);
+  await shot(page, "activity-dismissed");
   assert.equal((await pool.query("SELECT 1 FROM processing_task WHERE input_key=$1", [fixture.assets[0]])).rowCount, 1);
   await pool.query("UPDATE processing_task SET state='blocked',finished_at=NULL WHERE kind='vision' AND input_key=$1", [fixture.assets[0]]);
   console.log("Account-wide floating activity, reconnect snapshot and dismissal passed");
