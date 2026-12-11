@@ -90,9 +90,9 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
   }
   function dismiss() {
     const next = [...new Set([...dismissed, ...shown.filter(isComplete).map((item) => item.id)])].slice(-160);
+    panel.current?.focus({ preventScroll: true });
     setDismissed(next);
     try { sessionStorage.setItem(dismissKey, JSON.stringify(next)); } catch {}
-    requestAnimationFrame(() => panel.current?.focus({ preventScroll: true }));
   }
   async function cancel(action: () => Promise<unknown>) {
     setCanceling(true);

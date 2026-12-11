@@ -2,6 +2,8 @@
 
 Version 1.0 · Permanent product standards, not another feature wave.
 
+See the [deployment guide](docs/deployment.md) to publish Docker Hub images from a GitHub release, deploy them with Compose, or enable hosted Gemini.
+
 ## Purpose
 Make the default result of every Codex task a consumer-grade, photo-first, playful and intuitive product. Apply this to new features, refactors, backend changes with visible consequences, fixes and reviews. Waves describe what to build; this suite governs how it should feel and how to prove it works.
 

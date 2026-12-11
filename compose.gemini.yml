@@ -1,0 +1,22 @@
+x-gemini-app-env: &gemini-app-env
+  AI_PRIVACY_MODE: external
+  ASSESSMENT_ROUTE_VERSION: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+  COMPARISON_ROUTE_VERSION: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+
+services:
+  web:
+    environment: *gemini-app-env
+  worker:
+    environment: *gemini-app-env
+  migrate:
+    environment: *gemini-app-env
+  renderer:
+    environment: *gemini-app-env
+  ops:
+    environment: *gemini-app-env
+  litellm:
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY to enable Gemini}
+      GEMINI_MODEL: gemini/${GEMINI_MODEL:-gemini-3.1-flash-lite}
+    volumes:
+      - ./infra/litellm/gemini.yaml:/app/7book.yaml:ro

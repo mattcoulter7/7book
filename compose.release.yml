@@ -1,0 +1,21 @@
+x-release-app: &release-app ${DOCKERHUB_NAMESPACE:?Set DOCKERHUB_NAMESPACE}/7book-app:${SEVEN_IMAGE_TAG:?Set SEVEN_IMAGE_TAG to a published release tag}
+
+services:
+  web:
+    image: *release-app
+    build: !reset null
+  worker:
+    image: *release-app
+    build: !reset null
+  migrate:
+    image: *release-app
+    build: !reset null
+  ops:
+    image: *release-app
+    build: !reset null
+  renderer:
+    image: ${DOCKERHUB_NAMESPACE:?Set DOCKERHUB_NAMESPACE}/7book-renderer:${SEVEN_IMAGE_TAG:?Set SEVEN_IMAGE_TAG to a published release tag}
+    build: !reset null
+  image:
+    image: ${DOCKERHUB_NAMESPACE:?Set DOCKERHUB_NAMESPACE}/7book-image:${SEVEN_IMAGE_TAG:?Set SEVEN_IMAGE_TAG to a published release tag}
+    build: !reset null

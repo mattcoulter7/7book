@@ -1,0 +1,56 @@
+# Publish and deploy 7book
+
+## Publish from GitHub
+
+1. Create `7book-app`, `7book-renderer` and `7book-image` under your Docker Hub user or organization. Set each repository's visibility for the intended audience. A server that pulls private images needs its own read-only credential. [Docker Hub repositories](https://docs.docker.com/docker-hub/repos/create/)
+2. Under the GitHub repo's **Settings → Secrets and variables → Actions**, add `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` as repository secrets. Use a Docker Hub access token with read/write permission for the three repositories. If their namespace differs from the login username, set the Actions variable `DOCKERHUB_NAMESPACE`. [Docker Hub access tokens](https://docs.docker.com/security/access-tokens/)
+3. Merge the workflows, then publish a GitHub release from that revision with a tag such as `v0.1.0`. Wait for **Docker images** to pass. The job summary lists the published images. Draft releases, tag pushes and pull requests leave Docker Hub untouched. [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+
+The release reruns the application build, type checks, unit tests and browser suite. It builds and smoke-tests the three `linux/amd64` images before publishing them under the exact release tag. A prerelease such as `v0.1.0-rc.1` publishes its versioned images. The current stable GitHub release also updates `latest` after all three versioned pushes succeed.
+
+## Pull on the server
+
+In the server repo, use the Compose files and mounted configuration from the matching 7book release. Keep the existing project name, private `.env`, volumes and host routing on upgrades. If you maintain your own Compose definitions, use these image references and retain each service's command and dependencies.
+
+For a fresh 7book installation from a checkout, run `docker compose -f compose.yml run --rm --no-deps configure` to create the private `.env`. Set `APP_ORIGIN`, `AUTH_ORIGIN` and `AUTH_ISSUER` to match your HTTPS routing and OIDC issuer. After startup, use the release Compose files with `run --rm --no-deps ops npm run ops -- enroll-owner` to create the first owner's invitation.
+
+| Services | Docker Hub image |
+| --- | --- |
+| `web`, `worker`, `migrate`, `ops` | `<namespace>/7book-app:<tag>` |
+| `renderer` | `<namespace>/7book-renderer:<tag>` |
+| `image` | `<namespace>/7book-image:<tag>` |
+
+The included override uses Docker Compose's `!reset` merge tag to remove local builds. Set `DOCKERHUB_NAMESPACE` and `SEVEN_IMAGE_TAG` in the server's `.env`. Pin the same release tag for every service so a later release arrives as a coordinated upgrade. Use `latest` if you want to follow the stable channel on the next pull. [Compose merge rules](https://docs.docker.com/reference/compose-file/merge/#reset-value)
+
+```sh
+docker compose -f compose.yml -f compose.release.yml pull
+
+# One-time download on a fresh embeddings volume. The image service runs it offline afterward.
+docker compose -f compose.yml -f compose.release.yml run --rm --no-deps \
+  -e HF_HUB_OFFLINE=0 image python services/image/download.py
+
+# Stop the writing background services before applying a new app version.
+docker compose -f compose.yml -f compose.release.yml stop worker renderer
+docker compose -f compose.yml -f compose.release.yml up -d --no-build --wait --wait-timeout 600
+```
+
+The `migrate` service applies database migrations before the new app processes start. Back up an existing installation before upgrading. Rolling back the images uses the previous `SEVEN_IMAGE_TAG`. Use a compatible database schema or restore a matching backup when a release requires it. Keep your existing HTTPS reverse proxy and restrict database, broker, image and LiteLLM endpoints to private networks.
+
+## Hosted Gemini on a lightweight server
+
+Add `-f compose.gemini.yml` after the other files when deploying with Gemini. Set `GEMINI_API_KEY` in the server's private environment. Only LiteLLM receives the key. `GEMINI_MODEL` optionally overrides `gemini-3.1-flash-lite`. Use a model ID that supports image inputs and structured output. The override puts all four AI tasks on that model, enables the existing external-processing disclosure, and disables Google Photos Picker through the app's existing privacy setting. The local Ollama profile can stay off. If your deployment already has an Ollama container running and no longer needs it, stop it after switching. [Gemini 3.1 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite)
+
+Use Gemini's free tier with synthetic fixtures on an isolated instance. Google's unpaid terms bar personal, sensitive and confidential data. For real personal photos or story notes, use a billing-enabled Gemini API project under Google's paid data terms, with the required privacy disclosures and authorization in place. Google quotas apply to the source project and can delay jobs during bulk uploads. Keep `VISION_CONCURRENCY=1` as a starting point. [Gemini API terms](https://ai.google.dev/gemini-api/terms) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) · [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+
+Gemini replaces Ollama for photo assessments, comparisons, stories and context suggestions. The image service still makes derivatives and runs the pinned SigLIP2 embedding model on CPU. The renderer still uses Chromium, so leave RAM for PDF exports along with the database, broker and other services.
+
+## Setup verification
+
+| Scenario | Result |
+| --- | --- |
+| Build and local deployment | Typecheck, 16 unit tests, production Next build and actionlint passed. Docker Buildx built all three `linux/amd64` images. Compose 2.35.1 applied migrations in an isolated database, served the home page and reported the image service healthy. The renderer produced a Chromium PDF and imported its Python PDF dependencies. |
+| Release policy | Simulated stable, prerelease, older-release retry and failed image push. `latest` advanced only for the current stable release after three successful versioned pushes. |
+| External processing | The shipped LiteLLM config loaded all four aliases. The real proxy routed synthetic requests to a Gemini protocol fixture, including a validated photo assessment and a simulated 429. Compose rejected a missing key and scoped the fixture key to LiteLLM. |
+| Privacy disclosure | Browser screenshots with synthetic data under `.local/deployment-evidence/` were inspected. The existing Activity disclosure appeared in external mode at five Chromium widths from 390 to 1920 px, in Firefox at 1440 px and in WebKit at 390 px. It survived reload and was absent in local mode. Overlay geometry, touch, keyboard and a targeted axe check passed. No visual baseline needed updating. |
+
+Live verification is **BLOCKED** pending the first credentialed GitHub release and a live Gemini key. Docker Hub authentication and publishing, real Gemini output quality and quota, and server capacity are pending. The local checks were self-reviewed.

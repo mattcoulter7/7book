@@ -1,0 +1,156 @@
+name: Docker images
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release-checks:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/check.yml
+
+  images:
+    if: ${{ !cancelled() && (github.event_name != 'release' || needs.release-checks.result == 'success') }}
+    needs: release-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: docker-images-${{ github.event_name == 'release' && 'publish' || github.ref }}
+    env:
+      COMPOSE_PROJECT_NAME: 7book-ci
+      APP_DB_PASSWORD: ci-fixture
+      BETTER_AUTH_SECRET: 7book-ephemeral-container-smoke-test
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate release settings
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_USERNAME }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || ${#RELEASE_TAG} -gt 128 ]]; then
+            echo '::error::Use a release tag such as v0.1.0 or v0.1.0-rc.1.'
+            exit 1
+          fi
+          if [[ ! "$DOCKERHUB_NAMESPACE" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo '::error::Set DOCKERHUB_USERNAME and, if publishing to an organization, DOCKERHUB_NAMESPACE.'
+            exit 1
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the application, renderer and image service
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
+        with:
+          source: .
+          files: compose.yml
+          targets: web,renderer,image
+          load: true
+          set: |
+            *.platform=linux/amd64
+            *.labels.org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ github.sha }}
+            *.labels.org.opencontainers.image.version=${{ github.event.release.tag_name || github.sha }}
+            web.cache-from=type=gha,scope=7book-web
+            web.cache-to=type=gha,scope=7book-web
+            renderer.cache-from=type=gha,scope=7book-renderer
+            renderer.cache-to=type=gha,scope=7book-renderer
+            image.cache-from=type=gha,scope=7book-image
+            image.cache-to=type=gha,scope=7book-image
+      - name: Test migrations and start the web and image containers
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 120 web image
+          docker compose exec -T web node --input-type=module <<'JS'
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const reply = await fetch('http://127.0.0.1:3000/', { signal: AbortSignal.timeout(2000) }).catch(() => null);
+            if (reply?.ok && (await reply.text()).includes('Your memories.')) process.exit(0);
+            await new Promise(resolve => setTimeout(resolve, 1000));
+          }
+          throw new Error('The built web image did not serve the 7book home page.');
+          JS
+      - name: Test the renderer's Chromium and PDF dependencies
+        run: |
+          docker compose run --rm --no-deps -T renderer /opt/pdf/bin/python -c 'import PIL, pikepdf, pypdfium2'
+          docker compose run --rm --no-deps -T renderer node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          const browser = await chromium.launch();
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<h1>7book</h1>');
+            if (!(await page.pdf()).subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+              throw new Error('The renderer did not produce a PDF.');
+            }
+          } finally {
+            await browser.close();
+          }
+          JS
+      - name: Check the pull-only and Gemini Compose configurations
+        env:
+          DOCKERHUB_NAMESPACE: 7book-ci
+          SEVEN_IMAGE_TAG: v0.0.0-test
+          GEMINI_API_KEY: ci-placeholder
+        run: |
+          docker compose -f compose.yml -f compose.release.yml -f compose.gemini.yml --profile tools config --format json |
+            jq -e '.services as $s |
+              ([$s.web, $s.worker, $s.migrate, $s.ops, $s.renderer, $s.image] | all(.build == null)) and
+              ([$s.web, $s.worker, $s.migrate, $s.ops] | all(.image == "7book-ci/7book-app:v0.0.0-test")) and
+              ($s.renderer.image == "7book-ci/7book-renderer:v0.0.0-test") and
+              ($s.image.image == "7book-ci/7book-image:v0.0.0-test") and
+              ($s.web.environment.AI_PRIVACY_MODE == "external") and
+              ($s.worker.environment.ASSESSMENT_ROUTE_VERSION == "gemini-3.1-flash-lite") and
+              ([$s[] | select(.environment.GEMINI_API_KEY? != null)] | length == 1) and
+              ($s.litellm.environment.GEMINI_API_KEY == "ci-placeholder") and
+              ($s.litellm.volumes | map(select(.target == "/app/7book.yaml") | .source | endswith("/infra/litellm/gemini.yaml")) == [true])'
+      - name: Docker logs
+        if: failure()
+        run: docker compose logs --no-color db migrate web image
+      - name: Remove test containers and volumes
+        if: always()
+        run: docker compose down --volumes
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.event_name == 'release'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish tested release images to Docker Hub
+        if: github.event_name == 'release'
+        env:
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_USERNAME }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          services=(app renderer image)
+          {
+            echo '### Docker Hub images (linux/amd64)'
+            echo
+            for service in "${services[@]}"; do
+              repository="$DOCKERHUB_NAMESPACE/7book-$service"
+              docker tag "7book-$service:local" "$repository:$RELEASE_TAG"
+              docker push "$repository:$RELEASE_TAG" >&2
+              echo "- \`$repository:$RELEASE_TAG\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A retry of an older release must leave the stable channel at the current release.
+          if [[ "$PRERELEASE" == false && "$RELEASE_TAG" != *-* ]]; then
+            current_release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [[ "$current_release" == "$RELEASE_TAG" ]]; then
+              for service in "${services[@]}"; do
+                repository="$DOCKERHUB_NAMESPACE/7book-$service"
+                docker tag "$repository:$RELEASE_TAG" "$repository:latest"
+                docker push "$repository:latest"
+              done
+              echo 'Updated `latest` on all three repositories.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi

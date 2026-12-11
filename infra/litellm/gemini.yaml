@@ -1,0 +1,21 @@
+model_list:
+  - model_name: photo-assessment
+    litellm_params: &gemini
+      model: os.environ/GEMINI_MODEL
+      api_key: os.environ/GEMINI_API_KEY
+  - model_name: photo-comparison
+    litellm_params: *gemini
+  - model_name: memory-story
+    litellm_params: *gemini
+  - model_name: photo-context-suggestion
+    litellm_params: *gemini
+litellm_settings:
+  telemetry: false
+  set_verbose: false
+  drop_params: true
+  request_timeout: 600
+  num_retries: 0
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_spend_logs: true
+  disable_error_logs: true
