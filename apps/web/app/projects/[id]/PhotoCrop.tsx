@@ -15,10 +15,12 @@ export function PhotoCrop({ frame, project, memory, revision }: { frame: SceneFr
   const savedX = frame.crop.x / frame.width + width / 2;
   const savedY = frame.crop.y / frame.height + height / 2;
   const [point, setPoint] = useState<Point>({ x: savedX, y: savedY });
+  const surface = useRef<HTMLButtonElement>(null);
   const action = useRef<{ id: number; x: number; y: number; width: number; height: number; start: Point; next: Point } | null>(null);
   const unsaved = useRef(false);
   const currentRevision = useRef(revision);
   const { busy, error, mutate } = useWorkspace(project);
+  useEffect(() => { surface.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     currentRevision.current = Math.max(currentRevision.current, revision);
     if (!action.current && !unsaved.current) setPoint({ x: savedX, y: savedY });
@@ -65,9 +67,9 @@ export function PhotoCrop({ frame, project, memory, revision }: { frame: SceneFr
 
   return <div className="lightbox-info crop-controls">
     <p id="crop-help">Drag {horizontal ? "left or right" : "up or down"} to position the photo. Arrow keys also move it.</p>
-    <button type="button" className="crop-surface" aria-label="Position photo in its frame" aria-describedby="crop-help"
+    <button ref={surface} type="button" className="crop-surface" aria-label="Position photo in its frame" aria-describedby="crop-help"
       aria-busy={busy} style={{ aspectRatio: frame.width + " / " + frame.height, cursor: horizontal ? "ew-resize" : "ns-resize",
-        "--crop-height": `${36 * frame.width / frame.height}dvh` } as CSSProperties}
+        "--crop-height": `${50 * frame.width / frame.height}dvh` } as CSSProperties}
       onKeyDown={adjust} onPointerDown={(event) => {
         if (busy || !event.isPrimary || event.button !== 0) return;
         const bounds = event.currentTarget.getBoundingClientRect();

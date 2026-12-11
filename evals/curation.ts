@@ -214,6 +214,19 @@ try {
   await page.getByRole("heading", { name: "The dunes" }).waitFor();
   assert.equal(requests, 2);
 
+  const readMemory = async () => (await editor.request.get(`${origin}/api${projectPath}/workspace?memory=${fixture.memories[0]}`)).json();
+  const editMemory = async (data: unknown) => {
+    const response = await editor.request.post(`${origin}/api${projectPath}/workspace`, { headers: { origin }, data });
+    assert.equal(response.status(), 200);
+  };
+  const current = await readMemory();
+  await editMemory({ type: "story", memory: fixture.memories[0], input: { op: "request", revision: current.memory.revision } });
+  await editMemory({ type: "memory", memory: fixture.memories[0], input: { op: "story", fields: { revision: current.memory.revision, title: "A later title" } } });
+  await finishStory();
+  const changedDuringGeneration = await readMemory();
+  assert.equal(changedDuringGeneration.memory.title, "A later title");
+  assert.equal(changedDuringGeneration.draft.state, "cancelled");
+
   const tile = page.locator(".curation-grid .board-picture");
   let asset: string | undefined;
   for (let i = 0; i < Math.min(await tile.count(), 7); i++) {
@@ -228,6 +241,7 @@ try {
   }
   assert.ok(asset);
   const surface = page.getByRole("button", { name: "Position photo in its frame" });
+  await page.locator(".crop-overhang").evaluate((image: HTMLImageElement) => image.decode());
   const bounds = (await surface.boundingBox())!;
   const horizontal = await surface.evaluate((element) => getComputedStyle(element).cursor === "ew-resize");
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
@@ -253,6 +267,7 @@ try {
     await mobile.locator(`.curation-grid .board-picture:has(img[src*="${asset}"])`).tap();
     await mobile.getByRole("button", { name: "Adjust book crop" }).tap();
     const target = mobile.getByRole("button", { name: "Position photo in its frame" });
+    await mobile.locator(".crop-overhang").evaluate((image: HTMLImageElement) => image.decode());
     await target.scrollIntoViewIfNeeded();
     const rect = (await target.boundingBox())!;
     const x = rect.x + rect.width / 2;

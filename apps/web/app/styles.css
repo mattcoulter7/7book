@@ -401,11 +401,11 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 @keyframes rating-reveal { from { transform: rotate(-15deg) scale(.75); opacity: .2; } }
 .local-story { max-width: 44rem; margin-block: 18px; }
 .lightbox-info { padding: 4px 12px 12px; overflow-wrap: anywhere; }
-.crop-controls { display: grid; justify-items: center; gap: 6px; }
+.crop-controls { display: grid; width: 100%; justify-items: center; gap: 8px; padding-block: 46px 12px; text-align: center; }
 .crop-controls p { margin: 0; }
-.crop-surface { position: relative; display: block; width: min(70vw, 480px, var(--crop-height)); padding: 0; background: var(--ink);
+.crop-surface { position: relative; display: block; width: min(84vw, 700px, var(--crop-height)); padding: 0; background: var(--ink);
   border: 0; border-radius: 4px; overflow: hidden; box-shadow: none; touch-action: none; max-width: 100%; }
-.crop-surface img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.lightbox .crop-surface img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .crop-overhang { opacity: .42; }
 .crop-outline { position: absolute; z-index: 1; border: 2px solid white; box-shadow: 0 0 0 1px var(--ink); pointer-events: none; }
 .memory-batch { margin: 8px 0 12px; }

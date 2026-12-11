@@ -274,6 +274,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     </section>
     {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score}
       close={() => { setViewing(null); setStack(null); setCropping(null); }}
+      frameContent={cropFrame && cropping === viewed.id ?
+        <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} /> : undefined}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(arranged[viewIndex - 1].id); } : undefined}
       next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}
       actions={<>
@@ -298,7 +300,6 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
             {selectedIds.has(viewed.id) && selection.picks.at(-1)?.asset !== viewed.id &&
               <button className="quiet" onClick={() => changeOrder(viewed.id, 1)}>Move pick right</button>}
       </div>}>
-      {cropFrame && cropping === viewed.id && <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} />}
       {stack && <div className="lightbox-info" aria-label="Compare similar shots">
         <PhotoStrip>{byStack.get(stack)?.map((photo) => <button className="suggestion-photo" key={photo.id}
           aria-label={"View " + photo.name} aria-pressed={viewed.id === photo.id} onClick={() => setViewing(photo.id)}>

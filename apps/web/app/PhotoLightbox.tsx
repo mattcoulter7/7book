@@ -22,12 +22,13 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 }
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
-  project, date, place, actions, infoActions, onCorrection, progress, initialPanel }: {
+  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
   onCorrection?: (change: string) => void; progress?: ReactNode;
   initialPanel?: "info";
+  frameContent?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const flushNote = useRef<(() => Promise<boolean>) | null>(null);
@@ -126,17 +127,19 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           if (event.pointerType === "touch") { event.preventDefault(); requestAnimationFrame(() => navigate(close)); }
         }} autoFocus><X size={21} /></button>
       <div className="lightbox-frame" onTouchStart={(event) => {
+        if (frameContent) return;
         const point = event.touches[0]; swipe.current = { x: point.clientX, y: point.clientY };
       }} onTouchEnd={(event) => {
+        if (frameContent) return;
         const start = swipe.current; swipe.current = null;
         const point = event.changedTouches[0];
         if (!start || Math.abs(point.clientY - start.y) > 45) return;
         if (point.clientX - start.x > 55 && previous) navigate(previous);
         if (point.clientX - start.x < -55 && next) navigate(next);
       }}>
-        {available ? <FullPhoto key={asset} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />}
-        {previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
-        {next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
+        {frameContent ?? (available ? <FullPhoto key={asset} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
+        {!frameContent && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
+        {!frameContent && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
       </div>
       <div className="lightbox-caption">
         <div className="photo-caption"><strong>{detail?.name ?? label}</strong><span>{when} · {where}</span></div>
