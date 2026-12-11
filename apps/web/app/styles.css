@@ -456,7 +456,11 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .board-toast { position: fixed; left: max(12px, calc((100% - 1000px) / 2)); bottom: max(14px, env(safe-area-inset-bottom)); z-index: 5;
   max-width: min(55vw, 420px); background: var(--paper); border: 1px solid var(--ink); border-radius: 13px; box-shadow: 2px 3px 0 var(--ink); padding: 5px 9px; }
 .board:has(.gallery-selection-bar) .board-toast { bottom: max(77px, calc(env(safe-area-inset-bottom) + 65px)); }
-@media (max-width: 640px) { body:has(.activity-trigger) .board:has(.gallery-selection-bar) .board-toast { bottom: max(133px, calc(env(safe-area-inset-bottom) + 121px)); } }
+@media (max-width: 640px) {
+  .board-toast { max-width: calc(100% - 24px); }
+  body:has(.activity-trigger) .board-toast { bottom: max(76px, calc(env(safe-area-inset-bottom) + 64px)); }
+  body:has(.activity-trigger) .board:has(.gallery-selection-bar) .board-toast { bottom: max(133px, calc(env(safe-area-inset-bottom) + 121px)); }
+}
 .board-feedback { position: sticky; top: 150px; z-index: 2; width: fit-content; border-radius: 10px; background: var(--paper); padding: 4px 8px; }
 @media (max-width: 760px) { .board-feedback { top: 6px; } }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

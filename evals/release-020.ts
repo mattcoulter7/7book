@@ -80,6 +80,10 @@ export async function verifyRelease020(page: Page) {
   await page.screenshot({ path: evidencePath + "/distance-picker.png", animations: "disabled" });
   await apply.press("Enter");
   await order([near, far, unknown]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const notice = await page.getByRole("button", { name: "Undo", exact: true }).boundingBox();
+  const dock = await page.locator(".activity-dock").boundingBox();
+  assert.ok(notice && dock && notice.y + notice.height <= dock.y, "Sort undo must remain above the Activity dock");
   await page.reload();
   await order([near, far, unknown]);
   assert.match(await example(near).innerText(), /\b\d+(?:\.\d+)? km\b/);
