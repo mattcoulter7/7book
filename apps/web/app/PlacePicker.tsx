@@ -8,7 +8,10 @@ type Point = { latitude: number; longitude: number };
 type SearchResult = Point & { placeLabel: string };
 let protocol: { tile: (...args: never[]) => unknown } | undefined;
 
-export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (value: PlaceValue) => void }) {
+export function PlacePicker({ initial, centre, purpose, save }: {
+  initial?: PlaceValue; centre?: Point; purpose?: "distance"; save: (value: PlaceValue) => void;
+}) {
+  const distance = purpose === "distance";
   const [label, setLabel] = useState(initial?.placeLabel ?? "");
   const [chosen, setChosen] = useState<Point | null>(initial?.latitude === undefined || initial.longitude === undefined
     ? null : { latitude: initial.latitude, longitude: initial.longitude });
@@ -21,7 +24,12 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
   const map = useRef<MapInstance | null>(null);
   const marker = useRef<MapMarker | null>(null);
   const Marker = useRef<typeof import("maplibre-gl").Marker | null>(null);
-  const start = useRef(chosen);
+  const start = useRef(chosen ?? centre);
+
+  function placePin(value: Point) {
+    setChosen(value);
+    if (distance) { setLabel(""); setSuggestedLabel(""); }
+  }
 
   useEffect(() => {
     const abort = new AbortController();
@@ -31,6 +39,7 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
         if (!response.ok) throw new Error("Map unavailable");
         const data = await response.json();
         if (abort.signal.aborted || !container.current) return;
+        library.setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString());
         if (data.tiles && !protocol) {
           const { Protocol } = await import("pmtiles");
           if (abort.signal.aborted) return;
@@ -61,11 +70,13 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
           attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, maxZoom: 16 });
         map.current = instance;
         instance.addControl(new library.NavigationControl({ showCompass: false }), "top-right");
-        instance.on("click", (event) => setChosen({ longitude: event.lngLat.wrap().lng, latitude: event.lngLat.lat }));
+        instance.on("click", (event) => placePin({ longitude: event.lngLat.wrap().lng, latitude: event.lngLat.lat }));
         instance.on("load", () => setLoaded(true));
-        instance.on("error", () => setIssue("Some map detail is unavailable. You can still use a place name."));
+        instance.on("error", () => setIssue(distance ? "Some map detail is unavailable. You can still search for a place."
+          : "Some map detail is unavailable. You can still use a place name."));
       } catch {
-        if (!abort.signal.aborted) setIssue("The map couldn’t open. You can still use a place name.");
+        if (!abort.signal.aborted) setIssue(distance ? "The map couldn’t open. You can still search for a place."
+          : "The map couldn’t open. You can still use a place name.");
       }
     })();
     return () => { abort.abort(); marker.current?.remove(); marker.current = null; map.current?.remove(); map.current = null; };
@@ -78,7 +89,7 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
       marker.current = new Marker.current({ color: "#ba380a", draggable: true }).setLngLat([chosen.longitude, chosen.latitude]).addTo(map.current);
       marker.current.on("dragend", () => {
         const point = marker.current?.getLngLat().wrap();
-        if (point) setChosen({ longitude: point.lng, latitude: point.lat });
+        if (point) placePin({ longitude: point.lng, latitude: point.lat });
       });
     } else marker.current.setLngLat([chosen.longitude, chosen.latitude]);
   }, [chosen, loaded]);
@@ -109,14 +120,26 @@ export function PlacePicker({ initial, save }: { initial?: PlaceValue; save: (va
   return <div className="place-picker">
     <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Try Melbourne or Fitzroy" /></label>
     {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet"
-      onClick={() => { setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]); map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: 11 }); }}>{item.placeLabel}</button>)}</div>}
-    <div ref={container} className="interactive-map" aria-label="Click the map to place a pin. Use place search as a keyboard alternative." />
+      onClick={() => {
+        start.current = item;
+        setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]);
+        map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: 11 });
+      }}>{item.placeLabel}</button>)}</div>}
+    <div ref={container} className="interactive-map" aria-busy={!loaded && !issue} aria-label={distance
+      ? "Choose a starting point on the map. You can also search or use the map centre."
+      : "Click the map to place a pin. Use place search as a keyboard alternative."} />
     {issue && <p>{issue}</p>}
-    <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={suggestedLabel || (chosen ? "Name this spot" : "Add a place name")} /></label>
+    {distance && !loaded && !issue && <p role="status">Loading map…</p>}
+    {!distance && <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={suggestedLabel || (chosen ? "Name this spot" : "Add a place name")} /></label>}
     <div className="photo-actions">
-      <button type="button" disabled={!label.trim() && !chosen} onClick={() => save({ placeLabel: label.trim() || suggestedLabel, ...chosen })}>Save place</button>
-      {chosen && <button type="button" className="quiet" onClick={() => setChosen(null)}>Remove pin</button>}
-      <button type="button" className="quiet" onClick={() => save({ placeLabel: "" })}>Leave unknown</button>
+      <button type="button" disabled={!chosen && (distance || !label.trim())}
+        onClick={() => save({ placeLabel: label.trim() || suggestedLabel, ...chosen })}>{distance ? "Sort by distance" : "Save place"}</button>
+      {distance && loaded && <button type="button" className="quiet" onClick={() => {
+        const center = map.current?.getCenter().wrap();
+        if (center) placePin({ longitude: center.lng, latitude: center.lat });
+      }}>Use map centre</button>}
+      {!distance && chosen && <button type="button" className="quiet" onClick={() => setChosen(null)}>Remove pin</button>}
+      {!distance && <button type="button" className="quiet" onClick={() => save({ placeLabel: "" })}>Leave unknown</button>}
     </div>
   </div>;
 }

@@ -11,10 +11,10 @@ type PageOption = "include_cover" | "map" | "include_closing";
 export function BookPreview({ project, book: data, requested, memory, zoom }: {
   project: string; book: Book; requested?: string; memory?: string; zoom: boolean;
 }) {
-  const { book, scene, cover, issues, warnings, manual, blocked, exports } = data;
+  const { book, scene, cover, issues, warnings, manual, blocked, exports, previewHash } = data;
   const [review, setReview] = useState("");
   const reviewNeeded = Boolean(issues.length || warnings.length || manual);
-  const reviewKey = JSON.stringify([book.revision, cover?.id, issues, warnings, manual]);
+  const reviewKey = JSON.stringify([previewHash, book.revision, cover?.id, issues, warnings, manual]);
   const confirmed = review === reviewKey;
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
@@ -71,7 +71,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
           I’ve reviewed the preview and want to export it as shown.</label>}
         <button disabled={busy || !!pending || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
-            manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null } },
+            manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
           () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>
         {exporting && error ? <p role="alert">{error}</p> : notice && <p role="status">{notice}</p>}
         {exports.length > 0 && <div><h3>Exports</h3>

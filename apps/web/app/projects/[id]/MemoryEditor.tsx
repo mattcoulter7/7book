@@ -195,7 +195,10 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       {hero && <button className="memory-hero-photo" type="button" aria-label="Open featured photo" onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true }); setViewing(hero.id);
       }}>
-        <img ref={heroImage} src={"/api/photos/" + hero.id + "/thumbnail"} alt="" style={{ objectPosition: hero.focal_x * 100 + "% " + hero.focal_y * 100 + "%" }} />
+        <img key={hero.id} ref={heroImage} src={"/api/photos/" + hero.id + "/preview"} alt=""
+          onError={(event) => {
+            if (event.currentTarget.src.endsWith("/preview")) event.currentTarget.src = "/api/photos/" + hero.id + "/thumbnail";
+          }} style={{ objectPosition: hero.focal_x * 100 + "% " + hero.focal_y * 100 + "%" }} />
       </button>}
     </section>
     <section className="workspace-section memory-curation" aria-label="Photo picks">

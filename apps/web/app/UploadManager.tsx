@@ -9,8 +9,8 @@ import { maxArchiveBytes } from "@7book/contracts/photos";
 type UploadMeta = { name?: string; batch?: string; relativePath?: string; transfer?: string };
 type Uploader = Uppy<UploadMeta, TusBody>;
 type ActiveUpload = { id: string; transfer?: string; project: string; name: string; batch?: string;
-  failed: boolean; cancel: () => Promise<unknown> };
-type UploadSummary = { count: number; failed: number; bytes: number; total: number; files: ActiveUpload[] };
+  started: number | null; failed: boolean; remove: () => void; cancel: () => Promise<unknown> };
+export type UploadSummary = { count: number; failed: number; bytes: number; total: number; files: ActiveUpload[] };
 
 const UploadContext = createContext<((project: string) => Uploader) | null>(null);
 const emptyUploads: UploadSummary = { count: 0, failed: 0, bytes: 0, total: 0, files: [] };
@@ -31,9 +31,11 @@ export function UploadManager({ children }: { children: ReactNode }) {
     const update = () => {
       const files = [...uploaders].flatMap(([project, uploader]) => uploader.getFiles().filter((file) => !file.progress.uploadComplete).map((file) => {
         const transfer = serverTransfers.get(uploader)?.get(file.id) ?? file.meta.transfer;
-        return { ...file, transfer, project, batch: file.meta.batch, failed: Boolean(file.error), cancel: async () => {
-          uploader.removeFile(file.id);
-          if (transfer) await stopActivity({ project, upload: transfer });
+        const remove = () => uploader.removeFile(file.id);
+        return { ...file, transfer, project, batch: file.meta.batch, started: file.progress.uploadStarted ?? null, failed: Boolean(file.error), remove, cancel: async () => {
+          const result = transfer ? await stopActivity({ project, upload: transfer }) : undefined;
+          remove();
+          return result;
         } };
       }));
       const transferring = files.filter((file) => !file.failed);

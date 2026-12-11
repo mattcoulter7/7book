@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyRelease020 } from "./release-020";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { chromium, firefox, webkit, type Locator, type Page } from "playwright";
@@ -736,6 +737,7 @@ async function main() {
     const touchOnly = process.argv.includes("--touch-only");
     const galleryOnly = process.argv.includes("--gallery-only");
     const axe = process.env.WAVE31_AXE_SOURCE;
+    if (process.argv.includes("--release-only")) { await verifyRelease020(page); return; }
     if (process.argv.includes("--transaction-only")) { await verifyTransactions(page, fixture); return; }
     if (process.argv.includes("--accessibility-only")) {
       assert.ok(axe, "Set WAVE31_AXE_SOURCE to the pinned axe-core browser script.");
@@ -770,6 +772,7 @@ async function main() {
         await board.video()?.saveAs(root + "/board-interactions.webm");
       }
     }
+    if (!boardOnly && !detailOnly && !activityOnly && !galleryOnly) await verifyRelease020(page);
   } finally { await browser.close(); }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

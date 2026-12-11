@@ -214,7 +214,7 @@ export function memorySave(project: string, memory: string, field: "title" | "de
 }
 
 export function MemoryChips({ project, detail }: { project: string; detail: Detail }) {
-  const memory = detail.memory;
+  const { memory, context } = detail;
   const router = useRouter();
   const [panel, setPanel] = useState<"date" | "place" | null>(null);
   const [message, setMessage] = useState("");
@@ -226,7 +226,7 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
       catch (error) {
         if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
         const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
-        const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude"] as const : ["start_date", "end_date"] as const;
+        const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude"] as const : ["start_date", "end_date", "date_confirmed"] as const;
         if (keys.some((key) => latest.memory[key] !== memory[key])) throw error;
         await persist(latest.memory.revision);
       }
@@ -238,20 +238,21 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
   return <div className="memory-chips">
     <div className="photo-actions">
       <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
-        <CalendarDays size={16} /> {memory.start_date || "Pick a day"}</button>
+        <CalendarDays size={16} /> {context.day || "Pick a day"}</button>
       <button type="button" className="quiet chip" aria-expanded={panel === "place"} onClick={() => setPanel(panel === "place" ? null : "place")}>
-        <MapPin size={16} /> {memory.location || (memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
+        <MapPin size={16} /> {context.location || (context.inferred ? "Place from photos" : memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
     </div>
     {panel === "date" && <form className="chip-panel" onSubmit={(event) => {
       event.preventDefault(); const values = new FormData(event.currentTarget);
       void save({ startDate: values.get("day") || null, endDate: values.get("end") || values.get("day") || null });
     }}>
-      <label>Day<input name="day" type="date" defaultValue={memory.start_date ?? ""} /></label>
+      <label>Day<input name="day" type="date" defaultValue={context.day ?? ""} /></label>
       <label>Last day, if this lasted longer<input name="end" type="date" defaultValue={memory.end_date !== memory.start_date ? memory.end_date ?? "" : ""} /></label>
       <button>Save date</button>
     </form>}
-    {panel === "place" && <div className="chip-panel"><PlacePicker initial={memory.latitude === null || memory.longitude === null ? undefined :
-      { latitude: memory.latitude, longitude: memory.longitude, placeLabel: memory.location }} save={(value) => void save({
+    {panel === "place" && <div className="chip-panel">
+      {context.inferred && <p>Location estimated from the photos in this memory.</p>}
+      <PlacePicker initial={{ ...context.place, placeLabel: context.location }} save={(value) => void save({
         location: value.placeLabel, locationConfirmed: true,
         coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude },
       })} /></div>}

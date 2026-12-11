@@ -146,7 +146,8 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
 function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const left = blank(2, "Memory map", "#e5efe4");
   const right = blank(3, "Places in this book", "#e5efe4");
-  const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1, label: story.location }] : []);
+  const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1,
+    label: story.location || story.title, key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, undefined, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: 42, y: 75, size: 36, font: "title", text: measure(mapTitle, 36, "title") <= 636 ? mapTitle : "Places we remember" });
@@ -172,11 +173,11 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
     left.dots.push({ x: mark.x, y: mark.y, r: radius, color: INK });
     left.text.push({ x: mark.x - measure(label, 8, "body") / 2, y: mark.y + 3, size: 8, text: label, font: "body", color: "#ffffff" });
   }
-  const grouped = new Map<string, number[]>();
-  for (const item of mapped) grouped.set(item.label, [...(grouped.get(item.label) ?? []), item.index]);
-  const groups = Array.from(grouped);
+  const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
   const entries = groups.slice(0, 40);
-  for (const [index, [label, membership]] of entries.entries()) {
+  for (const [index, group] of entries.entries()) {
+    const membership = group.map((item) => item.index);
+    const label = group[0].label;
     const x = index < 20 ? 48 : 365;
     const maximum = 275;
     const display = membership.slice(0, 6).join(", ") + (membership.length > 6 ? " +" + (membership.length - 6) : "") + "  " + label;

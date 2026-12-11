@@ -9,10 +9,11 @@ import { pairKey, stacks, suggest, validateSelection, type Candidate, type Overr
 import { queueReadyComparisons } from "./comparison";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
+import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
 
 export type Memory = {
   id: string; title: string; description: string; location: string; location_confirmed: boolean;
-  start_date: string | null; end_date: string | null; latitude: number | null; longitude: number | null;
+  start_date: string | null; end_date: string | null; date_confirmed: boolean; latitude: number | null; longitude: number | null;
   position: number; revision: number; membership_revision: number; stack_revision: number;
   selection_revision: number; selection_accepted: boolean; included: boolean; accent: number; hero: string | null;
   context_note: string; context_revision: number;
@@ -37,12 +38,13 @@ export const editMemorySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("exclude"), revision, asset: id, excluded: z.boolean() }),
 ]);
 type MemoryEdit = z.infer<typeof editMemorySchema>;
-const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,
+const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
   m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.automatic_picks`;
 
 export async function lockProject(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+  const { rows: [book] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
+    "SELECT revision,memory_order FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   return book;
 }
@@ -52,20 +54,24 @@ export async function touchBook(tx: Tx, project: string) {
 }
 
 export async function listMemories(owner: string, project: string) {
+  return transaction(async (tx) => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   const [memories, exceptions] = await Promise.all([
-    pool.query<Memory & { photo: string | null; picked: number; total: number }>(`SELECT ${memoryColumns},
+    tx.query<Memory & { photo: string | null; picked: number; total: number; memory_order: MemoryOrder }>(`SELECT ${memoryColumns},p.memory_order,
       coalesce(m.hero,(SELECT asset FROM memory_asset WHERE memory=m.id AND NOT excluded ORDER BY asset LIMIT 1)) AS photo,
       (SELECT count(*)::int FROM selection_item WHERE memory=m.id) AS picked,
       (SELECT count(*)::int FROM memory_asset WHERE memory=m.id AND NOT excluded) AS total
-      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2
-      ORDER BY m.start_date NULLS LAST,m.position,m.id`, [project, owner]),
-    pool.query<{ id: string; name: string; reasons: string[]; suggestion: string | null }>(`SELECT a.id,a.name,e.reasons,e.suggestion
+      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2`, [project, owner]),
+    tx.query<{ id: string; name: string; reasons: string[]; suggestion: string | null }>(`SELECT a.id,a.name,e.reasons,e.suggestion
       FROM clustering_exception e JOIN project_asset pa ON pa.project=e.project AND pa.asset=e.asset
       JOIN asset a ON a.id=e.asset AND a.owner=pa.owner
       WHERE e.project=$1 AND pa.owner=$2 AND pa.included AND e.resolution IS NULL AND a.state='ready' AND a.deleted_at IS NULL
       ORDER BY a.created_at,a.id LIMIT 501`, [project, owner]),
   ]);
-  return { memories: memories.rows, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
+  const ordered = memories.rows.length ? orderMemories(memories.rows, await memoryEvidence(tx, project), memories.rows[0].memory_order)
+    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location })) : [];
+  return { memories: ordered, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
+  });
 }
 
 export async function readMemory(owner: string, project: string, memory: string) {
@@ -75,13 +81,14 @@ export async function readMemory(owner: string, project: string, memory: string)
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
     if (!record) return null;
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
+    const context = summarizeMemory(record, (await memoryEvidence(tx, project, memory)).get(memory) ?? []);
     const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides);
     const { rows: [draft] } = await tx.query<{
       id: string; revision: number; context: string; state: string; applied_revision: number | null;
       output: { title: string; description: string; uncertainties?: string[] } | null;
     }>(`SELECT id,revision,context,state,output,applied_revision FROM memory_story_draft
       WHERE memory=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [memory]);
-    return { memory: record, photos, picks, suggestion, draft: draft ?? null };
+    return { memory: record, context, photos, picks, suggestion, draft: draft ?? null };
   });
 }
 
@@ -270,11 +277,13 @@ export async function editMemory(owner: string, project: string, memory: string,
       const end = fields.endDate === undefined ? record.end_date : fields.endDate;
       if (start && end && start > end) throw new BookError("DATE_ORDER", "The end date must be on or after the start date.");
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
-        included=$8,position=$9,latitude=$10,longitude=$11,revision=revision+1,protected=true WHERE id=$1`,
+        included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,protected=true WHERE id=$1`,
       [memory, fields.title || record.title, fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
-        fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null]);
+        fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null,
+        fields.startDate !== undefined || fields.endDate !== undefined]);
+      if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
     } else if (data.op === "selection") {
       await savePicks(tx, record, data.fields.picks, data.fields.hero, "reviewed");
     } else if (data.op === "stack") {

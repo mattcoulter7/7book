@@ -10,8 +10,9 @@ import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
 import { lockProject, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
+import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 
-type Book = { id: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean;
+type Book = { id: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
 const focal = z.number().min(0).max(1);
@@ -20,7 +21,8 @@ export const bookAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("include_cover"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_closing"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("cover"), revision, asset: id.nullable(), x: focal.default(0.5), y: focal.default(0.5) }),
-  z.object({ op: z.literal("export"), revision, request: id, manualReview: z.boolean(), acceptResolution: z.boolean(), expectedCover: id.nullable() }),
+  z.object({ op: z.literal("export"), revision, request: id, manualReview: z.boolean(), acceptResolution: z.boolean(), expectedCover: id.nullable(),
+    expectedPreview: z.string().regex(/^[a-f0-9]{64}$/u).optional() }),
   z.object({ op: z.literal("retryExport"), job: id }),
 ]);
 
@@ -32,16 +34,14 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
 }
 
 async function loadBook(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order
     FROM project WHERE id=$1 AND owner=$2`, [project, owner]);
   if (!book) return null;
-  const { rows: memories } = await tx.query<Omit<Story, "photos">>(`SELECT id,title,description,location,accent,hero,
-    CASE WHEN start_date IS NULL THEN coalesce(end_date::text,'')
-      WHEN end_date IS NULL OR end_date=start_date THEN start_date::text
-      ELSE start_date::text || ' – ' || end_date::text END AS dates,
-    CASE WHEN location_confirmed AND latitude IS NOT NULL THEN jsonb_build_object('latitude',latitude,'longitude',longitude) END AS coordinates
-    FROM memory WHERE project=$1 AND included ORDER BY position,start_date NULLS LAST,id`, [project]);
-  const { rows: photos } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
+  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "description" | "accent" | "hero">>(`SELECT
+    id,title,description,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed
+    FROM memory WHERE project=$1 AND included`, [project]);
+  const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
+  const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
     ma.focal_x AS "focalX",ma.focal_y AS "focalY",(aa.result->>'score')::int AS score,
     aa.kind AS "ratingKind",aa.result->>'uncertainty' AS uncertainty,
     EXISTS (SELECT 1 FROM asset_embedding ae WHERE ae.asset=a.id AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum AND ae.space=$6) AS embedding
@@ -52,11 +52,16 @@ async function loadBook(tx: Tx, owner: string, project: string) {
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
     LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
       AND ((r.kind=$3 AND r.version=$4) OR (r.kind=$7 AND r.version=$8)) ORDER BY (r.kind=$3) DESC LIMIT 1) aa ON true
-    ORDER BY m.position,m.start_date NULLS LAST,m.id,s.position`, [project, owner, rubric, editorialVersion, lock.preprocessingVersion,
+    ORDER BY s.memory,s.position`, [project, owner, rubric, editorialVersion, lock.preprocessingVersion,
       embeddingSpace, legacyRubric, legacyEditorialVersion]);
-  const grouped = Map.groupBy(photos, (photo) => photo.memory);
-  const stories = memories.map((memory) => ({ ...memory, photos: grouped.get(memory.id) ?? [] }));
-  const suggested = suggestCover(photos, memories.map((memory) => memory.hero));
+  const grouped = Map.groupBy(selected, (photo) => photo.memory);
+  const stories = ordered.map(({ memory, day, location, place }) => ({
+    id: memory.id, title: memory.title, description: memory.description, accent: memory.accent, hero: memory.hero, location,
+    dates: day && memory.end_date && day !== memory.end_date ? day + " – " + memory.end_date : day ?? "",
+    coordinates: place, photos: grouped.get(memory.id) ?? [],
+  }));
+  const photos = stories.flatMap((story) => story.photos);
+  const suggested = suggestCover(photos, stories.map((memory) => memory.hero));
   const override = photos.find((photo) => photo.id === book.cover_asset);
   const cover = book.include_cover ? (override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y } : suggested) : undefined;
   return { book, stories, photos, cover, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
@@ -76,7 +81,7 @@ export async function readBook(owner: string, project: string, coverOnly = false
     if (coverOnly) {
       const scene = await sceneForBook({ ...data, book: { ...data.book, map: false, include_closing: false },
         stories: data.book.include_cover ? [] : data.stories.slice(0, 1) }, false);
-      return { ...data, scene, issues: [], warnings: [], manual: false, blocked: false, exports: [] };
+      return { ...data, scene, issues: [], warnings: [], manual: false, blocked: false, exports: [], previewHash: undefined };
     }
     const preflight = await checkBook(tx, data);
     const { rows: exports } = await tx.query<ExportRecord>(`SELECT id,state,issue,created_at,expires_at,(artifact->>'pages')::int AS pages FROM export_job
@@ -101,12 +106,12 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
   const locations = new Map(storyStatus.map((item) => [item.id, item.location_confirmed]));
   for (const story of stories) {
     if (!story.photos.length) issues.push(`“${story.title}” has no selected photos.`);
-    if (!story.description.trim() || !locations.get(story.id)) issues.push(`“${story.title}” is missing a story or a confirmed place.`);
+    if (!story.description.trim() || !(locations.get(story.id) || story.coordinates)) issues.push(`“${story.title}” is missing a story or a place.`);
   }
   if (pending.transferring) issues.push(`${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
   if (pending.unresolved) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
   if (pending.preparing) issues.push(`Still being prepared · ${pending.preparing} ${pending.preparing === 1 ? "photo" : "photos"}`);
-  if (book.map && !stories.some((story) => story.coordinates)) issues.push("The memory map has no confirmed locations.");
+  if (book.map && !stories.some((story) => story.coordinates)) issues.push("The memory map has no locations.");
   if (invalidCover) issues.push("The saved cover photo is unavailable. This preview uses the automatic cover.");
   let scene;
   try { scene = await sceneForBook(data, true); }
@@ -115,7 +120,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     issues.push(error.message + " The export will use the text that fits in the preview.");
     scene = await sceneForBook(data, false);
   }
-  return { scene, issues, warnings: resolutionWarnings(scene), blocked: scene.pages.length === 0,
+  return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene), blocked: scene.pages.length === 0,
     manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
 
@@ -146,7 +151,8 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (existing.rows[0]) return existing.rows[0].id;
     if (hosted) await takeHostedUsage(tx, owner, "export", 20);
     if ((content.cover?.id ?? null) !== data.expectedCover) throw new BookError("COVER_CHANGED", "The cover changed. Review the refreshed cover first.", 409);
-    const { issues, warnings, manual, scene, blocked } = await checkBook(tx, content);
+    const { issues, warnings, manual, scene, blocked, previewHash } = await checkBook(tx, content);
+    if (data.expectedPreview && data.expectedPreview !== previewHash) throw new BookError("PREVIEW_CHANGED", "The book preview changed. Review the refreshed pages before exporting.", 409);
     if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
