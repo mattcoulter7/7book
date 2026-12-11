@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { normalizeMetadata } from "./metadata";
-import { parseSidecar } from "../domain/metadata";
+import { matchPhotoSidecars, parseSidecar } from "../domain/metadata";
 
 test("explicit EXIF and QuickTime offsets, date-only precision and metadata conflicts remain distinguishable", () => {
   const meta = normalizeMetadata({
@@ -36,4 +36,57 @@ test("XMP sidecar extraction accepts only bounded capture tags and excludes exte
   assert.equal(result.latitude, -37.5);
   assert.equal(result.longitude, 145.25);
   assert.throws(() => parseSidecar("beach.xmp", "<!DOCTYPE photo>"));
+});
+
+test("Takeout filenames preserve the duplicate index when the JSON title uses the original name", () => {
+  const filename = "IMG_8673.JPG";
+  const photos = [{ filename, asset: "original" }, { filename: "IMG_8673(1).JPG", asset: "numbered" }];
+  const sidecars = ["IMG_8673.JPG.json", "IMG_8673.JPG.supplemental-metadata.json", "IMG_8673.JPG(1).json",
+    "IMG_8673.JPG.supplemental-metadata(1).json", "IMG_8673(1).JPG.supplemental-metadata.json"]
+    .map((name) => ({ filename: name, title: filename }));
+  assert.deepEqual([...matchPhotoSidecars(photos, sidecars).values()], ["original", "original", "numbered", "numbered", "numbered"]);
+  assert.equal(matchPhotoSidecars(photos.slice(0, 1), sidecars).get(sidecars[2].filename), null);
+});
+
+test("clipped Takeout names use a matching title to resolve collisions and leave ambiguous matches alone", () => {
+  const prefix = "x".repeat(46);
+  const filename = prefix + "-a.jpg";
+  const photos = [{ filename, asset: "a" }, { filename: prefix + "-b.jpg", asset: "b" }];
+  const clipped = prefix + ".json";
+  assert.equal(matchPhotoSidecars(photos, [{ filename: clipped }]).get(clipped), null);
+  assert.equal(matchPhotoSidecars(photos.slice(0, 1), [{ filename: clipped }]).get(clipped), null);
+  assert.equal(matchPhotoSidecars(photos, [{ filename: clipped, title: filename }]).get(clipped), "a");
+  assert.equal(matchPhotoSidecars(photos.slice(1), [{ filename: clipped, title: filename }]).get(clipped), null);
+  const short = "x".repeat(38) + ".jpg";
+  const suffix = short + ".sup(2).json";
+  assert.equal(matchPhotoSidecars([{ filename: short.replace(".jpg", "(2).jpg"), asset: "a" }],
+    [{ filename: suffix, title: short }]).get(suffix), "a");
+});
+
+test("Takeout accepts useful capture evidence and rejects album, download-only and malformed JSON", () => {
+  const text = JSON.stringify({ photoTakenTime: { timestamp: "1789372800" }, creationTime: { timestamp: "1796900000" } });
+  const sidecar = parseSidecar("IMG_8673.JPG.supplemental-metadata.json", "\uFEFF" + text);
+  assert.equal(sidecar.capture, new Date(1789372800 * 1000).toISOString());
+  assert.throws(() => parseSidecar("metadata.json", '{"title":"Album","date":{"timestamp":"1796900000"}}'));
+  assert.throws(() => parseSidecar("photo.jpg.json", '{"creationTime":{"timestamp":"1796900000"}}'));
+  assert.throws(() => parseSidecar("photo.jpg.json", '{"photoTakenTime":{"timestamp":""},"geoData":{"latitude":"","longitude":145}}'));
+  assert.throws(() => parseSidecar("photo.jpg.json", "{"));
+  const raw = { "7book:Sidecars": { first: sidecar, second: sidecar }, "7book:Corrections": { day: "2026-09-25" } };
+  const metadata = normalizeMetadata(raw);
+  assert.equal(metadata.times.length, 1);
+  assert.equal(metadata.localDate, "2026-09-25");
+  assert.equal(metadata.dateSource, "Your correction");
+});
+
+test("Takeout uses the local capture day when the photo has a reliable location", () => {
+  const capture = "2026-09-14T21:00:00.000Z";
+  const location = { latitude: -37.8, longitude: 144.9 };
+  const sidecar = { source: "Google Photos", capture };
+  const raw = { "7book:Sidecars": { date: sidecar, gps: { source: "Google Photos", ...location } } };
+  const meta = normalizeMetadata(raw);
+  assert.equal(meta.localDate, "2026-09-15");
+  assert.equal(meta.instant, capture);
+  assert.equal(meta.offset, "+10:00");
+  assert.equal(meta.inferredZone, "Australia/Melbourne");
+  assert.equal(normalizeMetadata({ "7book:Sidecars": { date: sidecar } }).localDate, "2026-09-14");
 });
