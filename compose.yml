@@ -264,6 +264,8 @@ services:
       - "storage:/book-data"
       - "auth_data:/auth-data"
     profiles: ["tools"]
+networks:
+  default: {}
 volumes:
   database:
   auth_database:
