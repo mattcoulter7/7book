@@ -117,6 +117,9 @@ export async function queueAutomaticStories() {
     FROM memory m JOIN project p ON p.id=m.project JOIN app_profile a ON a.id=p.owner AND a.enabled
     WHERE m.included AND m.automatic_picks AND NOT m.protected AND NOT m.automatic_title_attempted AND m.title='Untitled memory'
       AND m.description='' AND p.archived_at IS NULL AND m.refresh_picks_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
+        AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
+        AND t.created_at>now()-interval '5 minutes')
       AND EXISTS (SELECT 1 FROM selection_item s
         JOIN asset_derivative d ON d.asset=s.asset AND d.purpose='analysis' AND d.preprocess_version=$1
         JOIN asset_analysis aa ON aa.asset=s.asset AND aa.input_checksum=d.checksum AND (aa.version=$2 OR aa.version=$3)
@@ -127,7 +130,10 @@ export async function queueAutomaticStories() {
     if (!locked.rowCount) return;
     const { rows: [record] } = await tx.query<StoryRecord>(`SELECT ${storyFields} FROM memory m JOIN project p ON p.id=m.project
       WHERE m.id=$1 AND m.included AND m.automatic_picks AND NOT m.protected AND NOT m.automatic_title_attempted
-        AND m.title='Untitled memory' AND m.description='' AND m.refresh_picks_at IS NULL`, [row.id]);
+        AND m.title='Untitled memory' AND m.description='' AND m.refresh_picks_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
+          AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
+          AND t.created_at>now()-interval '5 minutes')`, [row.id]);
     if (record) await queueStory(tx, row.owner, row.project, record, false, record.context_note, true);
   });
 }

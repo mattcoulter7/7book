@@ -98,7 +98,8 @@ export function validateSelection(picks: Pick[], hero: string | null, candidates
   }
 }
 
-export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[], highestRated = false) {
+export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[],
+  curation?: ReadonlyMap<string, number>) {
   validateSelection(pins, null, photos);
   const apart = new Set(overrides.filter((pair) => !pair.together).map((pair) => pairKey(pair.left, pair.right)));
   const byId = new Map(photos.map((photo) => [photo.id, photo]));
@@ -107,6 +108,14 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
   for (const item of selected) explanations.set(item.id, "Pinned by you");
   const stackOf = (photo: Candidate) => photo.stack ?? photo.id;
   const used = new Set(selected.map(stackOf));
+  const relevance = (photo: Candidate) => curation?.size
+    ? 0.85 * (curation.get(photo.id) ?? 0.32) + 0.15 * (photo.quality ?? 0.5)
+    : photo.quality ?? 0.5;
+  const times = photos.flatMap((photo) => !photo.excluded && photo.at != null ? [photo.at] : []);
+  const first = times.reduce((min, at) => Math.min(min, at), Infinity);
+  const last = times.reduce((max, at) => Math.max(max, at), -Infinity);
+  const timeWindow = (photo: Candidate) => photo.at != null && last - first >= 30 * 60_000
+    ? Math.min(3, Math.floor(4 * (photo.at - first) / (last - first))) : null;
   while (selected.length < 7) {
     const ranked = photos.flatMap((photo) => {
       if (photo.excluded || used.has(stackOf(photo))) return [];
@@ -114,7 +123,9 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
-      const value = highestRated ? photo.quality ?? -1 : 0.75 * (photo.quality ?? 0.5) + 0.2 * novelty + 0.05 * coverage;
+      const window = timeWindow(photo);
+      const timeCoverage = window !== null && !selected.some((item) => timeWindow(item) === window);
+      const value = 0.73 * relevance(photo) + 0.15 * novelty + 0.06 * coverage + 0.06 * Number(timeCoverage);
       return [{ photo, value, coverage }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];
@@ -125,8 +136,7 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     explanations.set(next.photo.id, alternatives > 1 ? "Pick from " + alternatives + " similar shots" :
       next.coverage && next.photo.type ? "Adds a " + next.photo.type + " view" : "Adds a distinct shot");
   }
-  const unrated = highestRated ? -1 : 0.5;
-  const hero = [...selected].sort((a, b) => (b.quality ?? unrated) - (a.quality ?? unrated) || a.id.localeCompare(b.id))[0];
+  const hero = [...selected].sort((a, b) => relevance(b) - relevance(a) || a.id.localeCompare(b.id))[0];
   return {
     picks: selected.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.id.localeCompare(b.id))
       .map((photo) => ({ asset: photo.id, pinned: pins.some((pin) => pin.asset === photo.id) })),

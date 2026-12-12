@@ -6,8 +6,10 @@ export class ProviderError extends Error {
   constructor(public status: number, public retryAfter: number | null = null) { super("Photo service unavailable"); }
 }
 
+type RequestOptions = { maxTokens?: number; reasoningEffort?: "low" | "medium"; imageDetail?: "low" | "medium" | "high" };
+
 export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, prompt: string, images: string[],
-  temperature = 0, signal?: AbortSignal) {
+  temperature = 0, signal?: AbortSignal, options?: RequestOptions) {
   const proxy = process.env.LITELLM_URL;
   // Standalone fixture and development runs can use the pinned local provider without Compose.
   if (!proxy) return new OllamaVision().structured(schema, prompt, images, temperature, signal);
@@ -21,11 +23,12 @@ export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, pr
     headers: { authorization: "Bearer " + key, "content-type": "application/json" },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     body: JSON.stringify({
-      model: alias, temperature, max_tokens: 900,
+      model: alias, temperature, max_tokens: options?.maxTokens ?? 900, reasoning_effort: options?.reasoningEffort,
       response_format: { type: "json_schema", json_schema: { name: alias.replaceAll("-", "_"), schema: jsonSchema } },
       messages: [{ role: "user", content: [
         { type: "text", text: prompt + "\nReturn a JSON object using this schema: " + JSON.stringify(jsonSchema) },
-        ...images.map((base64) => ({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } })),
+        ...images.map((base64) => ({ type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64,
+          detail: options?.imageDetail } })),
       ] }],
     }),
   });

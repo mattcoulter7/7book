@@ -169,11 +169,11 @@ export async function editBoard(owner: string, project: string, action: z.infer<
             [target, dates[0], dates.at(-1)]);
         }
       }
-      if (action.op === "add") await movePhotos(tx, project, assets, target, undefined, false);
+      if (action.op === "add") await movePhotos(tx, project, assets, target);
       for (const [source, members] of sources) {
         if (source === target) continue;
         const set = new Set(members.map((member) => member.asset));
-        await movePhotos(tx, project, assets.filter((asset) => set.has(asset)), target, source ?? undefined, false);
+        await movePhotos(tx, project, assets.filter((asset) => set.has(asset)), target, source ?? undefined);
       }
       const anchor = action.target.kind === "new" ? null : action.target.beforePhoto;
       if (anchor !== undefined) {

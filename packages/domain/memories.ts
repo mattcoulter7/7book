@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
-import { comparisonVersion, editorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
+import { editorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
 import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
-import { queueReadyComparisons } from "./comparison";
+import { curationInput, queueCuration, savedCuration } from "./curation-state";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
@@ -85,7 +85,8 @@ export async function readMemory(owner: string, project: string, memory: string)
     if (!record) return null;
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
     const context = summarizeMemory(record, (await memoryEvidence(tx, project, memory)).get(memory) ?? []);
-    const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides);
+    const { snapshot } = await curationInput(tx, memory);
+    const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides, await savedCuration(tx, memory, snapshot));
     const { rows: [draft] } = await tx.query<{
       id: string; revision: number; context: string; state: string; applied_revision: number | null;
       output: { title: string; description: string; uncertainties?: string[] } | null;
@@ -103,7 +104,7 @@ export async function readMemory(owner: string, project: string, memory: string)
   });
 }
 
-async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
+export async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
   const { rows } = await tx.query<Row>(`SELECT a.id,a.name,a.width,a.height,ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
     editorial.result AS assessment,
     previous.result AS legacy,
@@ -125,22 +126,13 @@ async function reviewData(tx: Tx, memory: string, pending?: Override, automatic 
   const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
     FROM stack_override WHERE memory=$1 ORDER BY left_asset,right_asset`, [memory]);
   const overrides = pending ? [...savedOverrides.filter((pair) => pairKey(pair.left, pair.right) !== pairKey(pending.left, pending.right)), pending] : savedOverrides;
-  const { rows: comparisons } = await tx.query<{ left_asset: string; right_asset: string; winner: string }>(`SELECT
-    left_asset,right_asset,result->>'result' AS winner FROM photo_comparison c WHERE memory=$1 AND version=$2
-    AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=c.memory AND asset=c.left_asset AND NOT excluded)
-    AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=c.memory AND asset=c.right_asset AND NOT excluded)`, [memory, comparisonVersion]);
-  const adjustments = new Map<string, number>();
-  for (const pair of comparisons) {
-    const winner = pair.winner === "left" ? pair.left_asset : pair.winner === "right" ? pair.right_asset : null;
-    if (winner) adjustments.set(winner, Math.min(.06, (adjustments.get(winner) ?? 0) + .035));
-  }
   const candidates: Candidate[] = rows.map((row) => {
     const metadata = normalizeMetadata(row.raw ?? {}, row.overrides);
     return {
     id: row.id, excluded: row.excluded, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
     at: metadata.instant ? Date.parse(metadata.instant) : null, variantKeys: metadata.variantKeys,
-    quality: row.assessment ? Math.min(1, row.assessment.score / 100 + (automatic ? 0 : adjustments.get(row.id) ?? 0))
-      : rows.every((photo) => !photo.assessment) && typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
+    quality: row.assessment ? row.assessment.score / 100
+      : typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
     type: row.assessment?.shotType,
     };
   });
@@ -197,7 +189,10 @@ export async function refreshAutomaticPicks() {
       WHERE m.id=$1 AND m.project=$2 AND m.refresh_picks_at IS NOT NULL FOR UPDATE`, [item.id, item.project]);
     if (!memory) return;
     const { candidates, overrides, picks, map } = await reviewData(tx, memory.id, undefined, memory.automatic_picks);
-    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, true) : { picks, hero: memory.hero };
+    const input = memory.automatic_picks ? await curationInput(tx, memory.id) : undefined;
+    const scores = input ? await savedCuration(tx, memory.id, input.snapshot) : undefined;
+    if (input) await queueCuration(tx, memory.id, item.project, input, Boolean(scores));
+    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, scores) : { picks, hero: memory.hero };
     let changed = false;
     if (next.hero === memory.hero && next.picks.length === picks.length && next.picks.every((pick, index) => picks[index].asset === pick.asset)) {
       const selectionChanges = await tx.query(`SELECT 1 FROM selection_item s JOIN jsonb_each_text($2::jsonb) entry ON s.asset=entry.key::uuid
@@ -238,7 +233,7 @@ export async function assignPhotos(owner: string, project: string, input: unknow
   });
 }
 
-export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string, compare = true) {
+export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string) {
   const { rows } = await tx.query<{ asset: string; memory: string | null; pinned: boolean | null; excluded: boolean; focal_x: number; focal_y: number }>(`SELECT
     pa.asset,ma.memory,si.pinned,coalesce(ma.excluded,false) AS excluded,coalesce(ma.focal_x,0.5) AS focal_x,coalesce(ma.focal_y,0.5) AS focal_y
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
@@ -278,15 +273,15 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE id=$1`, [target]);
     const { picks, candidates, overrides } = await reviewData(tx, target, undefined, memory.automatic_picks);
     if (memory.automatic_picks) {
-      const next = suggest(candidates, [...picks.filter((pick) => pick.pinned), ...incomingPins], overrides, true);
+      const next = suggest(candidates, [...picks.filter((pick) => pick.pinned), ...incomingPins], overrides);
       await savePicks(tx, memory, next.picks, next.hero, "automatic");
+      await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE id=$1", [target]);
     } else {
       await savePicks(tx, memory, [...picks, ...incomingPins], memory.hero ?? incomingPins[0].asset, "moved pins");
     }
   }
   await tx.query(`UPDATE clustering_exception SET resolution=jsonb_build_object('memory',$3::uuid)
     WHERE project=$1 AND asset=ANY($2::uuid[])`, [project, assets, target]);
-  if (compare) await queueReadyComparisons(tx, target, assets);
 }
 
 export async function editMemory(owner: string, project: string, memory: string, data: MemoryEdit) {
@@ -304,7 +299,9 @@ export async function editMemory(owner: string, project: string, memory: string,
       const end = fields.endDate === undefined ? record.end_date : fields.endDate;
       if (start && end && start > end) throw new BookError("DATE_ORDER", "The end date must be on or after the start date.");
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
-        included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,protected=true WHERE id=$1`,
+        included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,
+        refresh_picks_at=CASE WHEN automatic_picks AND included<>$8 THEN now() ELSE refresh_picks_at END,
+        protected=true WHERE id=$1`,
       [memory, fields.title || record.title, fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
