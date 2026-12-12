@@ -5,7 +5,6 @@ import { BookError, id } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { readBlob } from "@7book/storage";
 import { buffer } from "node:stream/consumers";
-import { queueComparisons } from "./comparison";
 import { lockIngestionTask, finishIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted } from "./credits";
 import { admitPhotoAnalysis, beginHostedAnalysis, failHostedAnalysis, finishHostedAnalysis } from "./hosted-processing";
@@ -76,7 +75,6 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [asset, kind, modelVersion, checksum, assessment, elapsedMs]);
-      if (!legacy) await queueComparisons(tx, asset, assessment.score);
       if (!legacy) await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });

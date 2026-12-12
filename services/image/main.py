@@ -14,7 +14,7 @@ from typing import Literal
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
-from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageCms, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel, Field
 from . import blobs
@@ -39,20 +39,33 @@ class ImageRequest(BaseModel):
 
 class ContactCardRequest(BaseModel):
     thumbnails: list[str] = Field(min_length=1, max_length=7)
+    first_label: int | None = Field(default=None, ge=1, le=14)
 
 
-def render_contact_card(thumbnails):
+def render_contact_card(thumbnails, first_label=None):
+    if first_label is not None and first_label + len(thumbnails) - 1 > 14:
+        raise ValueError("Invalid photo labels")
     columns = (1, 2, 3, 2, 3, 3, 4)[len(thumbnails) - 1]
     rows = (len(thumbnails) + columns - 1) // columns
     cell = 228
-    card = Image.new("RGB", (columns * cell, rows * cell), "#eee8df")
+    label_height = 42 if first_label is not None else 0
+    row_height = cell + label_height
+    card = Image.new("RGB", (columns * cell, rows * row_height), "#eee8df")
+    draw = ImageDraw.Draw(card)
+    label_font = ImageFont.load_default(size=36) if first_label is not None else None
     for index, key in enumerate(thumbnails):
         if not re.fullmatch(r"derivatives/[a-f0-9-]{36}/[a-f0-9-]{36}/v\d+/thumb\.jpg", key):
             raise ValueError("Invalid thumbnail key")
+        cx, cy = index % columns * cell, index // columns * row_height
+        if first_label is not None:
+            draw.rounded_rectangle((cx + 2, cy + 2, cx + cell - 3, cy + row_height - 3), radius=7, fill="white")
         with blobs.source(key, storage_path(key)) as path, Image.open(path) as photo:
             tile = ImageOps.contain(photo.convert("RGB"), (cell - 10, cell - 10))
-            cx, cy = index % columns * cell, index // columns * cell
             card.paste(tile, (cx + (cell - tile.width) // 2, cy + (cell - tile.height) // 2))
+        if first_label is not None:
+            center = cx + cell // 2
+            draw.rounded_rectangle((center - 32, cy + cell, center + 32, cy + row_height - 6), radius=6, fill="#181818")
+            draw.text((center, cy + cell + 18), str(first_label + index), fill="white", font=label_font, anchor="mm")
     out = io.BytesIO()
     card.save(out, format="JPEG", quality=84, optimize=True)
     return out.getvalue()
@@ -61,7 +74,7 @@ def render_contact_card(thumbnails):
 @app.post("/contact-card")
 def contact_card(request: ContactCardRequest):
     try:
-        return Response(render_contact_card(request.thumbnails), media_type="image/jpeg")
+        return Response(render_contact_card(request.thumbnails, request.first_label), media_type="image/jpeg")
     except (OSError, ValueError, blobs.BlobUnavailable) as exc:
         raise HTTPException(status_code=422, detail="Contact card could not be rendered") from exc
 

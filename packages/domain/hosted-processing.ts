@@ -104,6 +104,14 @@ export async function beginHostedAnalysis(task: IngestionTask, asset: string, ch
       WHERE owner=$1 AND kind='close' AND state='requested'`, [row.owner])).rowCount) return "paused";
     const maximum = Number(process.env.HOSTED_MAX_ANALYSIS_ATTEMPTS_PER_DAY);
     if (!Number.isSafeInteger(maximum) || maximum < 1) return "paused";
+    if (task.kind === "suggest") {
+      const account = await tx.query(`SELECT 1 FROM processing_task t
+        JOIN billing_account b ON b.owner=t.owner AND NOT b.frozen AND b.inactive_at IS NULL
+        WHERE t.id=$1 AND NOT EXISTS (
+          SELECT 1 FROM account_data_request q WHERE q.owner=t.owner AND q.kind='close' AND q.state='requested'
+        )`, [task.id]);
+      if (!account.rowCount) return false;
+    }
     const { rowCount } = await tx.query(`INSERT INTO provider_usage_daily(day,kind,count) VALUES ((now() AT TIME ZONE 'UTC')::date,$1,1)
       ON CONFLICT(day,kind) DO UPDATE SET count=provider_usage_daily.count+1 WHERE provider_usage_daily.count<$2 RETURNING count`,
     [task.kind, maximum]);

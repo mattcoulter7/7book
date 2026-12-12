@@ -8,7 +8,7 @@ import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
 import { cleanFinishedUploads, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { finishIngestionTask, lockIngestionTask, recoversAutomatically, recoveryDelay, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
 import { queueAutomaticStories, runStory } from "@7book/domain/stories";
-import { runComparison } from "@7book/domain/comparison";
+import { runCuration } from "@7book/domain/curation";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis, takeHostedProviderBudget } from "@7book/domain/hosted-processing";
@@ -68,12 +68,12 @@ async function runTask(task: IngestionTask) {
     if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
     if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
     if (task.kind === "group") await runGrouping(task);
-    if ((task.kind === "story" || task.kind === "suggest") && !await takeHostedProviderBudget(task)) {
+    if (task.kind === "story" && !await takeHostedProviderBudget(task)) {
       await releaseIngestionTask(task, 300, false);
       return;
     }
     if (task.kind === "story") await runStory(task);
-    if (task.kind === "suggest") await runComparison(task, signal);
+    if (task.kind === "suggest") await runCuration(task, signal);
   } catch (error) {
     if (signal.aborted) return;
     console.warn("Background task failed", task.kind, error instanceof Error ? error.name : "Error");

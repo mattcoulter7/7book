@@ -42,7 +42,7 @@ Add `-f compose.gemini.yml` after the other files when deploying with Gemini. Se
 
 Use Gemini's free tier with synthetic fixtures on an isolated instance. Google's unpaid terms bar personal, sensitive and confidential data. For real personal photos or story notes, use a billing-enabled Gemini API project under Google's paid data terms, with the required privacy disclosures and authorization in place. Google quotas apply to the source project and can delay jobs during bulk uploads. Keep `VISION_CONCURRENCY=1` as a starting point. [Gemini API terms](https://ai.google.dev/gemini-api/terms) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) · [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
 
-Gemini replaces Ollama for photo assessments, comparisons, stories and context suggestions. The image service still makes derivatives and runs the pinned SigLIP2 embedding model on CPU. The renderer still uses Chromium, so leave RAM for PDF exports along with the database, broker and other services.
+Gemini replaces Ollama for photo assessments, [memory curation](photo-curation.md), stories and context suggestions. The image service still makes derivatives and runs the pinned SigLIP2 embedding model on CPU. The renderer still uses Chromium, so leave RAM for PDF exports along with the database, broker and other services.
 
 ## Setup verification
 

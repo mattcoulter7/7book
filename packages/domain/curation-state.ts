@@ -1,0 +1,47 @@
+import { createHash } from "node:crypto";
+import { lock } from "@7book/ai";
+import type { Tx } from "@7book/db";
+import { hosted } from "./credits";
+
+export const curationVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vision.digest)
+  + ":memory-curation1:prep" + lock.preprocessingVersion;
+
+export async function curationInput(db: Pick<Tx, "query">, memory: string) {
+  const { rows } = await db.query<{ id: string; thumbnail: string; checksum: string }>(`SELECT a.id,
+    t.storage_key AS thumbnail,t.checksum FROM memory m
+    JOIN project p ON p.id=m.project AND p.archived_at IS NULL
+    JOIN app_profile actor ON actor.id=p.owner AND actor.enabled
+    JOIN memory_asset ma ON ma.memory=m.id AND NOT ma.excluded
+    JOIN project_asset pa ON pa.project=m.project AND pa.asset=ma.asset AND pa.owner=p.owner AND pa.included
+    JOIN asset a ON a.id=ma.asset AND a.owner=p.owner AND a.state='ready'
+      AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+    JOIN asset_derivative t ON t.asset=a.id AND t.purpose='thumb' AND t.preprocess_version=$2
+    WHERE m.id=$1 AND m.included AND (
+      NOT $3 OR EXISTS (
+        SELECT 1 FROM asset_derivative d JOIN photo_processing_request r
+          ON r.owner=p.owner AND r.asset=a.id AND r.checksum=d.checksum AND r.state='consumed'
+        WHERE d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
+      )
+    ) ORDER BY a.id`, [memory, lock.preprocessingVersion, hosted]);
+  const snapshot = createHash("sha256").update(JSON.stringify([curationVersion, rows.map(({ id, checksum }) => [id, checksum])])).digest("hex");
+  return { rows, snapshot };
+}
+
+export async function savedCuration(tx: Tx, memory: string, snapshot: string) {
+  const { rows: [result] } = await tx.query<{ scores: Record<string, number> }>(
+    "SELECT scores FROM memory_curation WHERE memory=$1 AND snapshot=$2", [memory, snapshot]);
+  return result ? new Map(Object.entries(result.scores)) : undefined;
+}
+
+export async function queueCuration(tx: Tx, memory: string, project: string, input: Awaited<ReturnType<typeof curationInput>>, cached: boolean) {
+  const key = memory + ":" + input.snapshot;
+  await tx.query(`UPDATE processing_task SET state='canceled',lease_token=NULL,lease_until=NULL
+    WHERE kind='suggest' AND payload ? 'snapshot' AND payload->>'memory'=$1
+      AND state IN ('pending','running','blocked') AND (input_key<>$2 OR $3)`, [memory, key, input.rows.length < 2]);
+  if (cached || input.rows.length < 2) return;
+  await tx.query(`INSERT INTO processing_task(kind,input_key,payload,owner,max_attempts,available_at)
+    SELECT 'suggest',$1,$2,owner,3,now()+interval '30 seconds' FROM project WHERE id=$3
+    ON CONFLICT (kind,input_key) DO UPDATE SET state='pending',attempt=0,error=NULL,available_at=excluded.available_at,
+      dispatched_at=NULL WHERE processing_task.state IN ('canceled','done')`,
+  [key, { memory, project, snapshot: input.snapshot }, project]);
+}

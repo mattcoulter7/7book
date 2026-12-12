@@ -1,0 +1,19 @@
+# How 7book curates a memory
+
+7book compares photographs in the context of their memory. The goal is a two-page spread with up to seven distinct images that are worth looking at and tell the story together. A playful expression, unexpected angle or meaningful detail can merit a place even with a lower individual photo rating.
+
+1. 7book prepares a local selection as photos finish processing. It considers individual assessments, near-duplicate stacks, visual similarity, shot types and capture times. A memory stays usable while its comparison runs.
+2. For up to 14 eligible photos, Gemini compares the full set on numbered contact sheets. Larger memories use panels of up to seven photos, then a shared final comparison. The panel stage considers up to 42 photos, prioritizing distinct stacks across the memory and retaining more frames when space allows. Other eligible photos can still enter through the local selection.
+3. The final pass asks for a strong opening image and complementary shots across the spread. Each comparison is repeated with the photo order reversed. A preference that changes between passes counts as a tie. The final selection combines these votes with local coverage, keeps at most one photo from a stack, and lays out picks chronologically. Manual selections and pins are respected.
+
+Research on photo collections distinguishes the importance of an individual image from its contribution to the group. Coverage and diversity help the selection tell a story, and presenting photos in two orders helps counter position bias in multi-image models. [Event-specific image importance](https://openaccess.thecvf.com/content_cvpr_2016/html/Wang_Event-Specific_Image_Importance_CVPR_2016_paper.html) · [Image collection summarization](https://papers.nips.cc/paper_files/paper/2014/hash/41321d693c015a6a92f55f29c8a76079-Abstract.html) · [Position bias in multi-image models](https://openaccess.thecvf.com/content/CVPR2025/html/Tian_Identifying_and_Mitigating_Position_Bias_of_Multi-image_Vision-Language_Models_CVPR_2025_paper.html)
+
+## Provider work and cost
+
+The existing comparison route handles curation. With the default Gemini 3.1 Flash-Lite override, local panels use low thinking and the final pass uses medium thinking. Each request transmits one or two contact sheets made from thumbnails. An unchanged memory reuses its results. In-flight jobs can resume from completed ballots, and a result for changed membership cannot overwrite the current picks. Hosted deployments count each request against the existing editorial provider budget.
+
+For 2–14 eligible photos, curation takes two requests. A larger memory takes at most 14 successful requests per snapshot and 16 contact-sheet image inputs. At the published Gemini 3.1 Flash-Lite prices, those 16 image inputs cost about $0.0045 at the high-resolution allocation. If every request reached its output and thinking cap, those tokens would add about $0.0492. Prompt tokens, retries, existing photo assessments and story drafts are additional. Actual curation usage depends on the model responses. [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite) · [Image token allocations](https://aistudio.google.com/docs/media-resolution#token-counts)
+
+## Quality evaluation
+
+Synthetic fixtures cover the selection rules and service integration. To judge editorial quality, capture each owner's favorite shots before showing either spread, then compare the old and new selections blind on the same memories. Track how many favorites appear in the seven, how many distinct moments are represented, how often near-repeats appear together, which spread the owner prefers, and Gemini token usage and latency. Include burst-heavy memories, less technically polished candids, quieter details and memories spanning several activities.

@@ -34,6 +34,7 @@ export async function archiveProject(owner: string, project: string, archive: bo
     const { rows: [book] } = await tx.query<{ revision: number }>(`UPDATE project SET archived_at=CASE WHEN $3 THEN now() ELSE NULL END,
       updated_at=now(),revision=revision+1 WHERE id=$1 AND owner=$2 AND NOT library_import AND ((archived_at IS NULL)=$3)
       RETURNING revision`, [project, owner, archive]);
+    if (book && !archive) await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE project=$1 AND automatic_picks", [project]);
     if (hosted && book && archive) await notify(tx, owner, "archived", `book-archived:${project}:${book.revision}`);
     return Boolean(book);
   });
@@ -52,6 +53,7 @@ export async function archiveProjects(owner: string, books: string[], restore?: 
     const { rows } = await tx.query<{ id: string; revision: number }>(`UPDATE project SET
       archived_at=CASE WHEN $2 THEN NULL ELSE now() END,updated_at=now(),revision=revision+1
       WHERE id=ANY($1::uuid[]) RETURNING id,revision`, [books, Boolean(restore)]);
+    if (restore) await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE project=ANY($1::uuid[]) AND automatic_picks", [books]);
     if (hosted && !restore) {
       for (const book of rows) await notify(tx, owner, "archived", `book-archived:${book.id}:${book.revision}`);
     }

@@ -24,7 +24,7 @@ export async function readActivity(owner: string, project?: string) {
     started_at: Date | null; finished_at: Date | null; project: string | null; upload: string | null; name: string | null;
     batch: string | null; batch_started: Date | null; batch_book: string | null; current_total: number; reason: string | null }>(`WITH activity AS (
     SELECT t.id,t.kind,t.state,t.attempt,t.started_at,t.finished_at,(t.payload->>'asset') AS asset,t.created_at,t.payload->>'upload' AS upload,
-      coalesce(a.name,u.name) AS name,coalesce(b.client_key,source.client_key) AS batch,
+      coalesce(a.name,u.name,CASE WHEN t.kind='suggest' THEN m.title END) AS name,coalesce(b.client_key,source.client_key) AS batch,
       coalesce(p.id,u.project,source.project)::text AS project,t.error AS reason,t.available_at,
       coalesce(b.created_at,source.created_at) AS batch_started,upload_book.title AS batch_book
     FROM processing_task t
@@ -36,7 +36,7 @@ export async function readActivity(owner: string, project?: string) {
       ORDER BY us.updated_at DESC LIMIT 1) source ON true
     LEFT JOIN project upload_book ON upload_book.id=coalesce(u.project,source.project)
     LEFT JOIN memory_story_draft d ON d.id=(t.payload->>'draft')::uuid
-    LEFT JOIN memory m ON m.id=d.memory LEFT JOIN project p ON p.id=m.project
+    LEFT JOIN memory m ON m.id=coalesce(d.memory,(t.payload->>'memory')::uuid) LEFT JOIN project p ON p.id=m.project
     WHERE coalesce(a.owner,u.owner,p.owner)=$1
       AND ($2::uuid IS NULL OR u.project=$2 OR p.id=$2 OR t.payload->>'project'=$2::text OR EXISTS(
         SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
@@ -74,7 +74,7 @@ export async function readActivity(owner: string, project?: string) {
     batchStarted: row.batch_started, batchBook: row.batch_book,
     label: stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
     cancelable: row.state === "credit" || ["pending", "running", "blocked"].includes(row.state) &&
-      ["complete", "prepare", "group", "vision", "embedding", "suggest"].includes(row.kind),
+      ["complete", "prepare", "group", "vision", "embedding", "suggest"].includes(row.kind) && Boolean(row.asset || row.upload),
     status: row.state === "running" ? "In progress" : row.state === "failed"
       ? row.kind === "prepare" && row.reason?.includes("supported still photo") ? "Could not open this photo" : "Could not finish"
       : row.state === "credit" ? "Waiting for credits" : row.state === "canceled" ? "Canceled"

@@ -1,6 +1,5 @@
 import type { Tx } from "@7book/db";
 import { groupCapture, groupDistance } from "@7book/clustering";
-import { queueReadyComparisons } from "./comparison";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
@@ -69,6 +68,5 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, photo: PhotoMetadata) 
     end_date=CASE WHEN date_confirmed THEN end_date ELSE greatest(end_date,$2) END,refresh_picks_at=now(),
     membership_revision=membership_revision+1,revision=revision+1 WHERE id=$1`, [memory, capture.day || null]);
   await tx.query("DELETE FROM clustering_exception WHERE project=$1 AND asset=$2", [book.id, photo.asset]);
-  await queueReadyComparisons(tx, memory, [photo.asset]);
   return true;
 }
