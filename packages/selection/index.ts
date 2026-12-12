@@ -136,7 +136,9 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     explanations.set(next.photo.id, alternatives > 1 ? "Pick from " + alternatives + " similar shots" :
       next.coverage && next.photo.type ? "Adds a " + next.photo.type + " view" : "Adds a distinct shot");
   }
-  const hero = [...selected].sort((a, b) => relevance(b) - relevance(a) || a.id.localeCompare(b.id))[0];
+  const hero = [...selected].sort((a, b) =>
+    (curation?.get(b.id) ?? -1) - (curation?.get(a.id) ?? -1) ||
+    relevance(b) - relevance(a) || a.id.localeCompare(b.id))[0];
   return {
     picks: selected.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.id.localeCompare(b.id))
       .map((photo) => ({ asset: photo.id, pinned: pins.some((pin) => pin.asset === photo.id) })),

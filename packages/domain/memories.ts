@@ -136,12 +136,12 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     type: row.assessment?.shotType,
     };
   });
-  // An emerging automatic stack may suggest a change, but it cannot invalidate accepted picks.
-  const confirmed = overrides.map((pair) => pairKey(pair.left, pair.right));
-  const protectedPairs = picks.flatMap((a, index) => picks.slice(index + 1).flatMap((b) =>
-    confirmed.includes(pairKey(a.asset, b.asset)) ? [] : [{ left: a.asset, right: b.asset, together: false }]));
-  const map = stacks(candidates, overrides, true);
-  const acceptedMap = pending || automatic ? map : stacks(candidates, [...overrides, ...protectedPairs], true);
+  // Emerging automatic stacks may never invalidate reviewed picks or pins.
+  const protectedPicks = automatic ? picks.filter((pick) => pick.pinned) : picks;
+  const confirmed = new Set(overrides.map((pair) => pairKey(pair.left, pair.right)));
+  const protectedPairs = protectedPicks.flatMap((a, index) => protectedPicks.slice(index + 1).flatMap((b) =>
+    confirmed.has(pairKey(a.asset, b.asset)) ? [] : [{ left: a.asset, right: b.asset, together: false }]));
+  const acceptedMap = stacks(candidates, pending ? overrides : [...overrides, ...protectedPairs], true);
   return {
     picks, overrides,
     candidates: candidates.map((photo) => ({ ...photo, stack: acceptedMap[photo.id] })),
