@@ -1,7 +1,7 @@
 import { pool } from "@7book/db";
 
 const stageLabels: Record<string, string> = { complete: "Saving photos", prepare: "Finding dates and making previews",
-  vision: "Looking at photos", embedding: "Finding similar shots", group: "Finding memories", story: "Writing a story", suggest: "Choosing the best shots",
+  vision: "Looking at photos", embedding: "Finding similar shots", group: "Finding memories", story: "Naming memories", suggest: "Choosing the best shots",
   export: "Making your book", credit: "Waiting for credits" };
 
 let throughput: { until: number; result: Promise<number> } | undefined;

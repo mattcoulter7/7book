@@ -4,6 +4,7 @@ export const isPhotoArchive = (name: string) => /\.zip$/iu.test(name);
 export const photoAccept = ".jpg,.jpeg,.png,.webp,.heic,.heif";
 export const uploadLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 export const photoPageSize = 24;
+export const galleryPhotoLimit = 20_000;
 export const photoFilters = ["all", "processing", "unassigned", "ready", "failed"] as const;
 export type PhotoFilter = typeof photoFilters[number];
 

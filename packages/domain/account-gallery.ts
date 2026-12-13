@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
+import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
 import { editLibrary } from "./library";
@@ -19,8 +20,10 @@ export async function libraryImport(owner: string) {
 }
 
 type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
+export type GalleryUpload = { id: string; at: string; archiveNames: string[] };
 export type GalleryPhoto = {
   people?: string[];
+  upload?: GalleryUpload | null;
   id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
@@ -45,7 +48,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
     EXISTS(SELECT 1 FROM asset_embedding b WHERE b.asset=a.id) AS comparison_cached,
     editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.kind<>'instagram_worthiness_v3',false) AS previous_rating,
-    coalesce(uses.projects,'{}') AS projects
+    coalesce(uses.projects,'{}') AS projects, source.upload
     FROM asset a LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
     LEFT JOIN memory_asset ma ON ma.project=$2 AND ma.asset=a.id
@@ -59,9 +62,13 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       ORDER BY created_at DESC LIMIT 1) editorial ON true
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text) AS projects FROM project_asset f JOIN project p ON p.id=f.project
       WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
+    LEFT JOIN LATERAL (SELECT jsonb_build_object('id',b.id,'at',b.created_at,'archiveNames',b.archive_names) AS upload
+      FROM imported_photo_name origin JOIN import_batch b ON b.id=origin.batch AND b.owner=a.owner
+      WHERE origin.asset=a.id AND ($2::uuid IS NULL OR $3)
+      ORDER BY b.created_at,b.id LIMIT 1) source ON true
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
-    ORDER BY a.id LIMIT 20000) g ON true WHERE scope.id IS NULL OR p.id IS NOT NULL`,
-  [owner, project ?? null, excludeAttached, lock.preprocessingVersion]);
+    ORDER BY a.id LIMIT $5) g ON true WHERE scope.id IS NULL OR p.id IS NOT NULL`,
+  [owner, project ?? null, excludeAttached, lock.preprocessingVersion, galleryPhotoLimit]);
   if (!rows.length) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   function step(cached: boolean, state: string | null, attempt: number | null, earlier = false): Status {
     if (state === "blocked") return "blocked";
@@ -73,7 +80,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   }
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
-    return { id: row.id, people: meta.people, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
+    return { id: row.id, people: meta.people, upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [
@@ -91,8 +98,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
 export async function inspectAsset(owner: string, asset: string, project?: string) {
   const { rows: [row] } = await pool.query<{ name: string; width: number | null; height: number | null;
     raw: Record<string, unknown>; rating: Record<string, unknown> | null; projects: { id: string; title: string }[];
-    state: string; context_note: string; context_revision: number; overrides: Record<string, unknown> | null }>(`SELECT
-      a.name,a.width,a.height,a.state,a.context_note,a.context_revision,m.raw,r.result AS rating,scope.overrides,
+    state: string; context_note: string; context_revision: number; note_printable: boolean; overrides: Record<string, unknown> | null }>(`SELECT
+      a.name,a.width,a.height,a.state,a.context_note,a.context_revision,a.note_printable,m.raw,r.result AS rating,scope.overrides,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',p.title)) FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
@@ -106,11 +113,12 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
+const attachIds = z.array(id).min(1).max(galleryPhotoLimit);
 export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("note"), asset: id, revision, text: z.string().max(2600) }),
-  z.object({ op: z.literal("attach"), project: id, assets: ids }),
+  z.object({ op: z.literal("attach"), project: id, assets: attachIds }),
   z.object({ op: z.literal("remove"), project: id, assets: ids }),
-  z.object({ op: z.literal("undoAttach"), project: id, assets: ids, revision: z.number().int().positive() }),
+  z.object({ op: z.literal("undoAttach"), project: id, assets: attachIds, revision: z.number().int().positive() }),
   z.object({ op: z.literal("undoCorrection"), change: id }),
   z.object({ op: z.literal("trash"), assets: ids }),
   z.object({ op: z.literal("undoTrash"), change: id }),
@@ -154,11 +162,18 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
 export async function updateGallery(owner: string, raw: unknown) {
   const data = galleryAction.parse(raw);
   if (data.op === "note") {
-    const { rows: [note] } = await pool.query<{ revision: number }>(`UPDATE asset SET context_note=$4,context_revision=context_revision+1
-      WHERE id=$1 AND owner=$2 AND deleted_at IS NULL AND context_revision=$3 RETURNING context_revision AS revision`,
-    [data.asset, owner, data.revision, data.text]);
-    if (!note) throw new BookError("NOTE_CHANGED", "This photo is unavailable or its note changed. Your draft is still here.", 409);
-    return note;
+    return transaction(async (tx) => {
+      await tx.query(`SELECT p.id FROM project p JOIN project_asset pa ON pa.project=p.id
+        WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included ORDER BY p.id FOR UPDATE OF p`, [data.asset, owner]);
+      const { rows: [note] } = await tx.query<{ revision: number; note_printable: boolean }>(`UPDATE asset
+        SET context_note=$4,note_printable=btrim($4)<>'',context_revision=context_revision+1
+        WHERE id=$1 AND owner=$2 AND deleted_at IS NULL AND context_revision=$3 RETURNING context_revision AS revision,note_printable`,
+      [data.asset, owner, data.revision, data.text]);
+      if (!note) throw new BookError("NOTE_CHANGED", "This photo is unavailable or its note changed. Your draft is still here.", 409);
+      await tx.query(`UPDATE project p SET revision=revision+1,updated_at=now() FROM project_asset pa
+        WHERE pa.project=p.id AND pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import`, [data.asset, owner]);
+      return note;
+    });
   }
   if (data.op === "trash") return trashLibraryPhotos(owner, data.assets);
   if (data.op === "undoTrash") return undoLibraryRemoval(owner, data.change);

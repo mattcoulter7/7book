@@ -10,6 +10,7 @@ import { hosted } from "./credits";
 import { admitPhotoAnalysis, beginHostedAnalysis, failHostedAnalysis, finishHostedAnalysis } from "./hosted-processing";
 import { queueAnalysis } from "./analysis-queue";
 import { lockOriginal } from "./asset-lifecycle";
+import { queueGrouping } from "./memory-grouping";
 
 export { queueAnalysis } from "./analysis-queue";
 
@@ -63,6 +64,9 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
         VALUES ($1,$2,$3,$4,$5::vector) ON CONFLICT DO NOTHING`, [asset, embeddingSpace, lock.preprocessingVersion, checksum, JSON.stringify(vector)]);
+      const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
+        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
+      for (const book of books) await queueGrouping(tx, book.project, asset);
       await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });

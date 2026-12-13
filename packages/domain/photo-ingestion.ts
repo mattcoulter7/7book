@@ -43,9 +43,12 @@ export async function registerPhotoUpload(input: {
     [input.owner, hosted, input.archive ?? null]);
     const limit = originalPhotoLimit();
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
-    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key)
-      SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
-      ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch]);
+    const archiveNames = isPhotoArchive(input.name) ? [input.name] : [];
+    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names)
+      SELECT id,owner,$3,$4 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
+      ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL,archive_names=ARRAY(
+        SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name)
+      WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [input.upload, input.owner, input.project, batch.id, input.name, input.bytes, input.relative ? directoryName(input.relative, input.name) : ""]);

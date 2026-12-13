@@ -283,16 +283,39 @@ html:has(.activity-trigger) { scroll-padding-bottom: max(76px, calc(env(safe-are
 .wave-gallery > .section-heading > .photo-actions { flex-shrink: 0; gap: 4px; }
 .similarity-view { margin-block: 4px 10px; }
 .similarity-view > button { gap: 7px; }
-.similarity-panel { margin-top: 8px; max-width: 540px; }
+.similarity-panel { margin-top: 8px; min-width: 0; }
 .similarity-panel > p { margin: 4px 0 8px; color: var(--muted); }
-.similarity-plot { position: relative; height: clamp(220px, 50vw, 360px); max-width: 360px;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--paper); }
-.similarity-dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%);
-  background: var(--ink); pointer-events: none; }
-.similarity-plot .similarity-bin { position: absolute; min-height: 0; padding: 0; border: 1px solid transparent;
-  border-radius: 7px; background: transparent; color: inherit; box-shadow: none; }
-.similarity-plot .similarity-bin[aria-pressed=true] { border-color: var(--ink); background: #ff78513e; }
-.similarity-plot .similarity-bin:focus-visible { z-index: 1; }
+.similarity-plot { position: relative; isolation: isolate; overflow: hidden; height: clamp(310px, 54vw, 510px);
+  border: 1px solid var(--border); border-radius: 14px; background: var(--paper); }
+.similarity-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.similarity-radius { position: absolute; pointer-events: none; border: 1.5px dashed #60519a; border-radius: 50%;
+  background: #b7b0ed38; transform: translate(-50%, -50%); }
+.similarity-plot .similarity-bin { position: absolute; top: 0; left: 0; display: block; padding: 0;
+  width: var(--map-marker-size); height: var(--map-marker-size); min-height: 0;
+  border: 2px solid var(--map-score, #76707b); border-radius: 7px; background: var(--cream); color: var(--ink);
+  box-shadow: 0 0 0 2px var(--paper); transition: opacity 180ms ease, box-shadow 180ms ease; }
+.similarity-plot .similarity-bin[data-rated=false] { border-style: dashed; }
+.similarity-plot .similarity-bin[data-nearby=false] { opacity: .73; }
+.similarity-plot .similarity-bin:is(:hover, :focus-visible, [data-anchor=true]) { z-index: 2; opacity: 1;
+  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink); }
+.similarity-bin img { display: block; width: 100%; height: 100%; border-radius: 4px; object-fit: cover; }
+.similarity-pick { position: absolute; inset: auto -5px -5px auto; width: 17px; height: 17px; display: grid; place-items: center;
+  border: 1px solid var(--ink); border-radius: 50%; background: var(--paper); }
+.similarity-pick[data-picked=true] { background: var(--mint); }
+.similarity-legend, .similarity-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 15px; margin: 8px 0; }
+.similarity-legend { color: var(--muted); font-size: .82rem; }
+.similarity-legend span, .similarity-nearby span { display: inline-flex; align-items: center; gap: 5px; }
+.similarity-heat { width: 48px; height: 8px; border-radius: 999px;
+  background: linear-gradient(90deg, hsl(12 54% 40%), hsl(85 54% 40%), hsl(157 54% 40%)); }
+.similarity-unrated { width: 12px; height: 12px; border: 1px dashed #76707b; border-radius: 3px; }
+.similarity-range { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.similarity-range input { width: min(128px, 41vw); height: 44px; margin: 0; accent-color: #60519a; }
+.similarity-controls > span { font-variant-numeric: tabular-nums; }
+.similarity-controls [aria-pressed=true] { background: var(--lilac); }
+.similarity-nearby { position: relative; }
+.similarity-nearby span { position: absolute; inset: auto 3px 3px auto; padding: 0 4px;
+  border-radius: 4px; background: var(--paper); color: var(--ink); font-size: .75rem; font-weight: 700; }
+@media (prefers-reduced-motion: reduce) { .similarity-plot .similarity-bin { transition: none; } }
 .photo-sources { position: relative; width: fit-content; max-width: 100%; border-radius: 12px; }
 .photo-sources.is-dragging { outline: 2px dashed var(--ink); outline-offset: 4px; background: var(--lilac); }
 .source-toggle { gap: 7px; }

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
 import { ArrowDownUp, Check, Grid2X2, GripVertical, Images, Layers, List, Move, Plus, Sparkles, Star, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
@@ -13,10 +14,13 @@ import { PhotoLightbox } from "../../PhotoLightbox";
 import { PlacePicker } from "../../PlacePicker";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
-import { useWorkspace } from "./workspace-client";
+import { useWorkspace, WorkspaceError, workspaceRequest } from "./workspace-client";
+import { DraftConflict } from "./InlineMemory";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
-import { animateBoardLayout, boardElementAt, captureBoardLayout, projectBoard, provisionalMemory, spotAt,
-  type Board, type Point, type Source, type Spot } from "./board-layout";
+import { animateBoardLayout, boardElementAt, captureBoardLayout, keyboardOrderSpot, memoryTimeline, projectBoard, provisionalMemory, spotAt,
+  type Board, type Point, type Source, type Spot, type Trip } from "./board-layout";
+import { groupingLabel, photoTotal, RegroupPanel, TripBranch, TripDestination, type RegroupPreview, type RegroupState } from "./MemoryTimeline";
+import "./memory-timeline.css";
 
 type Session = { base: Board; source: Source; spot: Spot | null; input: "pointer" | "keyboard" | "library" };
 const titleFor = (board: Board, id: string | null) => board.memories.find((memory) => memory.id === id)?.title ?? "Unsorted";
@@ -52,46 +56,52 @@ function BoardTile({ photo, selected, selecting, incoming, hero, muted, stackSiz
   </div>;
 }
 
-function MemoryCard({ memory, compact, lifted, target, children, open, keyboard, placing, place, project, showDistance, checked, toggleMemory }: {
+function MemoryCard({ memory, compact, lifted, target, children, open, keyboard, placing, place, project, showDistance, checked, toggleMemory, options }: {
   memory: BoardMemory; compact: boolean; lifted?: boolean; target?: boolean; children?: ReactNode; open: string; project: string; showDistance: boolean;
   keyboard: (source: Source, event: KeyboardEvent) => void; placing: boolean; place: () => void;
-  checked?: boolean; toggleMemory: () => void;
+  checked?: boolean; toggleMemory: () => void; options: ReactNode;
 }) {
   const source: Source = { kind: "memory", memory: memory.id };
   const drag = useDraggable({ id: memory.id, data: source, disabled: memory.id === provisionalMemory });
   const isPreview = memory.id === provisionalMemory;
   const count = memory.photos.filter((photo) => photo.position).length;
   const distance = showDistance ? memory.distance === null ? "Distance unknown" : distanceFormat.format(memory.distance) : "";
-  const context = [memory.day, memory.location || (memory.inferred ? "Place from photos" : ""), distance].filter(Boolean).join(" · ");
+  const context = [memory.day, memory.location || (memory.inferred ? "Place from photos" : ""), distance, photoTotal(memory.photos.length),
+    memory.included ? "" : "Outside book"].filter(Boolean).join(" · ");
+  const grouping = memory.grouping && memory.grouping !== memory.trip?.source ? groupingLabel[memory.grouping] : null;
+  const Heading = memory.trip ? "h4" : "h3";
   return <article id={isPreview ? undefined : "memory-" + memory.id} ref={drag.setNodeRef}
     data-memory-card={memory.id} data-photo-region={memory.id} data-board-shift={memory.id}
     className={"board-memory accent-" + memory.accent % 4 + (lifted ? " lifted" : "") + (target ? " receiving" : "") + (isPreview ? " new-memory-preview" : "")}>
     <div className="board-heading">
-      {isPreview ? <div className="board-title"><h3><Plus size={18} /> New memory</h3></div> : <>
+      {isPreview ? <div className="board-title"><Heading><Plus size={18} /> New memory</Heading></div> : <>
         {checked !== undefined ? <button type="button" className="check-circle memory-check" aria-pressed={checked}
           aria-label={(checked ? "Deselect " : "Select ") + memory.title} onClick={toggleMemory}><Check size={17} /></button>
           : <button ref={drag.setActivatorNodeRef} className="icon-button order-grip" type="button"
           aria-label={"Reorder " + memory.title} aria-describedby="board-keyboard-help" title="Drag to reorder" onKeyDown={(event) => keyboard(source, event)}
           {...drag.listeners}><GripVertical size={21} /></button>}
-        <Link className="board-title" href={open} {...(placing || checked !== undefined ? {} : drag.listeners)}
+        <Link className="board-title" href={open} {...(memory.trip || placing || checked !== undefined ? {} : drag.listeners)}
           onClick={(event) => {
             if (placing) { event.preventDefault(); place(); }
             else if (checked !== undefined) { event.preventDefault(); toggleMemory(); }
           }}
           onNavigate={() => rememberMemoryNavigation(project, memory.id, "detail",
             document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null)}>
-          <h3>{memory.title}</h3>
-          {!compact && context && <small>{context}</small>}
+          <Heading>{memory.title}</Heading>
+          {!compact && <small>{context}</small>}
         </Link>
-        {!memory.included ? <small>Outside book</small> : <small className="board-pick-count" aria-label={count + " of 7 picked"}>{count}/7</small>}
+        <small className="board-pick-count" aria-label={count + " of 7 picked"}>{count}/7</small>
+        {checked === undefined && !placing && options}
       </>}
     </div>
     {children}
-    {compact && !isPreview && context && <small className="board-date">{context}</small>}
+    {compact && !isPreview && <small className="board-date">{context}</small>}
+    {!isPreview && grouping && <small className={"board-date" + (memory.grouping === "uncertain" ? " timeline-uncertain" : "")}>{grouping}</small>}
   </article>;
 }
 
 export function MemoryBoard({ project, initial }: { project: string; initial: Board }) {
+  const router = useRouter();
   const [view, setView] = useState<"compact" | "expanded" | null>(null);
   const [optimistic, setOptimistic] = useState<Board | null>(null);
   const [selection, setSelection] = useState<string[]>([]);
@@ -105,19 +115,30 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [consumedLibrary, setConsumedLibrary] = useState<string[]>();
   const [sortPanel, setSortPanel] = useState<"options" | "distance" | null>(null);
+  const [closedTrips, setClosedTrips] = useState<string[]>([]);
+  const [regroup, setRegroup] = useState<RegroupState | null>(null);
+  const [applyingRegroup, setApplyingRegroup] = useState(false);
   const sortTrigger = useRef<HTMLButtonElement>(null);
+  const regroupTrigger = useRef<HTMLButtonElement>(null);
+  const previewRequest = useRef(0);
+  const reparented = useRef<{ id: string; revision: number } | null>(null);
   const board = useRef<HTMLElement>(null);
   const current = useRef<Session | null>(null);
   const pointer = useRef<Point | null>(null);
   const detachTouch = useRef<(() => void) | null>(null);
-  const gapIntent = useRef<{ before: string | null; point: Point; since: number } | null>(null);
+  const gapIntent = useRef<{ before: string | null; trip?: string; point: Point; since: number } | null>(null);
   const openedGap = useRef<Point | null>(null);
   const beforeLayout = useRef<ReturnType<typeof captureBoardLayout> | null>(null);
   const frame = useRef<number>(0);
   const committing = useRef(false);
   const { busy, error, mutate } = useWorkspace(project);
   const data = optimistic && optimistic.revision > initial.revision ? optimistic : initial;
+  const latest = useRef(data);
+  latest.current = data;
   const rendered = session ? projectBoard(session.base, session.source, session.spot) : data;
+  const timeline = memoryTimeline(rendered.memories);
+  const trips = timeline.flatMap(({ trip }) => trip ?? []);
+  const revealTrips = Boolean(session || placePhotos);
   const ordered = [...data.tray, ...data.memories.flatMap((memory) => memory.photos)];
   const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : ordered;
   const compact = view !== "expanded";
@@ -129,11 +150,25 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
     : data.order.kind === "manual" ? "Manual order" : "Oldest first";
 
   useEffect(() => { setView(localStorage.getItem("7book-board-view") === "expanded" ? "expanded" : "compact"); }, []);
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem("7book-closed-trips:" + project) ?? "[]");
+      const target = initial.memories.find(({ id }) => window.location.hash === `#memory-${id}`)?.trip?.id;
+      if (Array.isArray(saved)) setClosedTrips(saved.filter((value): value is string => typeof value === "string" && value !== target));
+    } catch {}
+  }, [project]);
   useEffect(() => playMemoryNavigation(project, "board", (memory) => document.getElementById("memory-" + memory)?.querySelector("img") ?? null), [project]);
   useEffect(() => () => { cancelAnimationFrame(frame.current); detachTouch.current?.(); }, []);
   useLayoutEffect(() => {
     if (beforeLayout.current && board.current) animateBoardLayout(board.current, beforeLayout.current);
     beforeLayout.current = null;
+    const moved = reparented.current;
+    if (moved && data.revision >= moved.revision) {
+      reparented.current = null;
+      if (document.activeElement === document.body) board.current?.querySelector<HTMLElement>(
+        `[data-memory-card="${moved.id}"] .timeline-destination summary`,
+      )?.focus({ preventScroll: true });
+    }
     if (session?.input === "keyboard" && board.current) {
       if (!board.current.contains(document.activeElement)) board.current.focus({ preventScroll: true });
       const moved = session.source.kind === "memory" ? board.current.querySelector('[data-memory-card="' + session.source.memory + '"]')
@@ -144,6 +179,13 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
 
   function capture() {
     if (board.current) beforeLayout.current = captureBoardLayout(board.current);
+  }
+
+  function setTripOpen(id: string, open: boolean) {
+    capture();
+    const next = open ? closedTrips.filter((trip) => trip !== id) : [...closedTrips, id];
+    setClosedTrips(next);
+    try { sessionStorage.setItem("7book-closed-trips:" + project, JSON.stringify(next)); } catch {}
   }
 
   function present(next: Session | null) {
@@ -162,12 +204,12 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
     const point = pointer.current;
     const root = board.current;
     if (!active || !point || !root) return;
-    const spot = spotAt(root, active.source, point, active.spot, compact, openedGap.current);
+    const spot = spotAt(root, active.source, point, active.spot, compact, openedGap.current, active.base.memories);
     if (spot?.kind === "new" && !sameSpot(spot, active.spot)) {
       const intent = gapIntent.current;
       const now = performance.now();
-      if (!intent || intent.before !== spot.before || Math.hypot(point.x - intent.point.x, point.y - intent.point.y) > 5) {
-        gapIntent.current = { before: spot.before, point, since: now };
+      if (!intent || intent.before !== spot.before || intent.trip !== spot.trip || Math.hypot(point.x - intent.point.x, point.y - intent.point.y) > 5) {
+        gapIntent.current = { before: spot.before, trip: spot.trip, point, since: now };
         return;
       }
       if (now - intent.since < 160) return;
@@ -236,6 +278,72 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
     sortTrigger.current?.focus({ preventScroll: true });
   }
 
+  function closeRegroup() {
+    previewRequest.current++;
+    setRegroup(null);
+    requestAnimationFrame(() => regroupTrigger.current?.focus({ preventScroll: true }));
+  }
+
+  async function previewRegroup() {
+    const request = ++previewRequest.current;
+    setSortPanel(null);
+    setRegroup({ pending: true });
+    try {
+      const preview: RegroupPreview = await workspaceRequest(project, { type: "board", input: { op: "regroupPreview", revision: data.revision } });
+      if (previewRequest.current === request) setRegroup({ preview });
+    } catch (error) {
+      if (previewRequest.current === request) {
+        setRegroup({ error: error instanceof Error ? error.message : "Could not check the grouping. Try again." });
+        if (error instanceof WorkspaceError && error.code === "BOARD_CHANGED") router.refresh();
+      }
+    }
+  }
+
+  async function applyRegroup(revision: number) {
+    if (busy || committing.current || revision !== data.revision) return;
+    if (!regroup || !("preview" in regroup)) return;
+    setApplyingRegroup(true);
+    const saved = await mutate({ type: "board", input: { op: "regroup", revision, planKey: regroup.preview.planKey } }, (result) => {
+      closeRegroup();
+      setSelection([]);
+      setSelectedMemories(null);
+      setNotice({ message: result.message });
+    });
+    setApplyingRegroup(false);
+    if (!saved) {
+      setRegroup({ error: "Check the grouping again before applying it." });
+      router.refresh();
+    }
+  }
+
+  async function renameTrip(trip: Trip, title: string, revision: number, previous: string) {
+    const board = latest.current;
+    const saved = board.memories.find((memory) => memory.trip?.id === trip.id)?.trip?.title;
+    if (saved === title.trim()) return board.revision;
+    if (saved !== undefined && saved !== previous && board.revision > revision) throw new DraftConflict(saved, board.revision);
+    const expected = saved === previous ? Math.max(revision, board.revision) : revision;
+    try {
+      const result = await workspaceRequest(project, { type: "board", input: { op: "renameTrip", revision: expected, request: crypto.randomUUID(), trip: trip.id, title } });
+      router.refresh();
+      return Number(result.revision);
+    } catch (error) {
+      if (error instanceof WorkspaceError && error.code === "BOARD_CHANGED") {
+        router.refresh();
+        throw new WorkspaceError("Could not save. The timeline changed. Try again.");
+      }
+      throw error;
+    }
+  }
+
+  function reparent(memory: BoardMemory, trip: string | null) {
+    if (busy || committing.current) return;
+    void mutate({ type: "board", input: { op: "reparent", revision: data.revision, request: crypto.randomUUID(), memory: memory.id, trip } }, (result) => {
+      if (trip && closedTrips.includes(trip)) setTripOpen(trip, true);
+      reparented.current = { id: memory.id, revision: Number(result.revision) };
+      setNotice({ message: result.message, change: result.change, before: data });
+    });
+  }
+
   async function setOrder(order: MemoryOrder) {
     if (busy || committing.current) return;
     await mutate({ type: "board", input: { op: "sort", revision: data.revision, request: crypto.randomUUID(), order } }, (result) => {
@@ -280,6 +388,8 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
       next.memories = next.memories.map((memory) => ({ ...memory, distance: null }));
     }
     committing.current = true;
+    const trip = spot.kind === "new" ? spot.trip : spot.kind === "strip" ? base.memories.find(({ id }) => id === spot.memory)?.trip?.id : null;
+    if (trip && closedTrips.includes(trip)) setTripOpen(trip, true);
     if (!automaticCreation) setOptimistic({ ...next, revision: revision + 1 });
     const saved = await mutate({ type: "board", input }, (result) => {
       if (spot.kind === "new" && result.memory && !automaticCreation) setOptimistic({ ...next, revision: revision + 1,
@@ -350,15 +460,13 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
     if (event.key === "Escape" || activate) { finish(activate); return; }
     if (active.source.kind === "memory") {
       const id = active.source.memory;
-      const index = rendered.memories.findIndex((item) => item.id === id);
-      const candidates = rendered.memories.filter((item) => item.id !== id);
-      const next = Math.max(0, Math.min(index + delta!, candidates.length));
-      destination({ kind: "order", before: candidates[next]?.id ?? null });
+      const next = keyboardOrderSpot(rendered.memories, id, delta!);
+      if (next) destination(next);
       return;
     }
     if (active.spot?.kind !== "strip") return;
     const currentMemory = active.spot.memory;
-    const scope = [null, ...rendered.memories.map((item) => item.id)];
+    const scope = [null, ...timeline.flatMap(({ memories }) => memories.map((item) => item.id))];
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       const index = Math.max(0, Math.min(scope.length - 1, scope.indexOf(currentMemory) + delta!));
       destination({ kind: "strip", memory: scope[index], beforePhoto: null });
@@ -386,6 +494,18 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
       openStack={() => { setViewStack(counts.get(photo.stack)?.map(({ id }) => id) ?? null); setViewing(photo.id); }} onKey={keyboard} />)}</PhotoStrip>;
   }
 
+  function card(memory: BoardMemory) {
+    return <MemoryCard key={memory.id} project={project} memory={memory} compact={compact} keyboard={keyboard} open={path + memory.id}
+      checked={selectedMemories?.includes(memory.id)} toggleMemory={() => setSelectedMemories((ids) => ids?.includes(memory.id)
+        ? ids.filter((id) => id !== memory.id) : [...ids ?? [], memory.id])}
+      showDistance={rendered.order.kind === "distance"} lifted={lifted?.id === memory.id}
+      placing={Boolean(placePhotos)} place={() => put({ kind: "strip", memory: memory.id, beforePhoto: null })}
+      target={session?.spot?.kind === "strip" && session.spot.memory === memory.id}
+      options={<TripDestination memory={memory} trips={trips} busy={busy || Boolean(session)} move={reparent} />}>
+      {strip(memory.photos, memory.hero, memory.photos.some((photo) => photo.position), compact)}
+    </MemoryCard>;
+  }
+
   const activeSource = session?.source;
   const lifted = activeSource?.kind === "memory" ? data.memories.find((memory) => memory.id === activeSource.memory) : null;
   const viewerIndex = viewing ? viewerPhotos.findIndex(({ id }) => id === viewing) : -1;
@@ -411,8 +531,9 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         }} onKeyDown={(event) => {
           if (current.current?.input === "keyboard" && !event.defaultPrevented) { keyboard(current.current.source, event); return; }
           if (event.key !== "Escape") return;
-          if (sortPanel) { event.stopPropagation(); closeSort(); }
-          else if (current.current) finish(false);
+          if (current.current) finish(false);
+          else if (sortPanel) { event.stopPropagation(); closeSort(); }
+          else if (regroup && !busy) { event.stopPropagation(); closeRegroup(); }
           else { setSelection([]); setPlacePhotos(null); setSelectedMemories(null); }
         }}>
         <div className="section-heading"><h2>Memories</h2><div className="photo-actions">
@@ -422,7 +543,11 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
           {data.memories.length > 0 && <button ref={sortTrigger} type="button" className="quiet board-sort-toggle" aria-label={"Sort memories · " + sortLabel}
             title={"Sort memories · " + sortLabel}
             aria-expanded={Boolean(sortPanel)} aria-controls={sortPanel ? "memory-order" : undefined} disabled={Boolean(session || placePhotos)}
-            onClick={() => setSortPanel(sortPanel ? null : "options")}><ArrowDownUp size={17} aria-hidden="true" /> <span>{sortLabel}</span></button>}
+            onClick={() => { if (regroup) { previewRequest.current++; setRegroup(null); } setSortPanel(sortPanel ? null : "options"); }}>
+            <ArrowDownUp size={17} aria-hidden="true" /> <span>{sortLabel}</span></button>}
+          {ordered.length > 0 && <button ref={regroupTrigger} type="button" className="quiet" aria-expanded={Boolean(regroup)}
+            aria-controls={regroup ? "regroup-preview" : undefined} disabled={busy || Boolean(session || placePhotos)}
+            onClick={() => regroup ? closeRegroup() : void previewRegroup()}>Regroup photos</button>}
           <button className="icon-button board-toggle" type="button" aria-label={moveLabel} title={moveLabel} aria-pressed={!compact}
             onClick={() => { capture(); const next = compact ? "expanded" : "compact"; setView(next); localStorage.setItem("7book-board-view", next); }}>
             <span aria-hidden="true" data-expanded={!compact}><Grid2X2 size={21} /><List size={22} /></span>
@@ -431,6 +556,8 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
             onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
         </div></div>
+        {regroup && <RegroupPanel state={regroup} revision={data.revision} busy={busy} applying={applyingRegroup}
+          refresh={() => void previewRegroup()} apply={(revision) => void applyRegroup(revision)} close={closeRegroup} />}
         {selectedMemories && <div className="photo-actions memory-batch" role="group" aria-label="Selected memories">
           <span role="status">{selectedCount} selected</span>
           <button type="button" className="quiet" disabled={busy || selectedCount === data.memories.length}
@@ -440,7 +567,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
               setSelectedMemories(null);
               const count = Number(queued);
               setNotice({ message: (count ? `Renaming ${count} ${count === 1 ? "memory" : "memories"}.` : "No memories queued.") +
-                (Number(skipped) ? ` ${skipped} need a photo pick or a story note first.` : "") });
+                (Number(skipped) ? ` ${skipped} need a photo pick or a note first.` : "") });
             });
           }}><Sparkles size={17} /> Regenerate names</button>
         </div>}
@@ -474,6 +601,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         </div>}
         {rendered.tray.length > 0 || activeSource?.kind === "photos" || placePhotos?.kind === "photos" ? <section className="board-tray" data-photo-region="">
           <div className="section-heading"><h3>{placePhotos?.kind === "photos" ? <button className="edit-in-place" onClick={() => put({ kind: "strip", memory: null, beforePhoto: null })}>Unsorted</button> : "Unsorted"}</h3><small>{rendered.tray.length} photos</small></div>
+          {data.tray.length > 0 && <p className="field-help">Open a photo to check its date and place, or select photos to move them together.</p>}
           {strip(rendered.tray, null, false)}
         </section> : null}
         {(selection.length > 0 || placePhotos) && <div className="gallery-selection-bar" aria-label="Memory photo actions">
@@ -484,15 +612,12 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             onClick={() => placePhotos ? setPlacePhotos(null) : setSelection([])}><X size={20} /></button>
         </div>}
         {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "#add-photos"}>Add photos to make a memory</Link></p>}
-        <div data-board-list className={compact ? "board-cards" : "board-rows"}>
-          {rendered.memories.map((memory) => <MemoryCard key={memory.id} project={project} memory={memory} compact={compact} keyboard={keyboard} open={path + memory.id}
-            checked={selectedMemories?.includes(memory.id)} toggleMemory={() => setSelectedMemories((ids) => ids?.includes(memory.id)
-              ? ids.filter((id) => id !== memory.id) : [...ids ?? [], memory.id])}
-            showDistance={rendered.order.kind === "distance"}
-            lifted={lifted?.id === memory.id} placing={Boolean(placePhotos)} place={() => put({ kind: "strip", memory: memory.id, beforePhoto: null })}
-            target={session?.spot?.kind === "strip" && session.spot.memory === memory.id}>
-            {strip(memory.photos, memory.hero, memory.photos.some((photo) => photo.position), compact)}
-          </MemoryCard>)}
+        <div data-board-list data-compact={compact} className={trips.length ? "memory-timeline" : compact ? "board-cards" : "board-rows"}>
+          {timeline.map(({ trip, memories }) => trip ? <TripBranch key={trip.id} trip={trip} memories={memories}
+            revision={data.revision} rename={renameTrip} open={revealTrips || !closedTrips.includes(trip.id)} busy={revealTrips || busy}
+            toggle={() => setTripOpen(trip.id, closedTrips.includes(trip.id))}
+            addMemory={placePhotos ? () => put({ kind: "new", before: null, keepPosition: false, trip: trip.id }) : undefined}>
+            {memories.map(card)}</TripBranch> : card(memories[0]))}
         </div>
         <span className="sr-only" id="board-keyboard-help">Press Space to pick up, arrow keys to move, Enter to place, or Escape to cancel.</span>
         <span className="sr-only" role="status">{session ? (activeSource?.kind === "memory" ? "Moving memory. " : "Moving photos. ") + placeLabel : ""}</span>
@@ -500,6 +625,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
       </section>
     </div>
     {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name}
+      onCorrection={() => router.refresh()}
       close={() => { setViewing(null); setViewStack(null); }}
       previous={viewerIndex ? () => setViewing(viewerPhotos[viewerIndex - 1].id) : undefined}
       next={viewerIndex < viewerPhotos.length - 1 ? () => setViewing(viewerPhotos[viewerIndex + 1].id) : undefined}>

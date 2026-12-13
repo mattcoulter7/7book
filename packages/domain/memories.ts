@@ -19,6 +19,7 @@ export type Memory = {
   position: number; revision: number; membership_revision: number; stack_revision: number;
   selection_revision: number; selection_accepted: boolean; included: boolean; accent: number; hero: string | null;
   context_note: string; context_revision: number;
+  note_printable?: boolean;
   automatic_picks: boolean;
 };
 export type MemoryPhoto = {
@@ -26,6 +27,7 @@ export type MemoryPhoto = {
   width: number; height: number;
   assessment: Editorial | null; legacy: { summary: string | null; explanation: string | null; score: number | null } | null;
   embedded: boolean; visionState: string | null; embeddingState: string | null;
+  note?: string;
 };
 type Row = Omit<MemoryPhoto, "legacy"> & { legacy: Record<string, unknown> | null; vector: string | null; hash: string | null;
   raw: Record<string, unknown> | null; overrides: Record<string, unknown> };
@@ -43,7 +45,7 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.automatic_picks`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks`;
 
 export async function lockProject(tx: Tx, owner: string, project: string) {
   const { rows: [book] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
@@ -80,7 +82,8 @@ export async function listMemories(owner: string, project: string) {
 export async function readMemory(owner: string, project: string, memory: string) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit }>(`SELECT ${memoryColumns},p.photo_fit FROM memory m JOIN project p ON p.id=m.project
+    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null }>(`SELECT ${memoryColumns},p.photo_fit,t.title AS chapter
+      FROM memory m JOIN project p ON p.id=m.project LEFT JOIN memory_trip t ON t.id=m.trip
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
     if (!record) return null;
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
@@ -95,17 +98,19 @@ export async function readMemory(owner: string, project: string, memory: string)
     const geometry = picks.flatMap(({ asset }) => {
       const photo = photos.find((item) => item.id === asset);
       return photo?.width && photo.height ? [{ id: photo.id, alt: photo.name, width: photo.width, height: photo.height,
-        focalX: photo.focal_x, focalY: photo.focal_y }] : [];
+        focalX: photo.focal_x, focalY: photo.focal_y, note: photo.note }] : [];
     });
     const dates = [context.day, context.end !== context.day ? context.end : null].filter(Boolean).join(" – ");
     const cropFrames = layoutMemory({ ...record, location: context.location, coordinates: context.place, dates, photos: geometry,
-      photoFit: record.photo_fit }, 1).flatMap((page) => page.frames).filter((frame) => frame.crop.w < frame.width - 1 || frame.crop.h < frame.height - 1);
+      photoFit: record.photo_fit, note: record.note_printable ? record.context_note : undefined }, 1)
+      .flatMap((page) => page.frames).filter((frame) => frame.crop.w < frame.width - 1 || frame.crop.h < frame.height - 1);
     return { memory: record, context, photos, picks, suggestion, draft: draft ?? null, cropFrames };
   });
 }
 
 export async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
-  const { rows } = await tx.query<Row>(`SELECT a.id,a.name,a.width,a.height,ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
+  const { rows } = await tx.query<Row>(`SELECT a.id,a.name,a.width,a.height,CASE WHEN a.note_printable THEN a.context_note END AS note,
+    ma.excluded,ma.focal_x,ma.focal_y,ma.stack,
     editorial.result AS assessment,
     previous.result AS legacy,
     (ae.asset IS NOT NULL) AS embedded,ae.embedding::text AS vector,md.technical->>'hash' AS hash,

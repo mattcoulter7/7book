@@ -486,24 +486,32 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await saved;
   await title.filter({ hasText: "A quieter sunrise" }).waitFor();
 
-  await editor.getByRole("button", { name: "Edit memory description" }).click();
-  const description = editor.getByRole("textbox", { name: "Memory description" });
+  assert.equal(await editor.getByRole("button", { name: "Edit memory description" }).count(), 0);
+  await title.click();
   const { rows: [noteRevision] } = await pool.query<{ context_revision: number }>("SELECT context_revision FROM memory WHERE id=$1", [id]);
   const noteFromAnotherTab = await page.request.post("/api" + path + "/workspace", { headers: { origin }, data: {
     type: "story", memory: id, input: { op: "note", text: noteValue + " We packed before dawn.", noteRevision: noteRevision.context_revision },
   } });
   assert.ok(noteFromAnotherTab.ok(), await noteFromAnotherTab.text());
-  await description.fill("A moment by the water.\n".repeat(26).slice(0, 600));
-  await editor.getByText(/Shorten the description/).waitFor();
-  await shot(page, "text-fit-warning");
-  const line = "The hills changed colour while we walked by the water.";
-  const descriptionSaved = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/workspace")
-    && response.request().postDataJSON()?.input?.fields?.description === line && response.ok());
-  await description.fill(line);
-  await chips.getByRole("button", { name: /Mornington Peninsula/ }).focus();
-  await descriptionSaved;
-  await editor.getByText(/Shorten the description/).waitFor({ state: "hidden" });
+  const savedWithNote = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/workspace")
+    && response.request().postDataJSON()?.input?.fields?.title === "When the hills changed colour" && response.ok());
+  await input.fill("When the hills changed colour");
+  await page.keyboard.press("Enter");
+  await savedWithNote;
   await visit(page, detail);
+  await title.filter({ hasText: "When the hills changed colour" }).waitFor();
+
+  await pool.query("UPDATE memory SET note_printable=false WHERE id=$1", [id]);
+  await visit(page, detail);
+  await thought.click();
+  await cloud.getByText(/This note is private/).waitFor();
+  const noteIncluded = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/workspace")
+    && response.request().postDataJSON()?.input?.op === "note" && response.ok());
+  await cloud.getByRole("button", { name: "Include this note in the book" }).click();
+  await noteIncluded;
+  const { rows: [printable] } = await pool.query<{ note_printable: boolean }>("SELECT note_printable FROM memory WHERE id=$1", [id]);
+  assert.equal(printable.note_printable, true);
+  await thought.click();
 
   const spare = editor.locator(".curation-tile").filter({ has: page.getByRole("button", { name: "Open Coast photo 10.jpg" }) });
   await spare.hover();
@@ -526,11 +534,79 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
     SELECT id,revision-1,'','{}','ready','{"title":"Draft from earlier","description":"An earlier draft."}' FROM memory WHERE id=$1`, [id]);
   await visit(page, detail);
   assert.equal(await editor.getByRole("heading", { name: "Draft from earlier" }).count(), 0);
-  await title.filter({ hasText: "A quieter sunrise" }).waitFor();
+  await title.filter({ hasText: "When the hills changed colour" }).waitFor();
   await visit(page, path + "?view=book");
   await page.getByRole("heading", { name: "Book pages" }).waitFor();
   assert.equal(await page.getByRole("slider").count(), 0);
-  console.log("Detail matrix, private autosave, cancel, picks, fit and late draft handling passed");
+  console.log("Detail matrix, note autosave, cancel, picks and late draft handling passed");
+}
+
+async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof seed>>) {
+  const trip = randomUUID();
+  const [first, second, third] = fixture.memories;
+  const path = `/projects/${fixture.project}?view=memories`;
+  await pool.query(`INSERT INTO memory_trip(id,project,title,source) VALUES ($1,$2,'Coast trip','place')`, [trip, fixture.project]);
+  await pool.query(`UPDATE memory SET trip=$1,grouping='time' WHERE id=ANY($2::uuid[])`, [trip, [first, second]]);
+  await pool.query(`UPDATE memory SET grouping='uncertain' WHERE id=$1`, [third]);
+  const section = page.locator(`[data-memory-trip="${trip}"]`);
+  const tripCards = () => ids(section.locator("[data-memory-card]"), "data-memory-card");
+  for (const width of matrix) {
+    await page.setViewportSize(widths(width));
+    await visit(page, path);
+    await section.getByText(/2 memories · 29 photos/).waitFor();
+    await memory(page, first).getByLabel("4 of 7 picked").waitFor();
+    await memory(page, first).getByText(/18 photos/).waitFor();
+    await memory(page, third).getByText("Check this grouping").waitFor();
+    const heading = await bounds(section.locator(".timeline-trip-head"));
+    const child = await bounds(memory(page, first));
+    assert.ok(heading.y + heading.height <= child.y && heading.x <= child.x, "Trip header should stay above the children");
+    await noOverflow(page);
+    if ([390, 768, 1440].includes(width)) {
+      await section.locator(".timeline-trip-head").evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await shot(page, `timeline-${width}`);
+    }
+  }
+  await page.setViewportSize(widths(1440));
+  const collapse = section.getByRole("button", { name: "Collapse Coast trip" });
+  await collapse.focus();
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await tripCards(), []);
+  await visit(page, path);
+  await section.getByRole("button", { name: "Expand Coast trip" }).click();
+  assert.deepEqual(await tripCards(), [first, second]);
+
+  await memory(page, first).getByRole("button", { name: /Reorder/ }).focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowDown");
+  assert.deepEqual(await tripCards(), [second, first]);
+  await shot(page, "timeline-reorder-held", true);
+  await page.keyboard.press("Enter");
+  await page.getByText("Spread moved.").waitFor();
+  await visit(page, path);
+  assert.deepEqual(await tripCards(), [second, first]);
+
+  await section.getByRole("button", { name: "Edit trip title, Coast trip" }).click();
+  const title = section.getByRole("textbox", { name: "Trip title" });
+  await title.fill("Week by the water");
+  await title.press("Enter");
+  await section.getByRole("button", { name: "Edit trip title, Week by the water" }).waitFor();
+  await visit(page, path);
+  await section.getByRole("button", { name: "Edit trip title, Week by the water" }).waitFor();
+
+  await memory(page, third).getByLabel(/Move .* to a trip/).click();
+  await memory(page, third).getByRole("button", { name: "Week by the water" }).click();
+  await section.getByText(/3 memories · 32 photos/).waitFor();
+  await visit(page, path);
+  assert.deepEqual(await tripCards(), [second, first, third]);
+  await page.getByRole("button", { name: "Regroup photos" }).click();
+  const preview = page.getByRole("region", { name: "Regrouping preview" });
+  await preview.getByText(/photos checked/).waitFor();
+  await shot(page, "timeline-regroup-preview");
+  await preview.getByRole("button", { name: "Apply regrouping" }).click();
+  await page.getByText("Automatic memories regrouped.").waitFor();
+  await visit(page, path);
+  await section.getByText(/3 memories · 32 photos/).waitFor();
+  console.log("Timeline counts, geometry, disclosure, sibling reorder, rename, reparent and regroup preview/apply passed");
 }
 
 async function verifyActivity(page: Page, fixture: Awaited<ReturnType<typeof seed>>) {
@@ -721,7 +797,10 @@ async function verifyTouch(browser: Awaited<ReturnType<typeof chromium.launch>>,
 async function main() {
   await mkdir(output, { recursive: true });
   const fixture = await seed();
-  const browser = await chromium.launch();
+  const softwareWebGL = process.env.WAVE31_SOFTWARE_WEBGL === "1";
+  const browser = await chromium.launch(softwareWebGL ? {
+    args: ["--disable-gpu-sandbox", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
+  } : undefined);
   try {
     const context = await browser.newContext({ baseURL: origin, timezoneId: "Australia/Sydney", viewport: widths(1440) });
     await authenticate(context, fixture.token);
@@ -734,8 +813,10 @@ async function main() {
     const touchOnly = process.argv.includes("--touch-only");
     const galleryOnly = process.argv.includes("--gallery-only");
     const axe = process.env.WAVE31_AXE_SOURCE;
+    if (process.argv.includes("--tree-only")) { await verifyTimeline(page, fixture); return; }
     if (process.argv.includes("--release-only")) { await verifyRelease020(page); return; }
     if (process.argv.includes("--transaction-only")) { await verifyTransactions(page, fixture); return; }
+    if (detailOnly) { await verifyDetail(page, fixture); return; }
     if (process.argv.includes("--accessibility-only")) {
       assert.ok(axe, "Set WAVE31_AXE_SOURCE to the pinned axe-core browser script.");
       await verifyAccessibility(page, fixture, axe);
@@ -770,6 +851,11 @@ async function main() {
       }
     }
     if (!boardOnly && !detailOnly && !activityOnly && !galleryOnly) await verifyRelease020(page);
+    if (!detailOnly && !activityOnly && !galleryOnly) {
+      const timeline = await seed();
+      await authenticate(context, timeline.token);
+      await verifyTimeline(page, timeline);
+    }
   } finally { await browser.close(); }
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

@@ -122,12 +122,14 @@ async function test() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     assert.deepEqual(errors, []);
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.getByRole("button", { name: "Edit memory description" }).click();
-    await page.getByRole("textbox", { name: "Memory description" }).fill("We stopped for chips on the way to the bay.");
-    await until("persisted inline description", async () => (await pool.query("SELECT description FROM memory WHERE id=$1", [memory])).rows[0]?.description,
+    await page.getByRole("button", { name: "What do you remember?" }).click();
+    await page.locator("#private-memory-note").getByRole("textbox").fill("We stopped for chips on the way to the bay.");
+    await until("persisted memory note", async () => (await pool.query("SELECT context_note FROM memory WHERE id=$1", [memory])).rows[0]?.context_note,
       (value) => value === "We stopped for chips on the way to the bay.");
     await page.reload();
-    await page.getByRole("button", { name: "Edit memory description" }).filter({ hasText: "We stopped for chips on the way to the bay." }).waitFor();
+    await page.getByRole("button", { name: "What do you remember?" }).click();
+    assert.equal(await page.locator("#private-memory-note").getByRole("textbox").inputValue(), "We stopped for chips on the way to the bay.");
+    await page.keyboard.press("Escape");
     const picksResponse = page.waitForResponse((response) => response.url().endsWith("/workspace") && response.request().method() === "POST"
       && response.request().postDataJSON()?.input?.op === "selection");
     await page.getByRole("button", { name: "Keep suggested picks" }).click();

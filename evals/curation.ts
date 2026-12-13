@@ -121,7 +121,7 @@ const provider = createServer(async (request, response) => {
     assert.match(input.messages[0].content[0].text, /2026-09-22/u);
     requests++;
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ title: "The dunes", description: "" }) } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ activity: "The dunes" }) } }] }));
   } catch (error) {
     console.error(error);
     response.writeHead(500).end();
@@ -199,7 +199,7 @@ try {
   await page.goto(origin + memoryPath);
   await page.getByRole("heading", { name: "The dunes" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Apply draft" }).count(), 0);
-  await page.getByRole("button", { name: "Undo story change" }).click();
+  await page.getByRole("button", { name: "Undo name change" }).click();
   await page.getByRole("heading", { name: "Sunrise by the water" }).waitFor();
   await pool.query(`UPDATE memory SET title='Untitled memory',description='',protected=false,automatic_picks=true,automatic_title_attempted=false WHERE id=$1`, [fixture.memories[0]]);
   await pool.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)

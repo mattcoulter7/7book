@@ -11,7 +11,7 @@ import { PhotoLightbox } from "../../PhotoLightbox";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
 import { PhotoCrop } from "./PhotoCrop";
-import { useWorkspace, workspaceRequest } from "./workspace-client";
+import { useWorkspace, WorkspaceError, workspaceRequest } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
@@ -60,12 +60,18 @@ function usePicks(project: string, detail: Detail) {
       running.current = true;
       setSaving(true);
       const current = latest.current;
-      const samePhotos = current.selection_revision === pending.selectionRevision && current.membership_revision === pending.membershipRevision
-        && current.stack_revision === pending.stackRevision;
-      const expected = samePhotos ? Math.max(pending.revision, current.revision) : pending.revision;
+      const samePhotos = (record: Detail["memory"]) => record.selection_revision === pending.selectionRevision
+        && record.membership_revision === pending.membershipRevision && record.stack_revision === pending.stackRevision;
+      const expected = samePhotos(current) ? Math.max(pending.revision, current.revision) : pending.revision;
+      const persist = (revision: number) => workspaceRequest(project, { type: "memory", memory: memory.id, input: { op: "selection",
+        fields: { revision, picks: pending.picks, hero: pending.hero } } });
       try {
-        const result = await workspaceRequest(project, { type: "memory", memory: memory.id, input: { op: "selection",
-          fields: { revision: expected, picks: pending.picks, hero: pending.hero } } });
+        const result = await persist(expected).catch(async (error: unknown) => {
+          if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
+          const refreshed: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
+          if (!samePhotos(refreshed.memory) || refreshed.memory.revision <= expected) throw error;
+          return persist(refreshed.memory.revision);
+        });
         setConfirmed({ picks: pending.picks, hero: pending.hero, revision: result.revision });
         if (queue.current === pending) {
           queue.current = null;
@@ -102,6 +108,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const { selection, change } = editing;
   const [replacement, setReplacement] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [stack, setStack] = useState<string | null>(null);
   const [cropping, setCropping] = useState<string | null>(null);
   const [compare, setCompare] = useState<string | null>(null);
@@ -118,8 +125,10 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
   const selectedIds = new Set(selection.picks.map((pick) => pick.asset));
   const alternatives = photos.filter((photo) => !selectedIds.has(photo.id));
   const arranged = [...selection.picks.flatMap((pick) => photos.find((photo) => photo.id === pick.asset) ?? []), ...alternatives];
-  const viewIndex = arranged.findIndex(({ id }) => id === viewing);
-  const viewed = arranged[viewIndex];
+  const nearbyIds = similarPhotos ? new Set(similarPhotos) : null;
+  const viewOrder = viewing && nearbyIds?.has(viewing) ? arranged.filter(({ id }) => nearbyIds.has(id)) : arranged;
+  const viewIndex = viewOrder.findIndex(({ id }) => id === viewing);
+  const viewed = viewOrder[viewIndex];
   const cropFrame = !editing.pending && initial.cropFrames.find((frame) => frame.asset === viewed?.id);
   const stackRepresentatives = new Set([...Map.groupBy(arranged, (photo) => photo.stack).values()].map((group) => group[0].id));
   const comparePhoto = photos.find(({ id }) => id === compare);
@@ -211,7 +220,10 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
       </div>
-      <SimilarityView assets={arranged.map(({ id }) => id)} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
+      <SimilarityView assets={photos.map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
+        photos={photos.map(({ id, assessment, legacy }) => ({ id, member: memory.id,
+          score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
+        openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
       {editing.error && <div role="alert" className="photo-actions">
         {editing.error}<button className="quiet" onClick={editing.retry}>Try again</button><button className="quiet" onClick={editing.discard}>Discard local picks</button>
       </div>}
@@ -220,11 +232,20 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
           input: { op: "undo", change: undo.change } }, () => { setUndo(null); setNotice("Change undone."); })}>Undo</button>
           : <button className="quiet" disabled={busyEdit} onClick={() => include(undo.included, undo.revision)}>Undo</button>)}
       </div>}
-      {editing.accepted && suggested && <details><summary>Review suggested picks</summary>
-        <p>{suggestion.picks.length} suggested photos. Pinned photos stay in your picks.</p>
-        <PhotoStrip>{suggestion.picks.map((item) => <button className="suggestion-photo" key={item.asset} type="button" aria-label="Open suggested photo"
-          onClick={() => setViewing(item.asset)}><img src={"/api/photos/" + item.asset + "/thumbnail"} alt="" loading="lazy" /></button>)}</PhotoStrip>
-        <button className="quiet" onClick={applySuggestions}>Use suggested picks</button>
+      {!!suggestion.picks.length && <details><summary>{editing.accepted && suggested ? "Review suggested picks" : "How picks are suggested"}</summary>
+        <p>7book looks for photos that capture the memory, with creative framing and light that helps the moment come through. It favors a mix of distinct shots.</p>
+        {editing.accepted && suggested && <>
+          <p>{suggestion.picks.length} suggested photos. Pinned photos stay in your picks.</p>
+          <PhotoStrip>{suggestion.picks.map((item) => {
+            const name = photos.find(({ id }) => id === item.asset)?.name ?? "suggested photo";
+            const reason = suggestion.explanations[item.asset];
+            return <button className="suggestion-photo" key={item.asset} type="button"
+              aria-label={`Open ${name}${reason ? " · " + reason : ""}`} title={reason} onClick={() => setViewing(item.asset)}>
+              <img src={"/api/photos/" + item.asset + "/thumbnail"} alt="" loading="lazy" />
+            </button>;
+          })}</PhotoStrip>
+          <button className="quiet" onClick={applySuggestions}>Use suggested picks</button>
+        </>}
       </details>}
       {replacementPhoto && <div className="replacement-picker" role="group" aria-label="Replace a pick">
         <p>{replaceable.length ? "Which photo should this replace?" : "Unpin a pick before replacing it."}</p>
@@ -239,7 +260,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       </div>}
       {!photos.length && <p>Photos added to this memory will appear here.</p>}
       <div className="curation-grid">
-        {arranged.filter((photo) => selectedIds.has(photo.id) || stackRepresentatives.has(photo.id) || compare).map((photo) => {
+        {arranged.filter((photo) => nearbyIds ? nearbyIds.has(photo.id) : selectedIds.has(photo.id) || stackRepresentatives.has(photo.id) || compare).map((photo) => {
           const pick = selection.picks.find((item) => item.asset === photo.id);
           const stackSize = byStack.get(photo.stack)?.length ?? 0;
           return <div key={photo.id} className={"board-tile curation-tile" + (!pick && editing.accepted && selection.picks.length ? " alternate" : "")}>
@@ -276,8 +297,8 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       close={() => { setViewing(null); setStack(null); setCropping(null); }}
       frameContent={cropFrame && cropping === viewed.id ?
         <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} /> : undefined}
-      previous={viewIndex > 0 ? () => { setStack(null); setViewing(arranged[viewIndex - 1].id); } : undefined}
-      next={viewIndex < arranged.length - 1 ? () => { setStack(null); setViewing(arranged[viewIndex + 1].id); } : undefined}
+      previous={viewIndex > 0 ? () => { setStack(null); setViewing(viewOrder[viewIndex - 1].id); } : undefined}
+      next={viewIndex < viewOrder.length - 1 ? () => { setStack(null); setViewing(viewOrder[viewIndex + 1].id); } : undefined}
       actions={<>
         {!viewed.excluded && <button className="icon-button" aria-pressed={selectedIds.has(viewed.id)} aria-label={selectedIds.has(viewed.id) ? "Remove pick" : "Pick photo"}
           title={selectedIds.has(viewed.id) ? "Remove pick" : "Pick photo"} onClick={() => { choose(viewed); if (!selectedIds.has(viewed.id)) setViewing(null); }}><Check size={20} /></button>}

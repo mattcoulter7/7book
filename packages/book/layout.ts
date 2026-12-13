@@ -60,11 +60,37 @@ function storyText(page: Page, story: Story, limit: number, strict = true) {
     }
     y += gap;
   };
+  if (story.chapter) add(ellipsiseIfNeeded(story.chapter, 620, 11), 11, 4, "body", 620, "trip name");
   add(story.dates, 11, 10, "body", 620, "dates");
   add(story.title || "Untitled memory", 36, 5, "title", 620, "title");
   add(story.location, 11, 13, "body", 620, "location");
-  add(story.description, 13, 0, "body", 600, "description");
   return y;
+}
+
+function ellipsiseIfNeeded(text: string, width: number, size: number) {
+  return measure(text, size, "body") > width ? ellipsise(text, width, size, "body") : text;
+}
+
+function printNote(story: Story, page: Page, photos: AssetGeometry[], includeMemoryNote: boolean) {
+  const notes = photos.flatMap((photo) => photo.note?.trim() ? [{ key: photo.id, text: photo.note.trim() }] : []);
+  if (includeMemoryNote && story.note?.trim()) notes.push({ key: story.id, text: story.note.trim() });
+  // Stable per spread so pagination and revision changes do not move a caption.
+  function rank(key: string) {
+    let hash = 2166136261;
+    for (const character of story.id + page.side + key) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
+    return hash >>> 0;
+  }
+  const selected = notes.sort((a, b) => rank(a.key) - rank(b.key))[0]?.text;
+  if (!selected) return false;
+  const wrapped = lines(selected.replace(/\s+/gu, " "), 620, 11, "body");
+  const { ascent, descent } = lineMetrics(11, "body");
+  const height = ascent + descent;
+  wrapped.slice(0, 2).forEach((line, index) => {
+    const y = 516 + index * height;
+    const text = index === 1 && wrapped.length > 2 ? ellipsise(line, 620, 11, "body") : ellipsiseIfNeeded(line, 620, 11);
+    page.text.push({ x: 45, y: y + ascent, size: 11, font: "body", text, bounds: { x: 45, y, w: measure(text, 11, "body"), h: height } });
+  });
+  return true;
 }
 
 export function checkStoryFit(story: Pick<Story, "id" | "title" | "description" | "location" | "dates">, photoCount: number) {
@@ -151,9 +177,12 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
   if (!count) return [left, right];
   const hero = story.photos.find((photo) => photo.id === story.hero) ?? story.photos[0];
   const others = story.photos.filter((photo) => photo.id !== hero.id);
-  const top = Math.max(196, end + 18);
-  left.frames = [frame(hero, singleFrame(hero, { x: 42, y: top, w: 632, h: 534 - top }), story.photoFit)];
-  if (others.length) right.frames = collage(others, { x: 44, y: 39, w: 632, h: 498 })
+  const noteOnLeft = !others.length || story.id.charCodeAt(story.id.length - 1) % 2 === 0;
+  const noteLeft = printNote(story, left, [hero], noteOnLeft);
+  const noteRight = others.length && printNote(story, right, others, !noteOnLeft);
+  const top = Math.max(162, end + 12);
+  left.frames = [frame(hero, singleFrame(hero, { x: 42, y: top, w: 632, h: (noteLeft ? 504 : 534) - top }), story.photoFit)];
+  if (others.length) right.frames = collage(others, { x: 44, y: 39, w: 632, h: noteRight ? 465 : 498 })
     .map((rect, index) => frame(others[index], rect, story.photoFit));
   return [left, right];
 }
