@@ -54,7 +54,7 @@ export async function editLibrary(owner: string, project: string, data: z.infer<
       if (rows.length !== assets.length) throw new BookError("PHOTO_NOT_FOUND", "Some photos are unavailable in your library.", 404);
       const { rows: attached } = await tx.query<{ asset: string }>(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
         ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included RETURNING asset`, [project, owner, assets]);
-      for (const { asset } of attached) await queueGrouping(tx, project, asset);
+      await queueGrouping(tx, project, attached.map(({ asset }) => asset));
       if (attached.length) await touchBook(tx, project);
       return { assets: attached.map(({ asset }) => asset), revision: current.revision + Number(Boolean(attached.length)) };
     } else {

@@ -1,0 +1,30 @@
+.wave-gallery > .section-heading:has(.gallery-grouping) {
+  flex-wrap: wrap;
+}
+
+.gallery-grouping {
+  width: auto;
+  max-width: 100%;
+}
+
+.gallery-upload-group .gallery-day {
+  min-width: 0;
+}
+
+.gallery-upload-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.gallery-upload-heading h3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.gallery-upload-heading time {
+  display: block;
+  font-size: .75rem;
+}

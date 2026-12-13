@@ -16,15 +16,16 @@ export class DraftConflict extends Error {
   }
 }
 
-export function InlineField({ value, revision, storageKey, save, kind, onDraft, flushRef }: {
-  value: string; revision: number; storageKey: string; save: Save; kind: "title" | "description" | "note";
-  onDraft?: (text: string | null) => void; flushRef?: RefObject<(() => Promise<boolean>) | null>;
+export function InlineField({ value, revision, storageKey, save, kind, onDraft, flushRef, reviewRecoveredNote = false }: {
+  value: string; revision: number; storageKey: string; save: Save; kind: "title" | "trip-title" | "note";
+  onDraft?: (text: string | null) => void; flushRef?: RefObject<(() => Promise<boolean>) | null>; reviewRecoveredNote?: boolean;
 }) {
   const [editing, setEditing] = useState(kind === "note");
   const [draft, setDraft] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [conflict, setConflict] = useState<DraftConflict | null>(null);
   const conflicting = useRef<DraftConflict | null>(null);
+  const recoveredPrivateNote = useRef(false);
   const base = useRef(revision);
   const saving = useRef<Promise<boolean> | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -65,7 +66,8 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
             change.current = item.text;
             setStatus("Draft recovered.");
             setEditing(true);
-            timer.current = window.setTimeout(() => void flush(), 700);
+            recoveredPrivateNote.current = reviewRecoveredNote;
+            if (!reviewRecoveredNote) timer.current = window.setTimeout(() => void flush(), 700);
           }
         }
       }
@@ -89,7 +91,7 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
       if (!ok) return false;
     }
     const text = change.current;
-    if (conflicting.current) return false;
+    if (conflicting.current || recoveredPrivateNote.current) return false;
     if (text === null || text === last.current) {
       change.current = null;
       removeStored();
@@ -97,7 +99,7 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
       if (close) setEditing(kind === "note");
       return true;
     }
-    if (kind === "title" && !text.trim()) { setStatus("Enter a title."); return false; }
+    if (kind !== "note" && !text.trim()) { setStatus("Enter a title."); return false; }
     const current = latest.current;
     if (current.value === last.current && current.revision > base.current) base.current = current.revision;
     setStatus("Saving…");
@@ -134,6 +136,7 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
   });
 
   function input(text: string) {
+    recoveredPrivateNote.current = false;
     change.current = text;
     setDraft(text);
     onDraft?.(text);
@@ -143,6 +146,7 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
   }
 
   function cancel() {
+    recoveredPrivateNote.current = false;
     window.clearTimeout(timer.current);
     change.current = null;
     removeStored();
@@ -164,30 +168,31 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
     if (keepDraft) void flush(kind !== "note"); else cancel();
   }
 
-  const label = kind === "title" ? "Memory title" : kind === "description" ? "Memory description" : "What do you remember?";
+  const label = kind === "title" ? "Memory title" : kind === "trip-title" ? "Trip title" : "What do you remember?";
   const text = draft ?? value;
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape" && kind !== "note" && !conflicting.current) { event.preventDefault(); event.stopPropagation(); cancel(); }
-    if (event.key === "Enter" && kind === "title") {
+    if (event.key === "Enter" && kind !== "note") {
       event.preventDefault();
       void flush(true).then((ok) => { if (ok) requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true })); });
     }
   };
-  const editable = kind === "title" ? <input autoFocus aria-label={label} className="inline-title" maxLength={70} value={text}
+  const editable = kind !== "note" ? <input autoFocus aria-label={label} className={kind === "title" ? "inline-title" : undefined}
+    maxLength={kind === "trip-title" ? 100 : 70} value={text}
     onChange={(event) => input(event.target.value)} onBlur={() => void flush(true)} onKeyDown={handleKey} />
-    : <textarea autoFocus={kind !== "note"} aria-label={label} className="inline-description" rows={kind === "note" ? 3 : 4}
-      maxLength={kind === "note" ? 2600 : 600} value={text} placeholder={kind === "note" ? "What made it special?" : "How do you remember it?"}
-      onChange={(event) => input(event.target.value)} onBlur={() => void flush(kind !== "note")} onKeyDown={handleKey} />;
-  const enter = () => setEditing(true);
+    : <textarea aria-label={label} className="inline-description" rows={3} maxLength={2600} value={text}
+      placeholder="What made it special?" onChange={(event) => input(event.target.value)} onBlur={() => void flush()} onKeyDown={handleKey} />;
+  const editTitle = <button ref={trigger} type="button" className="edit-in-place" aria-label={"Edit " + label.toLowerCase() + ", " + text}
+    onClick={() => setEditing(true)}>{text || "Untitled memory"} <Pencil size={16} /></button>;
   return <div className={"inline-field inline-" + kind}>
-    {editing ? editable : kind === "title"
-      ? <h2 id="memory-edit-title"><button ref={trigger} type="button" className="edit-in-place" aria-label={"Edit memory title, " + text}
-        onClick={enter}>{text || "Untitled memory"} <Pencil size={16} /></button></h2>
-      : <button ref={trigger} type="button" className="edit-in-place description-button" aria-label="Edit memory description"
-        onClick={enter}>{text || "Add a few words about this memory"} <Pencil size={15} /></button>}
+    {editing ? editable : kind === "title" ? <h2 id="memory-edit-title">{editTitle}</h2> : <h3>{editTitle}</h3>}
     {status && <small role="status">{status}{!conflict && status.startsWith("Could not save") && change.current !== null &&
       <button className="quiet" type="button" onClick={() => void flush(kind !== "note")}>Try again</button>}</small>}
+    {recoveredPrivateNote.current && <div className="photo-actions">
+      <button className="quiet" type="button" onClick={() => { recoveredPrivateNote.current = false; void flush(); }}>Save recovered note in the book</button>
+      <button className="quiet" type="button" onClick={cancel}>Discard draft</button>
+    </div>}
     {conflict && <div className="form-stack">
       <details><summary>Read the saved version</summary><p>{conflict.savedText || "The saved version is empty."}</p></details>
       <div className="photo-actions">
@@ -198,16 +203,16 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
   </div>;
 }
 
-export function memorySave(project: string, memory: string, field: "title" | "description"): Save {
+function memorySave(project: string, memory: string): Save {
   return async (text, expected, previous) => {
     const persist = (revision: number) => workspaceRequest(project, { type: "memory", memory,
-      input: { op: "story", fields: { revision, [field]: text } } });
+      input: { op: "story", fields: { revision, title: text } } });
     try { return (await persist(expected)).revision; }
     catch (error) {
       if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
       const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory);
-      if (latest.memory[field].trim() === text.trim()) return latest.memory.revision;
-      if (latest.memory[field].trim() !== previous.trim()) throw new DraftConflict(latest.memory[field], latest.memory.revision);
+      if (latest.memory.title.trim() === text.trim()) return latest.memory.revision;
+      if (latest.memory.title.trim() !== previous.trim()) throw new DraftConflict(latest.memory.title, latest.memory.revision);
       return (await persist(latest.memory.revision)).revision;
     }
   };
@@ -270,17 +275,17 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
   const [busy, setBusy] = useState(false);
   const [fit, setFit] = useState("");
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
-  const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const [noteIncluded, setNoteIncluded] = useState(false);
   const cloud = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const titleFlush = useRef<(() => Promise<boolean>) | null>(null);
-  const descriptionFlush = useRef<(() => Promise<boolean>) | null>(null);
   const noteFlush = useRef<(() => Promise<boolean>) | null>(null);
   const revision = useRef(memory.revision);
   revision.current = Math.max(revision.current, memory.revision);
   const prefix = "7book-draft-" + memory.id + "-";
   const title = titleDraft ?? memory.title;
-  const description = descriptionDraft ?? memory.description;
+  const legacyNote = !!memory.context_note.trim() && !memory.note_printable && !noteIncluded;
 
   useEffect(() => {
     if (!noteOpen) return;
@@ -296,7 +301,7 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
     const timer = window.setTimeout(async () => {
       try {
         await workspaceRequest(project, { type: "textFit", memory: memory.id, input: {
-          title, description, location: memory.location, start: memory.start_date, end: memory.end_date, picks,
+          title, description: "", location: memory.location, start: memory.start_date, end: memory.end_date, picks,
         } });
         if (!cancelled) setFit("");
       } catch (error) {
@@ -304,22 +309,48 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
       }
     }, 320);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [project, memory.id, title, description, memory.location, memory.start_date, memory.end_date, picks]);
+  }, [project, memory.id, title, memory.location, memory.start_date, memory.end_date, picks]);
 
-  function save(field: "title" | "description"): Save {
-    return async (text, expected, previous) => {
-      const next = await memorySave(project, memory.id, field)(text, expected, previous);
-      revision.current = Math.max(revision.current, next);
+  const saveTitle: Save = async (text, expected, previous) => {
+    const next = await memorySave(project, memory.id)(text, expected, previous);
+    revision.current = Math.max(revision.current, next);
+    router.refresh();
+    return next;
+  };
+
+  async function saveNote(text: string, expected: number) {
+    try {
+      const result = await workspaceRequest(project, { type: "story", memory: memory.id, input: { op: "note", text, noteRevision: expected } });
+      revision.current = Math.max(revision.current, result.revision);
+      setNoteIncluded(Boolean(result.notePrintable));
       router.refresh();
-      return next;
-    };
+      return result.noteRevision;
+    } catch (error) {
+      if (!(error instanceof WorkspaceError) || error.code !== "NOTE_CHANGED") throw error;
+      const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
+      revision.current = Math.max(revision.current, latest.memory.revision);
+      if (latest.memory.context_note === text && latest.memory.note_printable) { router.refresh(); return latest.memory.context_revision; }
+      throw new DraftConflict(latest.memory.context_note, latest.memory.context_revision);
+    }
+  }
+
+  async function includeNote() {
+    setBusy(true); setError("");
+    try { await saveNote(memory.context_note, memory.context_revision); }
+    catch (error) {
+      if (error instanceof DraftConflict) {
+        router.refresh();
+        setError("This note changed. Review it before including it.");
+      } else setError(error instanceof Error ? error.message : "Could not include your note.");
+    }
+    finally { setBusy(false); }
   }
 
   async function story(op: "request" | "discard" | "undo") {
     setBusy(true); setError("");
     try {
       if (op === "request") {
-        for (const field of [titleFlush, descriptionFlush, noteFlush]) {
+        for (const field of [titleFlush, noteFlush]) {
           if (await field.current?.() === false) { setError("Resolve the unsaved edit before continuing."); return; }
         }
       }
@@ -342,24 +373,16 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
           aria-label="What do you remember?" title="What do you remember?" onClick={() => setNoteOpen(!noteOpen)}><Cloud size={22} /></button>
         <div className="private-note cloud-panel" id="private-memory-note" hidden={!noteOpen}>
           <h3>What do you remember?</h3>
+          <small>{legacyNote ? "This note is private. Saving changes or including it here can show it in shared and exported copies."
+            : "This note can appear in your book, including shared and exported copies."}</small>
           <InlineField kind="note" value={memory.context_note} revision={memory.context_revision} storageKey={prefix + "note"} flushRef={noteFlush}
-            save={async (text, expected) => {
-              try {
-                const result = await workspaceRequest(project, { type: "story", memory: memory.id, input: { op: "note", text, noteRevision: expected } });
-                revision.current = Math.max(revision.current, result.revision);
-                router.refresh(); return result.noteRevision;
-              } catch (error) {
-                if (!(error instanceof WorkspaceError) || error.code !== "NOTE_CHANGED") throw error;
-                const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
-                revision.current = Math.max(revision.current, latest.memory.revision);
-                if (latest.memory.context_note === text) { router.refresh(); return latest.memory.context_revision; }
-                throw new DraftConflict(latest.memory.context_note, latest.memory.context_revision);
-              }
-            }} />
-          <small>Your private note helps 7book write the story.</small>
-          {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Writing your story…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
-            : <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate story</button>}
-          {draft?.state === "failed" && <p role="status">The story couldn’t finish.</p>}
+            onDraft={setNoteDraft} save={saveNote} reviewRecoveredNote={!memory.note_printable} />
+          {legacyNote && <button className="quiet" type="button" disabled={busy || noteDraft !== null} onClick={() => void includeNote()}>
+            Include this note in the book
+          </button>}
+          {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Naming this memory…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
+            : <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate name</button>}
+          {draft?.state === "failed" && <p role="status">Couldn’t suggest a name.</p>}
         </div>
       </div>
       <details className="memory-more">
@@ -371,16 +394,14 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
       </details>
     </div>
     <InlineField kind="title" value={memory.title} revision={memory.revision} storageKey={prefix + "title"}
-      save={save("title")} onDraft={setTitleDraft} flushRef={titleFlush} />
+      save={saveTitle} onDraft={setTitleDraft} flushRef={titleFlush} />
     <MemoryChips project={project} detail={detail} />
-    <InlineField kind="description" value={memory.description} revision={memory.revision} storageKey={prefix + "description"}
-      save={save("description")} onDraft={setDescriptionDraft} flushRef={descriptionFlush} />
     {fit && <p className="fit-warning" role="status">{fit}</p>}
     {error && <p role="alert">{error}</p>}
-    {!noteOpen && draft?.state === "pending" && <p role="status"><Cloud size={16} /> Writing your story…</p>}
+    {!noteOpen && draft?.state === "pending" && <p role="status"><Cloud size={16} /> Naming this memory…</p>}
     {draft?.state === "cancelled" && draft.output && draft.applied_revision === null && draft.revision !== memory.revision &&
-      <p role="status">Your current story is saved.</p>}
+      <p role="status">Your current name is saved.</p>}
     {draft?.state === "applied" && draft.applied_revision === memory.revision &&
-      <button className="quiet" disabled={busy} onClick={() => void story("undo")}>Undo story change</button>}
+      <button className="quiet" disabled={busy} onClick={() => void story("undo")}>Undo name change</button>}
   </div>;
 }

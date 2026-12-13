@@ -14,6 +14,7 @@ export type MemoryOrder = z.infer<typeof memoryOrder>;
 export type MemoryPosition = {
   id: string; position: number; start_date: string | null; end_date: string | null; date_confirmed: boolean;
   location: string; location_confirmed: boolean; latitude: number | null; longitude: number | null;
+  trip?: string | null;
 };
 type Evidence = ReturnType<typeof normalizeMetadata>;
 
@@ -44,7 +45,7 @@ export function summarizeMemory(memory: MemoryPosition, evidence: Evidence[]) {
 
 export function orderMemories<T extends MemoryPosition>(memories: T[], evidence: Map<string, Evidence[]>, order: MemoryOrder) {
   const nullable = (a: string | null, b: string | null) => a === null ? Number(b !== null) : b === null ? -1 : a.localeCompare(b);
-  return memories.map((memory) => {
+  const ordered = memories.map((memory) => {
     const summary = summarizeMemory(memory, evidence.get(memory.id) ?? []);
     return { memory, ...summary, distance: order.kind === "distance" && summary.place ? distanceKm(order.origin, summary.place) : null };
   }).sort((a, b) => {
@@ -54,5 +55,14 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     const byPosition = a.memory.position - b.memory.position;
     return (order.kind === "manual" ? byPosition || nullable(a.memory.start_date, b.memory.start_date)
       : nullable(a.day, b.day) || nullable(a.time, b.time) || byPosition) || a.memory.id.localeCompare(b.memory.id);
+  });
+  const trips = Map.groupBy(ordered.filter(({ memory }) => memory.trip), ({ memory }) => memory.trip!);
+  const seen = new Set<string>();
+  return ordered.flatMap((item) => {
+    const trip = item.memory.trip;
+    if (!trip) return [item];
+    if (seen.has(trip)) return [];
+    seen.add(trip);
+    return trips.get(trip)!;
   });
 }

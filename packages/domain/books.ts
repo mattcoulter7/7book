@@ -41,11 +41,13 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared = false)
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2)
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
-  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "description" | "accent" | "hero">>(`SELECT
-    id,title,description,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed
-    FROM memory WHERE project=$1 AND included`, [project]);
+  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">>(`SELECT
+    m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
+    trip,t.title AS chapter,CASE WHEN m.note_printable THEN m.context_note END AS note
+    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
+    CASE WHEN a.note_printable THEN a.context_note END AS note,
     ma.focal_x AS "focalX",ma.focal_y AS "focalY",(aa.result->>'score')::int AS score,
     aa.kind AS "ratingKind",aa.result->>'uncertainty' AS uncertainty,
     EXISTS (SELECT 1 FROM asset_embedding ae WHERE ae.asset=a.id AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum AND ae.space=$6) AS embedding
@@ -60,7 +62,7 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared = false)
       embeddingSpace, legacyRubric, legacyEditorialVersion]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const stories = ordered.map(({ memory, day, end, location, place }) => ({
-    id: memory.id, title: memory.title, description: memory.description, accent: memory.accent, hero: memory.hero, location,
+    id: memory.id, title: memory.title, description: "", note: memory.note, chapter: memory.chapter, accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
     coordinates: place, photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
@@ -113,12 +115,8 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     WHERE pa.project=$1 AND pa.included`, [book.id]);
   const issues: string[] = [];
   if (!stories.length) issues.push("This book has no included memories.");
-  const { rows: storyStatus } = await tx.query<{ id: string; location_confirmed: boolean }>(
-    "SELECT id,location_confirmed FROM memory WHERE project=$1 AND included", [book.id]);
-  const locations = new Map(storyStatus.map((item) => [item.id, item.location_confirmed]));
   for (const story of stories) {
     if (!story.photos.length) issues.push(`“${story.title}” has no selected photos.`);
-    if (!story.description.trim() || !(locations.get(story.id) || story.coordinates)) issues.push(`“${story.title}” is missing a story or a place.`);
   }
   if (pending.transferring) issues.push(`${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
   if (pending.unresolved) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);

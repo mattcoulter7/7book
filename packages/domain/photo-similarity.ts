@@ -4,6 +4,7 @@ import { pool } from "@7book/db";
 export type SimilarityPoint = { id: string; name: string; x: number; y: number };
 type Vector = { id: string; name: string; values: number[] };
 const maxPlotPhotos = 480;
+const nearestNeighborCount = 3;
 
 function dot(a: ArrayLike<number>, b: ArrayLike<number>) {
   let sum = 0;
@@ -49,7 +50,30 @@ export function projectSimilarPhotos(vectors: Vector[]): SimilarityPoint[] {
   }));
 }
 
+// Draw links from original embeddings rather than guessing similarity from the 2D projection.
+export function linkSimilarPhotos(vectors: Vector[]) {
+  const neighbors = vectors.map(() => [] as { id: string; score: number }[]);
+  function keepNeighbor(index: number, id: string, score: number) {
+    const closest = neighbors[index];
+    const insertion = closest.findIndex((neighbor) => score > neighbor.score);
+    if (insertion < 0 && closest.length < nearestNeighborCount) closest.push({ id, score });
+    if (insertion >= 0) closest.splice(insertion, 0, { id, score });
+    if (closest.length > nearestNeighborCount) closest.pop();
+  }
+  for (let first = 0; first < vectors.length; first++) {
+    for (let second = first + 1; second < vectors.length; second++) {
+      const score = dot(vectors[first].values, vectors[second].values);
+      keepNeighbor(first, vectors[second].id, score);
+      keepNeighbor(second, vectors[first].id, score);
+    }
+  }
+  return projectSimilarPhotos(vectors).map((point, index) => ({ ...point,
+    neighbors: neighbors[index].map(({ id }) => id),
+  }));
+}
+
 export async function readPhotoSimilarity(owner: string, assets: string[]) {
+  if (!assets.length) return { points: [], comparable: 0 };
   const { rows } = await pool.query<{ id: string; name: string; embedding: string; total: number }>(`
     WITH comparable AS (
       SELECT a.id,a.name,e.embedding,row_number() OVER (ORDER BY a.id) AS position,count(*) OVER ()::int AS total
@@ -61,5 +85,5 @@ export async function readPhotoSimilarity(owner: string, assets: string[]) {
     WHERE (position-1) % greatest(1,ceil(total::numeric/$5::int)::int)=0 ORDER BY position LIMIT $5`,
   [owner, assets, lock.preprocessingVersion, embeddingSpace, maxPlotPhotos]);
   const vectors = rows.map(({ id, name, embedding }) => ({ id, name, values: JSON.parse(embedding) as number[] }));
-  return { points: projectSimilarPhotos(vectors), comparable: rows[0]?.total ?? 0 };
+  return { points: linkSimilarPhotos(vectors), comparable: rows[0]?.total ?? 0 };
 }

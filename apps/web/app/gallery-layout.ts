@@ -1,12 +1,18 @@
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 
-export function layoutGallery(photos: GalleryPhoto[], width: number) {
+export type GalleryGrouping = "date" | "upload";
+
+export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date") {
   const gap = 6;
   const target = width < 480 ? 102 : 132;
   const ratio = (photo: GalleryPhoto) => photo.width && photo.height
     ? Math.min(2.1, Math.max(.7, photo.width / photo.height)) : 4 / 3;
 
-  return [...Map.groupBy(photos, (photo) => photo.day)].map(([day, items]) => {
+  const groups = [...Map.groupBy(photos, (photo) => grouping === "date" ? photo.day ?? "unknown" : photo.upload?.id ?? "unknown-upload")];
+  if (grouping === "upload") groups.sort(([a, first], [b, second]) =>
+    (Date.parse(second[0].upload?.at ?? "") || 0) - (Date.parse(first[0].upload?.at ?? "") || 0) || a.localeCompare(b));
+
+  return groups.map(([key, items]) => {
     const ideal = items.map((photo) => ({ photo, width: Math.min(width, Math.round(ratio(photo) * target)) }));
     const natural = ideal.reduce((sum, item) => sum + item.width + gap, -gap);
     const groupWidth = Math.min(width, Math.max(194, natural));
@@ -36,6 +42,6 @@ export function layoutGallery(photos: GalleryPhoto[], width: number) {
       tiles.push(item);
     }
     finish(false);
-    return { day, photos: items, width: groupWidth, rows };
+    return { key, day: items[0].day, upload: items[0].upload, photos: items, width: groupWidth, rows };
   });
 }

@@ -36,6 +36,8 @@ docker compose -f compose.yml -f compose.release.yml up -d --no-build --wait --w
 
 The `migrate` service applies database migrations before the new app processes start. Back up an existing installation before upgrading. Rolling back the images uses the previous `SEVEN_IMAGE_TAG`. Use a compatible database schema or restore a matching backup when a release requires it. Keep your existing HTTPS reverse proxy and restrict database, broker, image and LiteLLM endpoints to private networks.
 
+Photo GPS coordinates can resolve to named public venues and localities through a private Nominatim-compatible reverse geocoder. Set `MAP_REVERSE_GEOCODER_URL` to its full `/reverse` endpoint in the worker environment. Use an instance you operate or a private service authorized to handle these coordinates. Without an endpoint, naming uses the bundled and configured regional map data and confirmed photo metadata. [Reverse geocoding response format](https://nominatim.org/release-docs/latest/api/Reverse/)
+
 ## Hosted Gemini on a lightweight server
 
 Add `-f compose.gemini.yml` after the other files when deploying with Gemini. Set `GEMINI_API_KEY` in the server's private environment. Only LiteLLM receives the key. `GEMINI_MODEL` optionally overrides `gemini-3.1-flash-lite`. Use a model ID that supports image inputs and structured output. The override puts all four AI tasks on that model, enables the existing external-processing disclosure, and disables Google Photos Picker through the app's existing privacy setting. The local Ollama profile can stay off. If your deployment already has an Ollama container running and no longer needs it, stop it after switching. [Gemini 3.1 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite)

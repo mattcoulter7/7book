@@ -1,11 +1,43 @@
 import type { BoardMemory, BoardPhoto, readBoard } from "@7book/domain/board";
 
 export type Board = Awaited<ReturnType<typeof readBoard>>;
+export type Trip = NonNullable<BoardMemory["trip"]>;
 export type Source = { kind: "memory"; memory: string } | { kind: "photos" | "library"; ids: string[]; lead: string };
-export type Spot = { kind: "order"; before: string | null } | { kind: "new"; before: string | null; keepPosition?: boolean }
+export type Spot = { kind: "order"; before: string | null } | { kind: "new"; before: string | null; keepPosition?: boolean; trip?: string }
   | { kind: "strip"; memory: string | null; beforePhoto: string | null };
 export type Point = { x: number; y: number };
 export const provisionalMemory = "new-memory-preview";
+
+export function memoryTimeline(memories: BoardMemory[]) {
+  const trips = new Map<string, { trip: Trip; memories: BoardMemory[] }>();
+  const timeline: { trip: Trip | null; memories: BoardMemory[] }[] = [];
+  for (const memory of memories) {
+    if (!memory.trip) { timeline.push({ trip: null, memories: [memory] }); continue; }
+    const existing = trips.get(memory.trip.id);
+    if (existing) existing.memories.push(memory);
+    else {
+      const entry = { trip: memory.trip, memories: [memory] };
+      trips.set(memory.trip.id, entry);
+      timeline.push(entry);
+    }
+  }
+  return timeline;
+}
+
+export function keyboardOrderSpot(memories: BoardMemory[], id: string, delta: number): Spot | null {
+  const trip = memories.find((memory) => memory.id === id)?.trip?.id;
+  const blocks = trip ? memories.filter((memory) => memory.trip?.id === trip).map((memory) => [memory])
+    : memoryTimeline(memories).map((entry) => entry.memories);
+  const index = blocks.findIndex(([memory]) => memory.id === id);
+  const next = blocks[index + delta];
+  if (index === -1 || !next) return null;
+  return { kind: "order", before: delta < 0 ? next[0].id : followingMemory(memories, id, next.at(-1)!.id) };
+}
+
+function followingMemory(memories: BoardMemory[], source: string, after: string) {
+  const rest = memories.filter((memory) => memory.id !== source);
+  return rest[rest.findIndex((memory) => memory.id === after) + 1]?.id ?? null;
+}
 
 export function boardPhotos(board: Board, source: Exclude<Source, { kind: "memory" }>) {
   const found = new Map([...board.tray, ...board.memories.flatMap((memory) => memory.photos)].map((photo) => [photo.id, photo]));
@@ -45,6 +77,7 @@ export function projectBoard(board: Board, source: Source, spot: Spot | null): B
     if (index >= 0) {
       const preview: BoardMemory = { id: provisionalMemory, title: "New memory", accent: 2, day: null, location: "", hero: null,
         included: true, revision: 1, place: null, inferred: false, distance: null,
+        trip: spot.trip ? memories.find((memory) => memory.trip?.id === spot.trip)?.trip ?? null : null,
         photos: photos.map((photo) => ({ ...photo, position: photo.pinned ? photo.position : null })) };
       memories.splice(index, 0, preview);
     }
@@ -56,23 +89,29 @@ export function boardElementAt({ x, y }: Point) {
   return document.elementsFromPoint(x, y).find((element) => !element.hasAttribute("data-native-drag-surface"));
 }
 
-export function spotAt(board: HTMLElement, source: Source, point: Point, current: Spot | null, compact: boolean, openedAt: Point | null): Spot | null {
+export function spotAt(board: HTMLElement, source: Source, point: Point, current: Spot | null, compact: boolean, openedAt: Point | null,
+  memories: BoardMemory[]): Spot | null {
   const hit = boardElementAt(point);
   let card = hit?.closest<HTMLElement>("[data-memory-card]");
   const list = board.querySelector<HTMLElement>("[data-board-list]")!;
-  const cards = [...list.querySelectorAll<HTMLElement>("[data-memory-card]")].filter((node) => node.dataset.memoryCard !== provisionalMemory);
+  const cards = [...list.querySelectorAll<HTMLElement>("[data-memory-card]")]
+    .filter((node) => node.dataset.memoryCard !== provisionalMemory && node.getClientRects().length);
   const box = list.getBoundingClientRect();
   const across = compact && getComputedStyle(list).gridTemplateColumns.trim().includes(" ");
   const near = point.x >= box.left && point.x <= box.right && point.y >= box.top - 12 && point.y <= box.bottom + 66;
   if (source.kind === "memory") {
     if (!near) return null;
     if (card?.dataset.memoryCard === source.memory) return current;
-    if (!card) return point.y >= box.bottom ? { kind: "order", before: null } : current;
-    const rect = card.getBoundingClientRect();
+    const ownTrip = memories.find((memory) => memory.id === source.memory)?.trip?.id;
+    const targetTrip = hit?.closest<HTMLElement>("[data-memory-trip]");
+    if (ownTrip && targetTrip?.dataset.memoryTrip !== ownTrip) return null;
+    const target = !ownTrip && targetTrip ? targetTrip : card;
+    if (!target) return !ownTrip && point.y >= box.bottom ? { kind: "order", before: null } : current;
+    const rect = target.getBoundingClientRect();
     const after = across ? point.x > rect.left + rect.width * .5 : point.y > rect.top + rect.height * .5;
-    const candidates = cards.filter((node) => node.dataset.memoryCard !== source.memory);
-    const index = candidates.indexOf(card);
-    return { kind: "order", before: candidates[index + Number(after)]?.dataset.memoryCard ?? null };
+    const group = !ownTrip && targetTrip ? memories.filter((memory) => memory.trip?.id === targetTrip.dataset.memoryTrip) : [];
+    const targetID = group.length ? group[after ? group.length - 1 : 0].id : card?.dataset.memoryCard;
+    return targetID ? { kind: "order", before: after ? followingMemory(memories, source.memory, targetID) : targetID } : current;
   }
   const inPreview = card?.dataset.memoryCard === provisionalMemory;
   if (inPreview) {
@@ -96,11 +135,12 @@ export function spotAt(board: HTMLElement, source: Source, point: Point, current
     return { kind: "strip", memory, beforePhoto: anchor?.dataset.boardPhoto ?? null };
   }
   if (!near) return null;
+  const trip = hit?.closest<HTMLElement>("[data-trip-children]")?.dataset.tripChildren ?? (inPreview && current?.kind === "new" ? current.trip : undefined);
   const before = cards.find((node) => {
     const rect = node.getBoundingClientRect();
     return point.y < rect.top || (across && point.y < rect.bottom && point.x < rect.left);
   });
-  return { kind: "new", before: before?.dataset.memoryCard ?? null };
+  return { kind: "new", before: before?.dataset.memoryCard ?? null, ...(trip ? { trip } : {}) };
 }
 
 type Frame = { rect: DOMRect; parent: string | undefined };
@@ -108,6 +148,7 @@ const shifts = new WeakMap<HTMLElement, Animation>();
 export function captureBoardLayout(board: HTMLElement) {
   const frames = new Map<string, Frame>();
   for (const node of board.querySelectorAll<HTMLElement>("[data-board-shift]")) {
+    if (!node.getClientRects().length) continue;
     frames.set(node.dataset.boardShift!, { rect: node.getBoundingClientRect(), parent: node.parentElement?.closest<HTMLElement>("[data-board-shift]")?.dataset.boardShift });
   }
   return frames;
@@ -121,8 +162,8 @@ export function animateBoardLayout(board: HTMLElement, before: Map<string, Frame
   for (const node of nodes) {
     const key = node.dataset.boardShift!;
     const old = before.get(key);
-    const now = after.get(key)!;
-    if (!old || old.parent !== now.parent) continue;
+    const now = after.get(key);
+    if (!old || !now || old.parent !== now.parent) continue;
     const oldParent = old.parent ? before.get(old.parent)?.rect : null;
     const newParent = now.parent ? after.get(now.parent)?.rect : null;
     if (oldParent && newParent && Math.abs(oldParent.width - newParent.width) > 8) continue;

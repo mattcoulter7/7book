@@ -1,14 +1,16 @@
 import { z } from "zod";
-import { editorialVersion, legacyEditorialVersion, legacyRubric, rubric, storyDraftSchema, writeStory } from "@7book/ai/editorial";
+import { editorialVersion, legacyEditorialVersion, legacyRubric, rubric, writeMemoryName } from "@7book/ai/editorial";
+import { distanceKm } from "@7book/clustering";
 import { lock } from "@7book/ai";
 import { BookError, id, revision } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
 import { memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
-import { normalizeMetadata } from "@7book/clustering/metadata";
+import { normalizeMetadata, point } from "@7book/clustering/metadata";
 import { renderContactCard } from "./contact-card";
 import { finishIngestionTask, lockIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, takeHostedUsage } from "./credits";
+import { resolvePhotoPlace } from "./photo-place";
 
 export const storyAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("request"), revision, context: z.string().trim().max(2600).optional() }),
@@ -28,14 +30,15 @@ export async function editStory(owner: string, project: string, memory: string, 
     if (!record) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
     if (data.op === "note") {
       if (data.noteRevision !== record.context_revision) throw new BookError("NOTE_CHANGED", "This note changed in another tab.", 409);
-      await tx.query("UPDATE memory SET context_note=$2,context_revision=context_revision+1,revision=revision+1 WHERE id=$1", [memory, data.text]);
+      await tx.query(`UPDATE memory SET context_note=$2,note_printable=btrim($2)<>'',
+        context_revision=context_revision+1,revision=revision+1 WHERE id=$1`, [memory, data.text]);
       await touchBook(tx, project);
-      return { revision: record.revision + 1, noteRevision: record.context_revision + 1 };
+      return { revision: record.revision + 1, noteRevision: record.context_revision + 1, notePrintable: Boolean(data.text.trim()) };
     }
     if ("revision" in data && data.revision !== record.revision) throw new BookError("REVISION_CONFLICT", "Reload the memory before continuing.", 409);
     if (data.op === "request") {
       if (hosted) await takeHostedUsage(tx, owner, "story", 30);
-      if (!await queueStory(tx, owner, project, record, false, data.context)) throw new BookError("STORY_CONTEXT", "Pick a photo or add a few words about the memory first.");
+    if (!await queueStory(tx, owner, project, record, data.context)) throw new BookError("STORY_CONTEXT", "Pick a photo or add a few words about the memory first.");
       return;
     }
     if (data.op === "undo") {
@@ -67,7 +70,7 @@ type StoryRecord = MemoryPosition & { revision: number; title: string; descripti
 const storyFields = `m.id,m.position,m.revision,m.title,m.description,m.context_note,m.context_revision,m.location,m.location_confirmed,
   m.start_date::text,m.end_date::text,m.date_confirmed,m.latitude,m.longitude,p.title AS book`;
 
-async function queueStory(tx: Tx, owner: string, project: string, record: StoryRecord, titleOnly: boolean, context = record.context_note, automatic = false) {
+async function queueStory(tx: Tx, owner: string, project: string, record: StoryRecord, context = record.context_note, automatic = false) {
   const { rows } = await tx.query<{ observation: string | null; sceneTags: string[] | null; note: string; thumbnail: string | null;
     raw: Record<string, unknown> | null; overrides: Record<string, unknown> }>(`SELECT
       aa.result->>'observation' AS observation,aa.result->'sceneTags' AS "sceneTags",a.context_note AS note,t.storage_key AS thumbnail,md.raw,pa.overrides
@@ -80,7 +83,7 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis a WHERE a.asset=s.asset AND a.input_checksum=d.checksum
       AND ((a.kind=$2 AND a.version=$3) OR (a.kind=$5 AND a.version=$6)) ORDER BY (a.kind=$2) DESC LIMIT 1) aa ON true
     WHERE s.memory=$1 ORDER BY s.position`, [record.id, rubric, editorialVersion, lock.preprocessingVersion, legacyRubric, legacyEditorialVersion, owner, project]);
-  if (!rows.length && !context.trim() && !record.description.trim()) return false;
+  if (!rows.length && !context.trim()) return false;
   const evidence = summarizeMemory(record, (await memoryEvidence(tx, project, record.id)).get(record.id) ?? []);
   const photos = rows.map(({ observation, sceneTags, note, raw, overrides }) => {
     const metadata = normalizeMetadata(raw ?? {}, overrides);
@@ -88,9 +91,9 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
       location: metadata.placeConflict ? null : metadata.label };
   });
   const thumbnails = rows.map((photo) => photo.thumbnail);
-  const input = { promptVersion: 3, titleOnly, automatic, project: record.book, title: record.title, existingStory: record.description,
+  const input = { promptVersion: 4, automatic, project: record.book, title: record.title, existingStory: "",
     dates: [evidence.day, evidence.end !== evidence.day ? evidence.end : null].filter(Boolean).join(" to ") || null,
-    location: evidence.location || null, coordinates: evidence.place ? `${evidence.place.latitude.toFixed(3)}, ${evidence.place.longitude.toFixed(3)}` : null,
+    location: evidence.location || null, place: evidence.place, confirmedPlace: record.location_confirmed && Boolean(evidence.location),
     photos, thumbnails: thumbnails.every(Boolean) ? thumbnails : [], personalContext: context };
   await tx.query("UPDATE memory_story_draft SET state='cancelled' WHERE memory=$1 AND state='pending'", [record.id]);
   await tx.query("UPDATE memory SET automatic_title_attempted=true WHERE id=$1", [record.id]);
@@ -107,7 +110,7 @@ export async function regenerateNames(owner: string, project: string, memories: 
       WHERE m.project=$1 AND ($2::uuid[] IS NULL OR m.id=ANY($2)) ORDER BY m.position,m.id`, [project, memories === "all" ? null : memories]);
     if (hosted) await takeHostedUsage(tx, owner, "story", 30);
     let queued = 0;
-    for (const record of rows) if (await queueStory(tx, owner, project, record, true)) queued++;
+    for (const record of rows) if (await queueStory(tx, owner, project, record)) queued++;
     return { queued, skipped: rows.length - queued };
   });
 }
@@ -134,13 +137,14 @@ export async function queueAutomaticStories() {
         AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
           AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
           AND t.created_at>now()-interval '5 minutes')`, [row.id]);
-    if (record) await queueStory(tx, row.owner, row.project, record, false, record.context_note, true);
+    if (record) await queueStory(tx, row.owner, row.project, record, record.context_note, true);
   });
 }
 
 export async function runStory(task: IngestionTask) {
   const { draft } = z.object({ draft: id }).parse(task.payload);
-  const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; titleOnly?: boolean; automatic?: boolean }; project: string }>(`SELECT d.input,m.project
+  const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; automatic?: boolean; location?: string | null;
+    place?: { latitude: number; longitude: number }; confirmedPlace?: boolean }; project: string }>(`SELECT d.input,m.project
     FROM memory_story_draft d JOIN memory m ON m.id=d.memory WHERE d.id=$1 AND d.state='pending'`, [draft]);
   if (!record) return transaction((tx) => finishIngestionTask(tx, task));
   const cancelled = new AbortController();
@@ -149,9 +153,14 @@ export async function runStory(task: IngestionTask) {
       .then(({ rowCount }) => { if (!rowCount) cancelled.abort(); }).catch(() => {});
   }, 2000);
   let result;
+  const coordinate = record.input.place && point(record.input.place.latitude, record.input.place.longitude, true);
+  let resolved: Awaited<ReturnType<typeof resolvePhotoPlace>> = null;
   try {
-    const card = await renderContactCard(record.input.thumbnails ?? [], cancelled.signal);
-    result = storyDraftSchema.parse(await writeStory(record.input, cancelled.signal, card));
+    const [card, place] = await Promise.all([renderContactCard(record.input.thumbnails ?? [], cancelled.signal),
+      coordinate ? resolvePhotoPlace(coordinate) : null]);
+    resolved = place;
+    const location = record.input.confirmedPlace ? record.input.location : resolved?.name ?? record.input.location;
+    result = await writeMemoryName({ ...record.input, location }, card, cancelled.signal);
   } catch (error) {
     if (cancelled.signal.aborted) return transaction((tx) => finishIngestionTask(tx, task));
     throw error;
@@ -161,12 +170,22 @@ export async function runStory(task: IngestionTask) {
   await transaction(async (tx) => {
     await tx.query("SELECT id FROM project WHERE id=$1 FOR UPDATE", [record.project]);
     if (!await lockIngestionTask(tx, task)) return;
-    const { rows: [current] } = await tx.query<{ memory: string; expected: number; revision: number; title: string; description: string; archived_at: Date | null }>(
-      `SELECT m.id AS memory,d.revision AS expected,m.revision,m.title,m.description,p.archived_at
+    const { rows: [current] } = await tx.query<{ memory: string; trip: string | null; expected: number; revision: number; title: string; description: string; archived_at: Date | null }>(
+      `SELECT m.id AS memory,m.trip,d.revision AS expected,m.revision,m.title,m.description,p.archived_at
         FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
     if (current && current.revision === current.expected && !current.archived_at) {
-      await tx.query(`UPDATE memory SET title=$2,description=$3,protected=protected OR $4,revision=revision+1 WHERE id=$1`,
-        [current.memory, result.title, record.input.titleOnly ? current.description : result.description || current.description, !record.input.automatic]);
+      await tx.query("UPDATE memory SET title=$2,protected=protected OR $3,revision=revision+1 WHERE id=$1",
+        [current.memory, result.title, !record.input.automatic]);
+      if (record.input.automatic && current.trip && resolved && coordinate) {
+        const tripEvidence = await memoryEvidence(tx, record.project);
+        const { rows: children } = await tx.query<{ id: string }>("SELECT id FROM memory WHERE trip=$1", [current.trip]);
+        const places = children.flatMap(({ id }) => (tripEvidence.get(id) ?? []).flatMap((item) =>
+          item.place && !item.placeConflict ? [item.place] : []));
+        if (places.every((place) => distanceKm(place, coordinate) <= 15)) {
+          await tx.query("UPDATE memory_trip SET title=$2,source='place' WHERE id=$1 AND NOT title_confirmed",
+            [current.trip, ("Trip to " + resolved.locality).slice(0, 100)]);
+        }
+      }
       await tx.query(`UPDATE memory_story_draft SET state='applied',output=$2,applied_revision=$3,previous_text=$4 WHERE id=$1`,
         [draft, result, current.revision + 1, { title: current.title, description: current.description }]);
       await touchBook(tx, record.project);

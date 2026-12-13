@@ -20,8 +20,7 @@ async function proof() {
       alt: "Astronaut Buzz Aldrin on the Moon. Photograph by Neil Armstrong, NASA." };
   }
   const base = {
-    description: "We followed the coast above a quiet bay. The sun set on the way home.",
-    location: "São Paulo", dates: "16 January 2025", coordinates: null,
+    description: "", chapter: "A weekend on the coast", location: "São Paulo", dates: "16 January 2025", coordinates: null,
   };
   const stories: Story[] = ["First light", "The headland", "Clifftop walk", "À l’heure dorée",
     "The long way down to the little beach at the far end", "Look back at the cliffs", "One last swim"].map((title, index) => ({
@@ -31,10 +30,10 @@ async function proof() {
   stories[3].location = "Melbourne";
   stories[4].coordinates = { latitude: -37.868, longitude: 144.98 };
   stories[4].location = "St Kilda";
-  stories[4].description = "We took the coast path back to the beach and sat on the warm rocks until the tide came in. Someone had packed a spare towel and biscuits. I can still hear the waves slipping between the stones. After the walk we stopped just long enough to look back at the cliffs.";
+  stories[4].note = "Someone had packed a spare towel and biscuits. I can still hear the waves slipping between the stones.";
   if (includeApollo) {
     stories[0] = { ...stories[0], title: "Apollo 11", dates: "20 July 1969", location: "Sea of Tranquility",
-      description: "Neil Armstrong photographed Buzz Aldrin during their first moonwalk. Photograph courtesy of NASA." };
+      chapter: null, note: "Neil Armstrong photographed Buzz Aldrin during their first moonwalk. Photograph courtesy of NASA." };
   }
   const scene = layoutBook("Postcards from the coast", 1, stories, true, true, photos[includeApollo ? 0 : 1]);
   for (const story of stories) {

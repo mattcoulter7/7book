@@ -31,6 +31,7 @@ x-app-env: &app-env
   AI_PRIVACY_MODE: ${AI_PRIVACY_MODE:-local}
   MAP_PMTILES_URL: ${MAP_PMTILES_URL:-}
   MAP_REGION_FILES: ${MAP_REGION_FILES:-}
+  MAP_REVERSE_GEOCODER_URL: ${MAP_REVERSE_GEOCODER_URL:-}
   ASSESSMENT_ROUTE_VERSION: ${ASSESSMENT_ROUTE_VERSION:-}
   COMPARISON_ROUTE_VERSION: ${COMPARISON_ROUTE_VERSION:-}
   OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-600000}
@@ -188,7 +189,7 @@ services:
     build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
     command: ["npm","run","worker"]
     environment: *app-env
-    volumes: ["storage:/data"]
+    volumes: ["storage:/data", "${MAP_REGION_DIRECTORY:-./packages/book/data}:/map-data:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
       image: {condition: service_healthy}

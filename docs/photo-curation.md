@@ -2,6 +2,16 @@
 
 7book compares photographs in the context of their memory. The goal is a two-page spread with up to seven distinct images that are worth looking at and tell the story together. A playful expression, unexpected angle or meaningful detail can merit a place even with a lower individual photo rating.
 
+## Trips and moments
+
+A trip groups related moments over several days. Each moment can contribute seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates and visual embeddings can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality when the place can be resolved. A moment can use a more specific landmark alongside the activity visible in the photos.
+
+Use **Regroup memories** in the timeline to review and apply the current grouping to an existing book. Regrouping preserves photo assignments for reviewed picks, crops, notes, excluded shots, and manually edited memories. Standalone memories and moments can also be moved into a trip through the timeline.
+
+An individual photo score still contributes to the picks. It provides the starting point while comparisons run, then contributes 15% of the relevance score alongside the comparisons. Visual variety, different shot types, and coverage across capture times also affect which photos appear together.
+
+New notes can appear beside relevant photos in the book. The preview and export use the same note placement. Earlier private notes are included only after their owner opts in or edits and saves them.
+
 1. 7book prepares a local selection as photos finish processing. It considers individual assessments, near-duplicate stacks, visual similarity, shot types and capture times. A memory stays usable while its comparison runs.
 2. For up to 14 eligible photos, Gemini compares the full set on numbered contact sheets. Larger memories use panels of up to seven photos, then a shared final comparison. The panel stage considers up to 42 photos, prioritizing distinct stacks across the memory and retaining more frames when space allows. Other eligible photos can still enter through the local selection.
 3. The final pass asks for a strong opening image and complementary shots across the spread. Each comparison is repeated with the photo order reversed. A preference that changes between passes counts as a tie. The final selection combines these votes with local coverage, keeps at most one photo from a stack, and lays out picks chronologically. Manual selections and pins are respected.

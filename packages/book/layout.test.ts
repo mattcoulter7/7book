@@ -29,7 +29,16 @@ test("all photo counts retain two facing pages with measured text clear of photo
       assert.ok(frame.crop.x + frame.crop.w <= frame.width + 1e-8 && frame.crop.y + frame.crop.h <= frame.height + 1e-8);
     }
   }
-  assert.throws(() => layoutMemory({ ...memory, description: "abc\n".repeat(90) }, 2, true), { code: "TEXT_OVERFLOW" });
+  assert.throws(() => layoutMemory({ ...memory, title: "A long title ".repeat(90) }, 2, true), { code: "TEXT_OVERFLOW" });
+});
+
+test("trip names and short notes appear on the relevant spread outside the photo frames", () => {
+  const spread = layoutMemory({ ...memory, chapter: "Trip to Daylesford",
+    description: "An old description", photos: [{ ...photos[0], note: "A little detail by the lake" }], hero: photos[0].id }, 2, true);
+  assert.ok(spread[0].text.some(({ text }) => text === "Trip to Daylesford"));
+  assert.ok(!spread.flatMap(({ text }) => text).some(({ text }) => text.includes("old description")));
+  const note = spread[0].text.find(({ text }) => text === "A little detail by the lake");
+  assert.ok(note?.bounds && note.bounds.y > spread[0].frames[0].y + spread[0].frames[0].h);
 });
 
 test("adding the offline map preserves memory parity and the cover uses the highest rated pick", () => {

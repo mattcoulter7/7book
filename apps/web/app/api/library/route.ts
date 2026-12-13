@@ -1,9 +1,14 @@
 import { z } from "zod";
 import { BookError, id } from "@7book/contracts";
+import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { inspectAsset, readAccountGallery, updateGallery } from "@7book/domain/account-gallery";
 import { receiveSidecar } from "@7book/domain/metadata";
 import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
+
+const updateLimit = 220_000;
+// Each selected UUID takes 39 bytes in a compact JSON array.
+const attachLimit = galleryPhotoLimit * 40 + 512;
 
 function failure(error: unknown) {
   if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status });
@@ -36,10 +41,13 @@ export async function POST(request: Request) {
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.length;
-      if (size > 220_000) { await reader.cancel(); throw new BookError("TOO_LARGE", "This photo update is too large.", 413); }
+      if (size > attachLimit) { await reader.cancel(); throw new BookError("TOO_LARGE", "This photo update is too large.", 413); }
       body += decoder.decode(chunk.value, { stream: true });
     }
     const input = JSON.parse(body + decoder.decode());
+    if (size > updateLimit && input?.op !== "attach" && input?.op !== "undoAttach") {
+      throw new BookError("TOO_LARGE", "This photo update is too large.", 413);
+    }
     if (input?.op === "sidecar") return Response.json(await receiveSidecar(user.id, id.parse(input.project), input));
     return Response.json(await updateGallery(user.id, input) ?? { ok: true });
   } catch (error) { return failure(error); }

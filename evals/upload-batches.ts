@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+import archiver from "archiver";
+import { chromium, firefox, webkit, type Page } from "playwright";
+import { pool, transaction } from "@7book/db";
+import { cleanFinishedUploads, photoStaging, registerPhotoUpload, runIngestionTask } from "@7book/domain/photo-ingestion";
+import { readAccountGallery } from "@7book/domain/account-gallery";
+import { createProject } from "@7book/domain/projects";
+import type { IngestionTask } from "@7book/domain/task-state";
+import { storagePath } from "@7book/storage";
+import { authenticate, origin, seed } from "./wave31-fixture";
+
+const evidence = ".local/upload-batch-evidence";
+const archiveName = "Coast and country – original photos from the summer road trip.zip";
+
+async function complete(upload: string) {
+  const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',attempt=1,
+    lease_token=gen_random_uuid(),lease_until=now()+interval '1 minute' WHERE kind='complete' AND input_key=$1
+    RETURNING id,kind,input_key,attempt,max_attempts,lease_token,payload`, [upload]);
+  assert.ok(task);
+  await runIngestionTask(task);
+  const { rows: [result] } = await pool.query<{ state: string }>("SELECT state FROM processing_task WHERE id=$1", [task.id]);
+  assert.equal(result.state, "done");
+}
+
+async function verifyGeometry(page: Page) {
+  const issues = await page.locator(".gallery-photos").evaluate((grid) => {
+    const issues: string[] = [];
+    const width = document.documentElement.clientWidth;
+    if (document.documentElement.scrollWidth > width + 1) issues.push("Document has horizontal overflow");
+    const title = grid.closest(".wave-gallery")!.querySelector(".section-heading h2")!;
+    if (title.getBoundingClientRect().height > 54) issues.push("Gallery title breaks across too many lines");
+    for (const group of grid.querySelectorAll("[data-gallery-group]")) {
+      const bounds = group.getBoundingClientRect();
+      const heading = group.querySelector(".gallery-day")!.getBoundingClientRect();
+      const first = group.querySelector("[data-gallery-photo]")!.getBoundingClientRect();
+      if (heading.bottom > first.top + 1) issues.push("Heading overlaps a photo");
+      if (heading.right > bounds.right + 1) issues.push("Heading extends beyond its group");
+      if (bounds.right > grid.getBoundingClientRect().right + 1) issues.push("Photo group extends beyond the gallery");
+    }
+    return issues;
+  });
+  assert.deepEqual(issues, []);
+}
+
+async function verifyLargeReuse(page: Page, owner: string, project: string, assets: string[]) {
+  const batch = randomUUID();
+  const target = await createProject(owner, { title: "Batch reuse fixture" });
+  await transaction(async (tx) => {
+    await tx.query(`INSERT INTO import_batch(id,project,owner,client_key,archive_names)
+      VALUES ($1,$2,$3,'large-batch',ARRAY['Large original.zip'])`, [batch, project, owner]);
+    await tx.query(`INSERT INTO imported_photo_name(batch,directory,filename,asset)
+      SELECT $1,'',asset::text || '.jpg',asset FROM unnest($2::uuid[]) AS asset`, [batch, assets]);
+  });
+  await page.goto("/photos");
+  const gallery = page.getByRole("region", { name: "Photos", exact: true });
+  const group = gallery.locator(`[data-gallery-group="${batch}"]`);
+  await group.getByRole("checkbox").press("Space");
+  await gallery.getByText(`${assets.length} selected`, { exact: true }).waitFor();
+  await gallery.getByRole("button", { name: "Add to book", exact: true }).click();
+  const action = gallery.getByRole("dialog", { name: "Change selected photos" });
+  await action.getByRole("button", { name: "Batch reuse fixture", exact: true }).click();
+
+  async function add() {
+    const result = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
+      && response.request().method() === "POST");
+    await action.getByRole("button", { name: `Add ${assets.length} photos`, exact: true }).click();
+    return result;
+  }
+
+  const unavailable = assets.at(-1)!;
+  await pool.query("UPDATE asset SET state='failed' WHERE id=$1", [unavailable]);
+  assert.equal((await add()).status(), 404);
+  await action.getByRole("alert").getByText("Some photos are unavailable in your library.").waitFor();
+  assert.equal((await readAccountGallery(owner, target)).total, 0, "A failed batch must leave the book empty");
+  await pool.query("UPDATE asset SET state='ready' WHERE id=$1", [unavailable]);
+
+  const response = await add();
+  const attached = await response.json();
+  assert.ok(response.ok(), JSON.stringify(attached));
+  assert.deepEqual([...attached.assets].sort(), [...assets].sort());
+  const { rows: [tasks] } = await pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM processing_task
+    WHERE kind='group' AND state='pending' AND payload->>'project'=$1`, [target]);
+  assert.equal(tasks.total, assets.length);
+  await gallery.getByText("Photos added to the book.", { exact: false }).waitFor();
+  await gallery.getByRole("button", { name: "Undo", exact: true }).click();
+  await gallery.getByText("Added photos removed from the book.", { exact: true }).waitFor();
+  assert.equal((await readAccountGallery(owner, target)).total, 0);
+}
+
+async function check() {
+  const fixture = await seed();
+  const { project, empty, assets, token } = fixture;
+  const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
+  const upload = randomUUID(), batch = randomUUID(), secondBatch = randomUUID();
+  const files = await Promise.all([1, 2].map((index) => readFile(`.local/wave31-fixtures/scene-${index}-thumb.jpg`)));
+  for (const [index, bytes] of files.entries()) {
+    await pool.query("UPDATE asset SET sha256=$2 WHERE id=$1", [assets[index], createHash("sha256").update(bytes).digest("hex")]);
+  }
+  await mkdir(storagePath(photoStaging), { recursive: true });
+  const path = storagePath(`${photoStaging}/${upload}`);
+  const archive = archiver("zip", { store: true });
+  const written = pipeline(archive, createWriteStream(path));
+  files.forEach((bytes, index) => archive.append(bytes, { name: `Folder ${index}/photo.jpg` }));
+  await archive.finalize();
+  await written;
+  await registerPhotoUpload({ upload, owner, project, batch, name: archiveName, bytes: (await stat(path)).size });
+  await complete(upload);
+  const { rows: [first] } = await pool.query<{ id: string; archive_names: string[] }>(
+    "SELECT id,archive_names FROM import_batch WHERE project=$1 AND client_key=$2", [project, batch]);
+  assert.deepEqual(first.archive_names, [archiveName]);
+  const { rows: entries } = await pool.query<{ id: string }>("SELECT id FROM upload_session WHERE batch=$1 AND id<>$2", [first.id, upload]);
+  assert.equal(entries.length, 2);
+  for (const entry of entries) await complete(entry.id);
+  await transaction(async (tx) => {
+    await tx.query("UPDATE import_batch SET created_at='2025-05-01T09:30:00Z' WHERE id=$1", [first.id]);
+    await tx.query(`INSERT INTO import_batch(id,project,owner,client_key,created_at) VALUES
+      ($1,$2,$3,'other','2025-05-02T09:30:00Z')`, [secondBatch, project, owner]);
+    await tx.query(`INSERT INTO imported_photo_name(batch,directory,filename,asset) VALUES
+      ($1,'','duplicate.jpg',$2),($1,'','other.jpg',$3)`, [secondBatch, assets[0], assets[2]]);
+    await tx.query("UPDATE upload_session SET updated_at=now()-interval '2 days' WHERE batch=$1", [first.id]);
+  });
+  await cleanFinishedUploads();
+  assert.equal((await pool.query("SELECT id FROM upload_session WHERE batch=$1", [first.id])).rowCount, 0);
+  const gallery = await readAccountGallery(owner);
+  assert.equal(gallery.photos.length, assets.length);
+  assert.deepEqual(gallery.photos.filter((photo) => photo.upload?.id === first.id).map(({ id }) => id), assets.slice(0, 2));
+  assert.deepEqual(gallery.photos.filter((photo) => photo.upload?.id === secondBatch).map(({ id }) => id), [assets[2]]);
+  assert.equal(gallery.photos.find(({ id }) => id === assets[3])?.upload, null);
+
+  await mkdir(evidence, { recursive: true });
+  for (const engine of [chromium, firefox, webkit]) {
+    const browser = await engine.launch();
+    try {
+      const touch = engine.name() === "webkit";
+      const context = await browser.newContext({ baseURL: origin, timezoneId: "UTC", hasTouch: touch,
+        reducedMotion: "reduce", viewport: { width: touch ? 390 : 1440, height: 900 } });
+      await authenticate(context, token);
+      const page = await context.newPage();
+      await page.goto("/photos");
+      const group = page.locator(`[data-gallery-group="${first.id}"]`);
+      await group.getByRole("heading", { name: archiveName, exact: true }).waitFor();
+      const chooser = page.getByRole("combobox", { name: "Group photos by" });
+      assert.equal(await chooser.inputValue(), "upload");
+      assert.equal(await group.locator("[data-gallery-photo]").count(), 2);
+      for (const width of engine.name() === "chromium" ? [390, 768, 1024, 1440, 1920, 320] : [touch ? 390 : 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); });
+        await page.waitForFunction(() => {
+          const grid = document.querySelector(".gallery-photos")!;
+          const largeGroup = grid.querySelector('[data-gallery-group="unknown-upload"]')!;
+          return Math.abs(grid.clientWidth - largeGroup.clientWidth) <= 1;
+        });
+        await group.scrollIntoViewIfNeeded();
+        await verifyGeometry(page);
+        await group.locator("img").evaluateAll((images) => Promise.all(images.map((image) => (image as HTMLImageElement).decode())));
+        await page.locator("nextjs-portal").evaluateAll((nodes) => nodes.forEach((node) => { (node as HTMLElement).style.display = "none"; }));
+        await page.screenshot({ path: `${evidence}/${engine.name()}-${width}.png` });
+      }
+      const select = group.getByRole("checkbox");
+      if (touch) await select.tap();
+      else await select.press("Space");
+      await page.getByText("2 selected", { exact: true }).waitFor();
+      if (engine.name() === "chromium") await page.screenshot({ path: `${evidence}/chromium-selected.png` });
+      await chooser.selectOption("date");
+      await group.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".wave-tile.chosen").count(), 2);
+      await chooser.selectOption("upload");
+      await group.waitFor();
+      assert.equal(await select.getAttribute("aria-checked"), "true");
+      if (engine.name() === "chromium") {
+        if (process.env.WAVE31_AXE_SOURCE) {
+          await page.addScriptTag({ path: process.env.WAVE31_AXE_SOURCE });
+          const violations = await page.evaluate(async (batchId) => {
+            const { axe } = window as unknown as { axe: { run: (context: string[], config: unknown) => Promise<{
+              violations: { id: string }[];
+            }> } };
+            const result = await axe.run([".gallery-grouping", `[data-gallery-group="${batchId}"]`],
+              { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+            return result.violations.map(({ id }) => id);
+          }, first.id);
+          assert.deepEqual(violations, []);
+        }
+        await page.getByRole("button", { name: "Add to book", exact: true }).click();
+        const action = page.getByRole("dialog", { name: "Change selected photos" });
+        await action.getByRole("button", { name: "Empty book", exact: true }).click();
+        const attaching = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
+          && response.request().method() === "POST");
+        await action.getByRole("button", { name: "Add 2 photos", exact: true }).click();
+        const response = await attaching;
+        const attached = await response.json();
+        assert.ok(response.ok(), JSON.stringify(attached));
+        assert.deepEqual([...attached.assets].sort(), assets.slice(0, 2).sort());
+        await page.getByText("Photos added to the book.", { exact: false }).waitFor();
+        await page.reload();
+        await group.waitFor();
+        const target = await readAccountGallery(owner, empty);
+        assert.deepEqual(target.photos.map(({ id }) => id), assets.slice(0, 2));
+      }
+    } finally { await browser.close(); }
+  }
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ baseURL: origin });
+    await authenticate(context, token);
+    await verifyLargeReuse(await context.newPage(), owner, project, assets.slice(3, 508));
+  } finally { await browser.close(); }
+  console.log("Upload grouping, duplicate provenance, batch selection and atomic book reuse passed.");
+}
+
+check().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

@@ -64,6 +64,7 @@ jobs:
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
           node --import tsx evals/wave31.ts
           node --import tsx evals/ux-hardening.ts
+          node --import tsx evals/upload-batches.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - uses: actions/upload-artifact@v4
         if: always()
@@ -72,5 +73,6 @@ jobs:
           path: |
             .local/wave31-evidence/
             .local/ux-hardening/evidence/
+            .local/upload-batch-evidence/
           include-hidden-files: true
           retention-days: 7
