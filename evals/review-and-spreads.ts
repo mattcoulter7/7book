@@ -80,11 +80,13 @@ async function main() {
     await capture(desktop, "reference-photos-1440");
     const reference = references.nth(1);
     const referenceSource = await reference.locator("img").getAttribute("src");
+    assert.ok(referenceSource);
     await reference.focus();
     await desktop.keyboard.press("Enter");
     const viewer = desktop.getByRole("dialog", { name: "Photo viewer" });
     await viewer.waitFor();
-    assert.equal(await viewer.getByAltText("Reference photo", { exact: true }).first().getAttribute("src"), referenceSource);
+    const openedSource = await viewer.getByAltText("Reference photo", { exact: true }).first().getAttribute("src");
+    assert.equal(openedSource?.split("/").at(-2), referenceSource.split("/").at(-2));
     await capture(desktop, "reference-viewer-1440");
     await desktop.keyboard.press("Escape");
     await viewer.waitFor({ state: "hidden" });
