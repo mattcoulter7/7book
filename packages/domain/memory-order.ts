@@ -32,7 +32,8 @@ export function placeEvidence(photo: PlaceEvidence) {
   if (photo.placeConflict) return null;
   const calendar = photo.placeSource === "Your correction" || photo.label ? undefined : photo.calendarPlace;
   const place = photo.place ?? calendar?.point;
-  return place ? { ...place, name: photo.label || calendar?.name || null, regions: calendar?.regions ?? [] } : null;
+  return place ? { latitude: place.latitude, longitude: place.longitude, name: photo.label || calendar?.name || null,
+    regions: calendar?.regions ?? [] } : null;
 }
 
 export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string) {
@@ -125,13 +126,16 @@ export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[
   }), { latitude: 0, longitude: first.longitude }) : null;
   const closest = center ? places.reduce((best, item) =>
     distanceKm(center, item.place) < distanceKm(center, best.place) ? item : best).place : null;
-  const inferred = !memory.location_confirmed && closest && places.every(({ place }) => distanceKm(closest, place) <= 2) ? closest : null;
+  const inferred = !memory.location_confirmed && closest && places.every(({ place }) => distanceKm(closest, place) <= 2)
+    ? point(closest.latitude, closest.longitude, true) : null;
   const nearbyLocation = inferred && places.length >= 2 && places.every(({ place }) => distanceKm(inferred, place) <= .2) ? inferred : null;
   const labels = [...new Set(places.flatMap(({ label }) => label ? [label] : []))];
   const ranked = rankMemoryPlaces(evidence);
   const mainVenue = ranked[0]?.name ? ranked[0] : undefined;
   const mode = ranked.length > 1 && ranked[0].photos > places.length / 2 ? ranked[0] : undefined;
-  const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true) : mainVenue ?? mode ?? inferred;
+  const primary = mainVenue ?? mode ?? inferred;
+  const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true)
+    : primary ? point(primary.latitude, primary.longitude, true) : null;
   const location = memory.location_confirmed ? memory.location : mainVenue?.name ?? (inferred && labels.length === 1 ? labels[0] : memory.location);
   return { day, end, time, place, inferred: Boolean(inferred || mainVenue), location, nearbyLocation, places: ranked };
 }
