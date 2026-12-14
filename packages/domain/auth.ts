@@ -113,18 +113,21 @@ export const auth = betterAuth({
   database: pool,
   trustedOrigins: [origin],
   plugins: [authentik],
-  session: { expiresIn: 3600, disableSessionRefresh: true, cookieCache: { enabled: false } },
+  session: { expiresIn: 60 * 60 * 24 * 365, updateAge: 60 * 60 * 24, cookieCache: { enabled: false } },
   advanced: { useSecureCookies: secure },
 });
 
 export async function account(headers: Headers) {
-  const result = await auth.api.getSession({ headers });
+  const result = await auth.api.getSession({ headers, query: { disableRefresh: true } });
   if (!result) return null;
   const { rows: [profile] } = await pool.query(
-    `SELECT id,display_name,timezone,onboarded,is_owner FROM app_profile WHERE id=$1 AND enabled
+    `SELECT id,display_name,timezone,onboarded,is_owner,avatar_revision,
+      (avatar_image IS NOT NULL OR EXISTS (SELECT 1 FROM asset WHERE id=avatar_asset AND deleted_at IS NULL)) AS has_avatar
+      FROM app_profile WHERE id=$1 AND enabled
       AND (NOT $2::boolean OR verified_email IS NOT NULL)`, [result.user.id, hosted],
   );
-  return profile as { id: string; display_name: string; timezone: string; onboarded: boolean; is_owner: boolean } | undefined ?? null;
+  return profile as { id: string; display_name: string; timezone: string; onboarded: boolean; is_owner: boolean;
+    avatar_revision: number; has_avatar: boolean } | undefined ?? null;
 }
 
 export async function requireAccount(headers: Headers) {

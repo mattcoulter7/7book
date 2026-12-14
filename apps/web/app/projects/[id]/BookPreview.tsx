@@ -1,8 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { readBook } from "@7book/domain/books";
+import { bookFormats, bookSize, type BookSize } from "@7book/book/formats";
+import { PhotoScore } from "../../PhotoScore";
 import { BookPages } from "./BookPages";
+import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace } from "./workspace-client";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
@@ -19,17 +23,55 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
+    | { op: "size"; size: BookSize; revision: number }
     | { op: "photo_fit"; fit: "fill" | "fit"; revision: number }
+    | { op: "pick_count"; count: number; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
   const pending = pageEdit?.revision === book.revision ? pageEdit : null;
+  const sizeControl = useRef<HTMLSelectElement>(null);
+  const restoreSizeFocus = useRef(false);
+  useEffect(() => {
+    if (busy || pending || !restoreSizeFocus.current) return;
+    restoreSizeFocus.current = false;
+    if (document.activeElement === document.body) sizeControl.current?.focus({ preventScroll: true });
+  }, [busy, pending]);
+  const coverChoice = pending?.op === "cover" ? pending.asset : data.invalidCover ? null : book.cover_asset;
+  const interiorCount = scene.pages.length - Number(book.include_cover);
+
+  async function chooseCover(photo?: Book["photos"][number]) {
+    const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
+    setExporting(false);
+    setPageEdit(input);
+    if (!await mutate({ type: "book", input: { ...input, x: photo?.focalX, y: photo?.focalY } })) setPageEdit(null);
+  }
 
   return <div className="workspace-content">
-    <BookPages pages={scene.pages} requested={requested} memory={memory} project={project} zoom={zoom} />
+    <BookPages scene={scene} requested={requested} memory={memory} project={project} zoom={zoom} />
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
+        <label>Book size <select ref={sizeControl} value={pending?.op === "size" ? pending.size : book.size} disabled={busy || !!pending}
+          onChange={async (event) => {
+            const input = { op: "size" as const, size: bookSize(event.target.value), revision: book.revision };
+            restoreSizeFocus.current = document.activeElement === event.currentTarget;
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }}>
+          <optgroup label="VistaPrint sizes">{Object.entries(bookFormats).filter(([size]) => size !== "legacy").map(([size, format]) =>
+            <option value={size} key={size}>{format.label}</option>)}</optgroup>
+          <option value="legacy">{bookFormats.legacy.label}</option>
+        </select></label>
+        {pending?.op === "size" && <small role="status">Updating the preview…</small>}
+        <label>Photos per memory <select value={pending?.op === "pick_count" ? pending.count : book.pick_count} disabled={busy || !!pending}
+          onChange={async (event) => {
+            const input = { op: "pick_count" as const, count: Number(event.target.value), revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1}>{index + 1}</option>)}</select></label>
         <label>Photo framing <select value={pending?.op === "photo_fit" ? pending.fit : book.photo_fit} disabled={busy || !!pending}
           onChange={async (event) => {
             const input = { op: "photo_fit" as const, fit: event.target.value === "fit" ? "fit" as const : "fill" as const, revision: book.revision };
@@ -46,31 +88,46 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             setPageEdit(input);
             if (!await mutate({ type: "book", input })) setPageEdit(null);
           }} /> {label}</label>)}
-        {book.include_cover && data.photos.length > 0 && <label>Cover photo
-          <select value={pending?.op === "cover" ? pending.asset ?? (data.invalidCover ? "automatic" : "")
-            : data.invalidCover ? "" : book.cover_asset ?? ""} disabled={busy || !!pending} onChange={async (event) => {
-            const photo = data.photos.find((item) => item.id === event.target.value);
-            const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
-            setExporting(false);
-            setPageEdit(input);
-            if (!await mutate({ type: "book", input: { ...input, x: photo?.focalX, y: photo?.focalY } })) setPageEdit(null);
-          }}>
-              {data.invalidCover && <option value="" disabled>Saved photo unavailable</option>}
-              <option value={data.invalidCover ? "automatic" : ""}>Automatic · highest-rated book photo</option>
-              {data.photos.map((photo) => <option key={photo.id} value={photo.id}>{photo.alt}{photo.score !== null ? ` · ${photo.score}/100` : ""}</option>)}
-          </select>
-        </label>}
+        {book.include_cover && data.photos.length > 0 && <details className="cover-picker">
+          <summary>{cover && <img src={"/api/photos/" + cover.id + "/thumbnail"} alt="" />}
+            Cover photo <small>{coverChoice ? "Selected" : "Automatic"}</small>
+          </summary>
+          <PhotoStrip compact>
+            <button className="quiet" type="button" aria-pressed={!coverChoice} disabled={busy || !!pending} onClick={() => void chooseCover()}>
+              Automatic
+            </button>
+            {data.photos.map((photo) => <button key={photo.id} type="button" className="suggestion-photo cover-option"
+              aria-label={"Use " + (data.stories.find((story) => story.id === photo.memory)?.title ?? "book") + " photo " + (data.photos.indexOf(photo) + 1)}
+              aria-pressed={coverChoice === photo.id} disabled={busy || !!pending} onClick={() => void chooseCover(photo)}>
+              <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading="lazy" /><PhotoScore score={photo.score} />
+            </button>)}
+          </PhotoStrip>
+        </details>}
         {error && !exporting && <p role="alert">{error}</p>}
       </section>
       {!collaborator && <section className="workspace-section form-stack" id="export">
         <h2>Print &amp; export</h2>
-        <p>Landscape pages · 10 × 8 inches · 300 PPI target</p>
+        <p>{bookFormats[book.size].label} · 300 PPI target</p>
+        <p>7book designs and exports your pages. You arrange printing separately.</p>
+        {book.size !== "legacy" && <details>
+          <summary>Printing with VistaPrint</summary>
+          <p>Choose the matching size in <a href="https://www.vistaprint.com.au/photo-gifts/hardcover-photo-books" target="_blank" rel="noreferrer">VistaPrint Australia’s photo book editor</a>.
+            Unzip the page images and upload them as JPEGs. Review the cover, page edges and binding in VistaPrint’s preview. Use the PDF as a proof of your whole book.</p>
+          {(interiorCount < 24 || interiorCount > 120) && <p>This book has {interiorCount} interior {interiorCount === 1 ? "page" : "pages"}. VistaPrint advertises 24–120 for hardcover books. Check the page range for your chosen binding.</p>}
+        </details>}
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
-          <summary>{warnings.length} images below 300 PPI after cropping</summary>
-          <ul>{warnings.map((warning) => <li key={warning.page + warning.asset}>
-            Page {warning.page} · {data.photos.find((photo) => photo.id === warning.asset)?.alt} · {warning.ppi} PPI
-          </li>)}</ul>
+          <summary>{warnings.length} {warnings.length === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
+          <ul className="print-warning-photos">{warnings.map((warning) => {
+            const photo = data.photos.find((item) => item.id === warning.asset);
+            const story = data.stories.find((item) => item.id === photo?.memory);
+            return <li key={warning.page + warning.asset}>
+              <Link href={`/projects/${project}?${photo ? "view=memories&memory=" + photo.memory + "&" : ""}photo=${warning.asset}`}>
+                <img src={"/api/photos/" + warning.asset + "/thumbnail"} alt="" loading="lazy" />
+                <span>{story?.title ?? "Review photo"} <small>{warning.ppi} PPI</small></span>
+              </Link>
+            </li>;
+          })}</ul>
         </details>}
         {manual && <p>Some selected photos are still waiting for a rating or similarity check.</p>}
         {blocked && <p>Include at least one page to export.</p>}
@@ -88,6 +145,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             return <li key={job.id}>
               <strong role="status">{job.state === "done" ? "Ready" : job.state === "running" ? "Making your book" : job.state === "failed" ? "Could not finish" : "Waiting"}</strong>
               <time suppressHydrationWarning dateTime={job.created_at.toISOString()}>{new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(job.created_at)}</time>
+              <small>{bookFormats[bookSize(job.size)].label}</small>
               {job.issue && job.state === "failed" && <span>{job.issue}</span>}
               {job.state === "failed" && <button type="button" className="quiet" disabled={busy || !!pending}
                 onClick={() => {
@@ -97,6 +155,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
                 }}>Try this export again</button>}
               {job.state === "done" && <>
                 <div className="photo-actions"><a className="quiet" href={target + "book.pdf"}>Book PDF</a>
+                  {job.pageImages && <a className="quiet" href={target + "page-images.zip"}>Page images ZIP</a>}
                   <a className="quiet" href={target + "pages.zip"}>All pages ZIP</a></div>
                 <details><summary>Individual pages</summary>
                   <label>Page<input type="number" min={1} max={job.pages ?? undefined} value={downloadPage} onChange={(event) => setDownloadPage(event.target.value)} /></label>

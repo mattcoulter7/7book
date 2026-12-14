@@ -11,7 +11,7 @@ import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-h
 import { memoryEvidence, memoryOrder, orderMemories, type MemoryOrder, type MemoryPlace, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
 
-export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean };
+export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean; score?: number | null };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
   included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null;
   trip?: { id: string; title: string; source: TripSource; places?: MemoryPlace[] } | null; grouping?: Grouping | null; pick_count?: number };
@@ -36,10 +36,11 @@ export async function readBoard(actor: string, project: string, editor = false):
   if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const memories = await orderedBoardMemories(tx, project, record.memory_order);
   const { rows } = await tx.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
-    s.position,coalesce(s.pinned,false) AS pinned
+    s.position,coalesce(s.pinned,false) AS pinned, rating.score
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
     LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=a.id
+    LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score FROM asset_analysis WHERE asset=a.id AND result ? 'score' ORDER BY created_at DESC LIMIT 1) rating ON true
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
@@ -60,7 +61,7 @@ const destination = z.discriminatedUnion("kind", [memoryDestination, newDestinat
 export const boardAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("move"), revision, request: id, from: id.nullable().optional(), assets: ids, target: destination, orderKey }),
   z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination, orderKey }),
-  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable(), orderKey }),
+  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable(), trip: id.nullable().optional(), orderKey }),
   z.object({ op: z.literal("sort"), revision, request: id, order: memoryOrder }),
   z.object({ op: z.literal("regroupPreview"), revision }),
   z.object({ op: z.literal("regroup"), revision, planKey: z.string().regex(/^[a-f0-9]{64}$/u) }),
@@ -137,6 +138,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected, memory.automatic_picks ?? null]);
       await tx.query(`UPDATE memory m SET position=p.position,revision=revision+1 FROM jsonb_to_recordset($2::jsonb) p(id uuid,position integer)
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
+      if (before.parent) await tx.query("UPDATE memory SET trip=$3,trip_confirmed=$4,revision=revision+1 WHERE id=$1 AND project=$2",
+        [before.parent.id, project, before.parent.trip, before.parent.trip_confirmed]);
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);
@@ -176,6 +179,16 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     let target: string | null = null;
     if (action.op === "order") {
       if (!order.includes(action.memory)) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
+      if (action.trip !== undefined) {
+        const { rows: [parent] } = await tx.query<NonNullable<BoardBefore["parent"]>>(
+          "SELECT id,trip,trip_confirmed FROM memory WHERE project=$1 AND id=$2", [project, action.memory]);
+        if (action.trip && !(await tx.query("SELECT 1 FROM memory_trip WHERE project=$1 AND id=$2", [project, action.trip])).rowCount) {
+          throw new BookError("TRIP_NOT_FOUND", "That trip is unavailable.", 404);
+        }
+        before.parent = parent;
+        await tx.query("UPDATE memory SET trip=$3,trip_confirmed=true,revision=revision+1 WHERE project=$1 AND id=$2",
+          [project, action.memory, action.trip]);
+      }
       if (action.memory !== action.before) await positions(tx, project, positionBefore(order, action.memory, action.before));
     } else if (action.op !== "sort") {
       target = requested;

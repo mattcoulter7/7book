@@ -6,12 +6,10 @@ import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { captureTime, collectTrips, combineTagOutliers, momentFit, splitMoments, tripFit, type Grouping, type Moment, type MomentPhoto, type Trip, type TripSource } from "@7book/clustering/memory-tree";
 import { pool, transaction, type Tx } from "@7book/db";
-import { calendarApplies } from "./memory-order";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
-type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null; signals: unknown;
-  inferred_name: string | null; inferred_latitude: number | null; inferred_longitude: number | null };
+type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null; signals: unknown };
 type MemoryRow = { id: string; title: string; start_date: string | null; trip: string | null; grouping: Grouping | null;
   title_confirmed: boolean; trip_confirmed: boolean; included: boolean; theme_tag: string | null };
 
@@ -27,8 +25,9 @@ export async function queueGrouping(tx: Tx, project: string, photos: string | re
 }
 
 export async function newMemory(tx: Tx, project: string, title = "Untitled memory", trip: string | null = null, grouping: Grouping | null = null, theme?: string) {
-  const { rows: [memory] } = await tx.query<{ id: string }>(`INSERT INTO memory(project,position,title,trip,grouping,theme_tag)
-    SELECT $1,coalesce(max(position),0)+1,$2,$3,$4,$5 FROM memory WHERE project=$1 RETURNING id`, [project, title, trip, grouping, theme ?? null]);
+  const { rows: [memory] } = await tx.query<{ id: string }>(`INSERT INTO memory(project,position,title,trip,grouping,theme_tag,pick_count)
+    SELECT p.id,coalesce((SELECT max(position) FROM memory WHERE project=p.id),0)+1,$2,$3,$4,$5,p.pick_count
+    FROM project p WHERE p.id=$1 RETURNING id`, [project, title, trip, grouping, theme ?? null]);
   const accent = Number.parseInt(memory.id.slice(0, 8), 16) % 4;
   await tx.query("UPDATE memory SET accent=$2 WHERE id=$1", [memory.id, accent]);
   return memory.id;
@@ -61,12 +60,10 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean, themesOnl
       OR EXISTS (SELECT 1 FROM memory_asset item JOIN project_asset ordered ON ordered.project=item.project AND ordered.asset=item.asset
         WHERE item.memory=m.id AND ordered.board_position IS NOT NULL)
       OR EXISTS (SELECT 1 FROM stack_override so WHERE so.memory=m.id),false) AS fixed,
-    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector,${vectors ? "analysis.result" : "NULL::jsonb"} AS signals,
-    calendar.name AS inferred_name,calendar.latitude AS inferred_latitude,calendar.longitude AS inferred_longitude
+    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector,${vectors ? "analysis.result" : "NULL::jsonb"} AS signals
     FROM project_asset pa JOIN project p ON p.id=pa.project
     JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN asset_metadata am ON am.asset=a.id
-    LEFT JOIN google_calendar_photo_place calendar ON calendar.asset=a.id AND calendar.owner=a.owner AND calendar.state='matched'
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
     LEFT JOIN memory m ON m.id=ma.memory
     LEFT JOIN memory_trip manual ON manual.id=m.trip AND manual.title_confirmed
@@ -84,10 +81,8 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean, themesOnl
 function asPhoto(row: GroupingRow): MomentPhoto {
   const metadata = normalizeMetadata(row.raw, row.overrides);
   const capture = groupCapture(row.raw, row.overrides);
-  const inferred = row.inferred_latitude !== null && row.inferred_longitude !== null && calendarApplies(row.raw, row.overrides, metadata)
-    ? { latitude: row.inferred_latitude, longitude: row.inferred_longitude } : null;
   return { ...capture, id: row.asset, day: metadata.dateConflict ? "" : capture.day,
-    place: metadata.placeConflict ? null : capture.place ?? inferred, label: metadata.placeConflict ? null : metadata.label ?? (inferred ? row.inferred_name : null),
+    place: metadata.placeConflict ? null : capture.place, label: metadata.placeConflict ? null : metadata.label,
     vector: row.vector ? JSON.parse(row.vector) as number[] : null, subjects: photoTags(row.signals) };
 }
 

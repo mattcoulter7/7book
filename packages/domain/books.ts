@@ -3,23 +3,27 @@ import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
+import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { distanceKm } from "@7book/clustering";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
+import { bookFormats, bookSize, isBookSize, type BookSize } from "../../packages/book/formats";
 import { fontHashes } from "../../packages/book/fonts";
 import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
-import { lockProject, touchBook } from "./memories";
+import { lockProject, setBookPickTarget, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 
 type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder;
-  photo_fit: "fill" | "fit";
+  photo_fit: "fill" | "fit"; pick_count: number; size: BookSize;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
 const focal = z.number().min(0).max(1);
 export const bookAction = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("size"), revision, size: z.custom<BookSize>(isBookSize) }),
   z.object({ op: z.literal("photo_fit"), revision, fit: z.enum(["fill", "fit"]) }),
+  z.object({ op: z.literal("pick_count"), revision, count: z.number().int().min(1).max(7) }),
   z.object({ op: z.literal("map"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_cover"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_closing"), revision, enabled: z.boolean() }),
@@ -29,19 +33,23 @@ export const bookAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("retryExport"), job: id }),
 ]);
 
-export function suggestCover<T extends AssetGeometry & { score: number | null; ratingKind?: string | null; uncertainty?: string | null }>(photos: T[], heroes: (string | null)[]) {
-  const suitability = (p: T) => Math.min(p.width / p.height / (315 / 514), (315 / 514) / (p.width / p.height));
+export function suggestCover<T extends AssetGeometry & { score: number | null; ratingKind?: string | null; uncertainty?: string | null }>(
+  photos: T[], heroes: (string | null)[], size: BookSize = "legacy") {
+  const { width, height } = bookFormats[size];
+  const ratio = width / (height * .8);
+  const suitability = (p: T) => Math.min(p.width / p.height / ratio, ratio / (p.width / p.height));
   const rated = photos.filter((photo) => photo.score !== null).sort((a, b) =>
     b.score! - a.score! || suitability(b) - suitability(a));
   return rated[0] ?? photos.find((photo) => photo.id === heroes.find(Boolean)) ?? photos[0];
 }
 
 async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size
     FROM project p WHERE id=$1 AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND p.archived_at IS NULL
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
+  book.size = bookSize(book.size);
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note"> & { chapter_confirmed: boolean }>(`SELECT
     m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
     trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,CASE WHEN m.note_printable THEN m.context_note END AS note
@@ -73,7 +81,7 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
   const photos = stories.flatMap((story) => story.photos);
-  const suggested = suggestCover(photos, stories.map((memory) => memory.hero));
+  const suggested = suggestCover(photos, stories.map((memory) => memory.hero), book.size);
   const override = photos.find((photo) => photo.id === book.cover_asset);
   const cover = book.include_cover ? (override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y } : suggested) : undefined;
   return { book, stories, photos, cover, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
@@ -81,15 +89,16 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
 
 async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<ReturnType<typeof loadBook>>>, strict: boolean) {
   return layoutBook(book.title, book.revision, stories, book.map, strict, cover, book.map ? await mapRegions() : undefined,
-    { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit });
+    { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit, size: book.size });
 }
 
-export type ExportRecord = { id: string; state: string; issue: string | null; created_at: Date; expires_at: Date; pages: number | null };
+export type ExportRecord = { id: string; state: string; issue: string | null; created_at: Date; expires_at: Date;
+  pages: number | null; size: BookSize | null; pageImages: boolean | null };
 export async function readSharedBook(viewer: string, project: string) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, viewer, project, "view");
-    return data ? { title: data.book.title, pages: (await sceneForBook(data, false)).pages } : null;
+    return data ? sceneForBook(data, false) : null;
   });
 }
 
@@ -105,8 +114,9 @@ export async function readBook(owner: string, project: string, coverOnly = false
       return { ...data, scene, issues: [], warnings: [], manual: false, blocked: false, exports: [], previewHash: undefined };
     }
     const preflight = await checkBook(tx, data);
-    const { rows: exports } = await tx.query<ExportRecord>(`SELECT id,state,issue,created_at,expires_at,(artifact->>'pages')::int AS pages FROM export_job
-      WHERE project=$1 AND owner=$2 AND expires_at>now() ORDER BY created_at DESC LIMIT 15`, [project, owner]);
+    const { rows: exports } = await tx.query<ExportRecord>(`SELECT e.id,e.state,e.issue,e.created_at,e.expires_at,(e.artifact->>'pages')::int AS pages,
+      s.scene->>'format' AS size,(e.artifact->>'pageImages')::boolean AS "pageImages" FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot
+      WHERE e.project=$1 AND e.owner=$2 AND e.expires_at>now() ORDER BY e.created_at DESC LIMIT 15`, [project, owner]);
     return { ...data, ...preflight, exports };
   });
 }
@@ -145,8 +155,18 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
   return transaction(async (tx) => {
     const current = await lockProject(tx, owner, project, data.op !== "export" && data.op !== "retryExport");
     if ("revision" in data && current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "The book changed. Reload the preview and try again.", 409);
+    if (data.op === "size") {
+      await tx.query("UPDATE project SET size=$2 WHERE id=$1", [project, data.size]);
+      await touchBook(tx, project);
+      return;
+    }
     if (data.op === "photo_fit") {
       await tx.query("UPDATE project SET photo_fit=$2 WHERE id=$1", [project, data.fit]);
+      await touchBook(tx, project);
+      return;
+    }
+    if (data.op === "pick_count") {
+      await setBookPickTarget(tx, project, data.count);
       await touchBook(tx, project);
       return;
     }
@@ -178,7 +198,11 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
-    const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion };
+    const { rows: transforms } = await tx.query<{ id: string; visual_transform: PhotoTransform }>(
+      "SELECT id,visual_transform FROM asset WHERE id=ANY($1::uuid[]) AND owner=$2 AND visual_transform IS NOT NULL",
+      [content.photos.map((photo) => photo.id), owner]);
+    const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion,
+      photoTransforms: Object.fromEntries(transforms.map(({ id, visual_transform }) => [id, visual_transform])) };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");
     const { rows: [snapshot] } = await tx.query<{ id: string }>(`INSERT INTO book_snapshot(project,owner,revision,content_hash,scene)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (project,content_hash) DO UPDATE SET content_hash=excluded.content_hash RETURNING id`,

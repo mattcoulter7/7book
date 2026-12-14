@@ -5,6 +5,7 @@ import type { Page } from "playwright";
 import { pool, transaction } from "../packages/db";
 import { editBook, readBook } from "../packages/domain/books";
 import { boardAction, editBoard, readBoard } from "../packages/domain/board";
+import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
 import { authenticate, seed } from "./wave31-fixture";
 
 const evidencePath = ".local/wave31-evidence/release-020";
@@ -65,18 +66,23 @@ export async function verifyRelease020(page: Page) {
   await order([far, near, unknown]);
   await page.screenshot({ path: evidencePath + "/oldest-first.png", animations: "disabled" });
   await sort.press("Enter");
+  await page.route(/\/api\/map$/u, (route) => route.fulfill({ json: {
+    centre: [144.9631, -37.8136], googleMapsBrowserKey: "browser-sdk-fixture",
+  } }));
+  await page.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body:
+    googleMapsFixture({ place: "Melbourne", latitude: -37.8136, longitude: 144.9631 }) }));
+  await page.route("**/api/map?q=Melbourne", (route) => route.fulfill({ json: [
+    { placeLabel: "Melbourne", latitude: -37.8136, longitude: 144.9631 },
+  ] }));
   await page.getByRole("button", { name: "Distance from a place" }).press("Enter");
   const apply = page.getByRole("button", { name: "Sort by distance", exact: true });
   assert.ok(await apply.isDisabled());
-  await page.getByRole("searchbox", { name: "Find a place" }).fill("Melbourne");
-  await page.getByRole("button", { name: "Melbourne", exact: true }).press("Enter");
-  await page.getByRole("button", { name: "Use map centre" }).waitFor({ timeout: 30_000 });
-  const map = page.locator(".maplibregl-canvas");
-  const mapBounds = await map.boundingBox();
-  assert.ok(mapBounds);
-  await map.click({ position: { x: mapBounds.width / 2 + 36, y: mapBounds.height / 2 } });
-  await page.locator(".maplibregl-marker").waitFor();
-  assert.ok(await apply.isEnabled());
+  const find = page.getByRole("combobox", { name: "Find a place" });
+  await find.fill("Melbourne");
+  await page.getByRole("option", { name: /^Melbourne/ }).waitFor();
+  await find.press("Enter");
+  await page.getByText(/^Melbourne ·/).waitFor();
+  await apply.click({ trial: true });
   await page.screenshot({ path: evidencePath + "/distance-picker.png", animations: "disabled" });
   await apply.press("Enter");
   await order([near, far, unknown]);
@@ -128,7 +134,7 @@ export async function verifyRelease020(page: Page) {
   const grip = example(near).getByRole("button", { name: /^Reorder / });
   await grip.focus();
   await page.keyboard.press("Space");
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowDown");
   await order([far, near, unknown]);
   await page.screenshot({ path: evidencePath + "/reorder-held.png" });
   await page.keyboard.press("Enter");

@@ -1,12 +1,12 @@
 export const WIDTH = 720;
 export const HEIGHT = 576;
-export const STYLE = "7book-v3";
+export const STYLE = "7book-v5";
 export const PAPER = "#fff8ee";
 export const INK = "#272238";
 export const ACCENTS = ["#ff795f", "#f7d66b", "#b7b0ed", "#b8ddc9"];
 
 export type Rect = { x: number; y: number; w: number; h: number };
-export type AssetGeometry = { id: string; width: number; height: number; focalX: number; focalY: number; alt: string; note?: string };
+export type AssetGeometry = { id: string; width: number; height: number; focalX: number; focalY: number; alt: string; note?: string; score?: number | null };
 export type PhotoFit = "fill" | "fit";
 export type Story = {
   id: string; title: string; description: string; location: string; dates: string; accent: number;
@@ -22,8 +22,10 @@ export type SceneDot = { x: number; y: number; r: number; color: string };
 export type Page = {
   number: number; side: "left" | "right"; label: string; memory?: string;
   background: string; text: SceneText[]; frames: SceneFrame[]; rectangles: (Rect & { fill: string })[];
+  overlays?: (Rect & { fill: string })[];
   paths?: ScenePath[]; dots?: SceneDot[];
   mapSource?: { version: string; bounds: [number, number, number, number] };
 };
-export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[] };
+export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[];
+  format?: import("./formats").BookSize };
 export type Warning = { page: number; asset: string; ppi: number; level: "note" | "warning" | "strong" };

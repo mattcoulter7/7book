@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rotationSuggestion } from "@7book/contracts/photo-edit";
 import { lock } from "./index";
 import { structuredAI } from "./gateway";
 
@@ -83,6 +84,7 @@ export const assessmentV3 = z.strictObject({
   shotType: editorialSchema.shape.shotType, uncertainty: editorialSchema.shape.uncertainty,
   technicalFlags: editorialSchema.shape.technicalFlags, observation: editorialSchema.shape.observation,
   venueText: z.string().trim().min(1).max(100).nullable().optional(),
+  rotation: rotationSuggestion.nullable().optional(),
   period: z.enum(["morning","day","evening","night","unknown"]),
 });
 const weights = { impact: .3, composition: .25, lightColour: .2, technical: .15, timing: .1 } as const;
@@ -119,6 +121,7 @@ export async function ratePhoto(image: Buffer, legacy = false, signal?: AbortSig
       "Observation describes visible facts only. Period is a suggestion based on light; use unknown without clear evidence. Never infer an exact time or date.",
       "Use one list of short tags for visible subjects, objects, settings, and recognizable activities. Prefer consistent specific terms such as gelato, coffee, or playground when clearly visible. Avoid synonyms and generic tags such as people or outdoors.",
       "For venueText, transcribe a visible business or landmark name only if it clearly identifies the place in the image. Otherwise use null.",
+      "The image has already been corrected for EXIF orientation. Suggest a clockwise rotation of 90, 180, or 270 degrees only when clear visual cues show the displayed photo is upside down or sideways. Use null for ambiguity, deliberate tilts and already upright photos.",
       "Keep the fields concise. Return the schema without a total score.",
     ].join(" "), images, 0, signal);
     const { value, elapsedMs } = response;

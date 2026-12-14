@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { BookError, id } from "@7book/contracts";
+import { BookError, id, revision } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { bookAction, editBook } from "@7book/domain/books";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
-import { assignPhotos, editMemory, editMemorySchema, readMemory } from "@7book/domain/memories";
+import { assignPhotos, editMemory, editMemorySchema, readMemory, readReplacement, replacePrintPhoto, substituteStandout } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
 import { getProject } from "@7book/domain/projects";
 import { editStory, regenerateNames, storyAction } from "@7book/domain/stories";
@@ -11,6 +11,7 @@ import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
+import { decidePhotoReview, photoReview, reviewDecision } from "@7book/domain/photo-review";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -23,6 +24,9 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("book"), input: bookAction }),
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
+  z.object({ type: z.literal("review"), input: reviewDecision }),
+  z.object({ type: z.literal("standout"), input: z.object({ revision, asset: id, memory: id, replace: id }) }),
+  z.object({ type: z.literal("replacePhoto"), input: z.object({ revision, transfer: id, asset: id }) }),
   z.object({ type: z.literal("textFit"), memory: id, input: z.object({
     title: z.string().max(1120), description: z.string().max(9600), location: z.string().max(1600),
     start: z.iso.date().nullable(), end: z.iso.date().nullable(), picks: z.number().int().min(0).max(7),
@@ -43,6 +47,15 @@ export async function GET(request: Request, { params }: Context) {
     const project = id.parse((await params).id);
     const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
+    if (query.has("replacement")) {
+      if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      return Response.json(await readReplacement(user.id, id.parse(query.get("replacement"))), { headers: { "cache-control": "private, no-store" } });
+    }
+    if (query.has("review")) {
+      const after = id.optional().parse(query.get("after") ?? undefined);
+      const prefer = id.optional().parse(query.get("prefer") ?? undefined);
+      return Response.json(await photoReview(user.id, project, after, prefer), { headers: { "cache-control": "private, no-store" } });
+    }
     const memory = query.get("memory");
     if (memory) {
       const result = await readMemory(user.id, project, id.parse(memory), !own);
@@ -74,6 +87,18 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "replacePhoto") {
+      await replacePrintPhoto(user.id, project, data.input);
+      return Response.json({ saved: true });
+    }
+    if (data.type === "standout") {
+      await substituteStandout(user.id, project, data.input);
+      return Response.json({ saved: true });
+    }
+    if (data.type === "review") {
+      await decidePhotoReview(user.id, project, data.input);
+      return Response.json({ saved: true });
+    }
     if (data.type === "sharing") return Response.json(await editSharing(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));
     if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });

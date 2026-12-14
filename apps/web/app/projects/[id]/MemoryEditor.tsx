@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookOpen, Check, Crop, Layers, Pin, Star } from "lucide-react";
+import { BookOpen, Check, Layers, Pin, Scan, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
-import { diversityWeights, pickWeights } from "@7book/selection/pick-weights";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { PhotoScore } from "../../PhotoScore";
+import { PhotoMap } from "../../PhotoMap";
 import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
@@ -19,7 +20,7 @@ import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion"
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 type Picks = { picks: Pick[]; hero: string | null };
 type Pending = Picks & { revision: number; selectionRevision: number; membershipRevision: number; stackRevision: number };
-const percent = (value: number) => (value * 100).toFixed(2).replace(/\.?0+$/u, "") + "%";
+const points = (value: number) => (value * 100).toFixed(1);
 
 function usePicks(project: string, detail: Detail) {
   const router = useRouter();
@@ -103,14 +104,18 @@ function usePicks(project: string, detail: Detail) {
     discard: () => { queue.current = null; setPending(null); setError(""); sessionStorage.removeItem(key); } };
 }
 
-export function MemoryEditor({ project, initial, memories, returnPage, collaborator }: {
+export function MemoryEditor({ project, initial, memories, returnPage, collaborator, initialPhoto }: {
   project: string; initial: Detail; memories: Awaited<ReturnType<typeof listMemories>>["memories"]; returnPage?: string; collaborator?: boolean;
+  initialPhoto?: string;
 }) {
   const { memory, photos, suggestion } = initial;
+  const router = useRouter();
+  const [showAllScores, setShowAllScores] = useState(false);
   const editing = usePicks(project, initial);
   const { selection, change } = editing;
   const [replacement, setReplacement] = useState<string | null>(null);
-  const [viewing, setViewing] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<string | null>(() => photos.some((photo) => photo.id === initialPhoto) ? initialPhoto! : null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [stack, setStack] = useState<string | null>(null);
@@ -139,7 +144,8 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const viewIndex = viewOrder.findIndex(({ id }) => id === viewing);
   const viewed = viewOrder[viewIndex];
   const cropFrame = !editing.pending && initial.cropFrames.find((frame) => frame.asset === viewed?.id);
-  const stackRepresentatives = new Set([...Map.groupBy(arranged, (photo) => photo.stack).values()].map((group) => group[0].id));
+  const stackRepresentatives = new Set([...Map.groupBy(arranged, (photo) => photo.stack).values()]
+    .map((group) => (group.find((photo) => photo.stackKey) ?? group[0]).id));
   const comparePhoto = photos.find(({ id }) => id === compare);
   const againstPhoto = photos.find(({ id }) => id === against);
   const suggested = suggestion.picks.some((item) => !selectedIds.has(item.asset));
@@ -225,20 +231,20 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
     </section>
     <section className="workspace-section memory-curation" aria-label="Photo picks">
       <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{selection.picks.length}/{memory.pick_count} picked</small></h2>
-        <label>Photos per spread <select value={memory.pick_count} disabled={busyEdit} onChange={(event) => {
-          const count = Number(event.currentTarget.value);
-          edit({ op: "pickCount", revision: memory.revision, count }, "Photo count updated.");
-        }}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1}>{index + 1}</option>)}</select></label>
         {editing.saving && <small role="status">Saving picks…</small>}
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
       </div>
       {!!photos.length && <PhotoSearch project={project} memory={memory.id} ready shared={collaborator} version={memory.revision}
         visibleCount={matches ? candidates.length : undefined} onChange={setMatches} />}
-      <SimilarityView assets={(searchPhotos ?? photos).map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
-        photos={(searchPhotos ?? photos).map(({ id, assessment, legacy }) => ({ id, member: memory.id,
-          score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
-        openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
+      <div className="photo-view-tools">
+        {!collaborator && <PhotoMap project={project} memory={memory.id} assets={(searchPhotos ?? photos).map(({ id }) => id)}
+          openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />}
+        <SimilarityView assets={(searchPhotos ?? photos).map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
+          photos={(searchPhotos ?? photos).map(({ id, assessment, legacy }) => ({ id, member: memory.id,
+            score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
+          openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
+      </div>
       {editing.error && <div role="alert" className="photo-actions">
         {editing.error}<button className="quiet" onClick={editing.retry}>Try again</button><button className="quiet" onClick={editing.discard}>Discard local picks</button>
       </div>}
@@ -248,15 +254,43 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
           : <button className="quiet" disabled={busyEdit} onClick={() => include(undo.included, undo.revision)}>Undo</button>)}
       </div>}
       {!!suggestion.picks.length && <details><summary>{editing.accepted && suggested ? "Review suggested picks" : "How picks are suggested"}</summary>
-        <p>7book scores one photo at a time. Each new pick changes which photos would add the most to the spread. Pinned photos stay, and similar shots share one slot.</p>
-        <dl className="pick-weight-list">
-          <div><dt>How photos compare in this memory</dt><dd>{percent(pickWeights.relevance * pickWeights.comparison)}</dd></div>
-          <div><dt>Individual photo assessment</dt><dd>{percent(pickWeights.relevance * pickWeights.assessedPhoto)}</dd></div>
-          <div><dt>Visual variety, people and subjects</dt><dd>{percent(pickWeights.diversity)}</dd></div>
-          <div><dt>Mix of wide shots, close-ups and other views</dt><dd>{percent(pickWeights.shotType)}</dd></div>
-          <div><dt>Coverage across capture times</dt><dd>{percent(pickWeights.captureTime)}</dd></div>
-        </dl>
-        <p>When the information is available, variety weighs appearance at {percent(diversityWeights.visual)}, people at {percent(diversityWeights.people)}, and subjects at {percent(diversityWeights.tags)}. Appearance fills in for missing details. While comparisons run, the individual assessment carries {percent(pickWeights.relevance)}.</p>
+        <p>Each score shows the points that photo earned when it was suggested. Variety is measured against the earlier picks in that round.</p>
+        {suggestion.comparison ? <details className="comparison-ballots">
+          <summary>Photo comparison order</summary>
+          {suggestion.comparison.ballots.length ? suggestion.comparison.ballots.map((ballot, index, ballots) =>
+            <details key={index}><summary>{index === ballots.length - 1 ? "Final comparison" : `Comparison group ${index + 1}`}</summary>
+              {[ballot.forward, ballot.reverse].map((order, pass) => <div key={pass}>
+                <p>Pass {pass + 1}, highest to lowest</p>
+                <PhotoStrip compact>{order.map((asset, rank) => <button type="button" className="suggestion-photo cover-option" key={asset}
+                  aria-label={`Open comparison rank ${rank + 1}`} onClick={() => setViewing(asset)}>
+                  <img src={`/api/photos/${asset}/thumbnail`} alt="" loading="lazy" /><span className="tile-score">{rank + 1}</span>
+                </button>)}</PhotoStrip>
+              </div>)}
+            </details>) : <p>This comparison was saved before individual passes were recorded.</p>}
+          <ol>{Object.entries(suggestion.comparison.scores).sort((a, b) => b[1] - a[1]).map(([asset, score]) =>
+            <li key={asset}><button type="button" className="quiet comparison-result" onClick={() => setViewing(asset)}>
+              <img src={`/api/photos/${asset}/thumbnail`} alt="" loading="lazy" /> {points(score)}/100 comparison score
+            </button></li>)}</ol>
+        </details> : <p>The individual assessment supplies the quality points while a comparison is unavailable.</p>}
+        <div className="pick-calculations">
+          {Object.entries(suggestion.calculations).filter(([, result]) => result.included || showAllScores)
+            .sort(([, left], [, right]) => Number(right.included) - Number(left.included) || left.round - right.round || right.total - left.total)
+            .map(([asset, result]) => <details key={asset}>
+              <summary className="pick-calculation"><img src={`/api/photos/${asset}/thumbnail`} alt="" loading="lazy" />
+                <span>{result.included ? `Suggested in round ${result.round}` : `Considered in round ${result.round}`}</span>
+                <strong>{points(result.total)} points</strong></summary>
+              <dl className="pick-weight-list">
+                <div><dt>Memory comparison</dt><dd>{points(result.comparison)}</dd></div>
+                <div><dt>7book assessment</dt><dd>{points(result.assessment)}</dd></div>
+                <div><dt>Visual variety, people and subjects</dt><dd>{points(result.variety)}</dd></div>
+                <div><dt>Shot types</dt><dd>{points(result.shot)}</dd></div>
+                <div><dt>Capture times</dt><dd>{points(result.time)}</dd></div>
+              </dl>
+              <button type="button" className="quiet" onClick={() => setViewing(asset)}>Open photo</button>
+            </details>)}
+        </div>
+        {Object.values(suggestion.calculations).some((result) => !result.included) && <button className="quiet" type="button"
+          onClick={() => setShowAllScores(!showAllScores)} aria-expanded={showAllScores}>{showAllScores ? "Hide other photos" : "Show other photos considered"}</button>}
         {editing.accepted && suggested && <>
           <p>{suggestion.picks.length} suggested photos. Pinned photos stay in your picks.</p>
           <PhotoStrip>{suggestion.picks.map((item) => {
@@ -293,6 +327,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
             }}>
               <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading="lazy" decoding="async" />
             </button>
+            <PhotoScore score={photo.assessment?.score ?? photo.legacy?.score} />
             {!photo.excluded && <button className={"check-circle tile-select" + (pick ? " current-pick" : "")} aria-pressed={Boolean(pick)}
               aria-label={pick ? "Remove pick" : "Pick photo"} title={pick ? "Remove pick" : "Pick photo"} onClick={() => choose(photo)}><Check size={16} /></button>}
             {pick?.pinned && <span className="tile-badge tile-keeper" role="img" aria-label="Pinned" title="Pinned"><Pin size={15} /></span>}
@@ -331,7 +366,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
           <button className="icon-button" aria-pressed={selection.hero === viewed.id} aria-label="Feature photo" title="Feature photo"
             onClick={() => change(selection.picks, viewed.id)}><Star size={21} /></button>
           {cropFrame && <button className="icon-button" aria-expanded={cropping === viewed.id} aria-label="Adjust book crop" title="Adjust book crop"
-            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Crop size={20} /></button>}
+            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Scan size={20} /></button>}
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}
@@ -349,11 +384,22 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
           aria-label={"View " + photo.name} aria-pressed={viewed.id === photo.id} onClick={() => setViewing(photo.id)}>
           <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading="lazy" />
         </button>)}</PhotoStrip>
-        {!selectedIds.has(viewed.id) && !viewed.excluded && <button className="quiet" onClick={() => { choose(viewed); setStack(null); setViewing(null); }}>Choose keeper</button>}
+        {!viewed.excluded && !viewed.stackKey && <button type="button" className="quiet" disabled={busyEdit}
+          onClick={() => edit({ op: "stackKey", revision: memory.revision, asset: viewed.id }, "Key photo updated.")}>Make key photo</button>}
+        {viewed.stackKey && <span>Key photo</span>}
         <button className="quiet" disabled={busyEdit} onClick={() => edit({ op: "stackGroup", revision: memory.revision, asset: viewed.id, destination: null },
           "Photo moved out of the stack.", () => setStack(null))}>Split out</button>
       </div>}
       {notice && <span className="sr-only" role="status">{notice}</span>}
     </PhotoLightbox>}
+    {!collaborator && <details className="memory-delete"><summary>Manage memory</summary>
+      {confirmDelete ? <div className="photo-actions" role="group" aria-label="Confirm memory deletion">
+        <p>This removes the memory and its spread. Its photos will move to Unsorted.</p>
+        <button type="button" disabled={busyEdit} onClick={() => edit({ op: "delete", revision: memory.revision }, "Memory deleted.",
+          () => router.replace(path + "?view=memories"))}>Delete memory</button>
+        <button type="button" className="quiet" disabled={busyEdit} onClick={() => setConfirmDelete(false)}>Cancel</button>
+        {error && <p role="alert">{error}</p>}
+      </div> : <button type="button" className="quiet" onClick={() => setConfirmDelete(true)}>Delete memory</button>}
+    </details>}
   </div>;
 }

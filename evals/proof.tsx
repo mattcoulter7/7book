@@ -38,9 +38,8 @@ async function proof() {
   const scene = layoutBook("Postcards from the coast", 1, stories, true, true, photos[includeApollo ? 0 : 1]);
   for (const story of stories) {
     const spread = scene.pages.filter((page) => page.memory === story.id);
-    assert.deepEqual(spread.map((page) => page.side), ["left", "right"]);
-    assert.deepEqual(spread.flatMap((page) => page.frames.map((frame) => frame.asset)).sort(),
-      story.photos.map((photo) => photo.id).sort());
+    assert.ok(spread.length > 0);
+    assert.deepEqual(spread.flatMap((page) => page.frames.map((frame) => frame.asset)), story.photos.map((photo) => photo.id));
   }
 
   const sources = new Map(await Promise.all(photos.map(async ({ id }) => [

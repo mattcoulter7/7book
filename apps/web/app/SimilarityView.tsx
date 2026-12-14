@@ -45,12 +45,14 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   }])), [placed, camera]);
   const circleCenter = center ?? viewportCenter;
   const origin = placed.positions.get(active ?? "") ?? { x: circleCenter.x * size.width, y: circleCenter.y * size.height };
-  const range = Math.max(0, Math.min(size.width, size.height) - placed.markerSize - 12) * radius / 100;
-  const nearby = points.map((point) => {
+  const distances = points.map((point) => {
     const position = placed.positions.get(point.id);
     const distance = position ? Math.hypot(position.x - origin.x, position.y - origin.y) : Infinity;
     return { point, distance };
-  }).filter(({ distance }) => distance <= range).sort((a, b) => a.distance - b.distance).map(({ point }) => point);
+  });
+  const extent = distances.reduce((maximum, { distance }) => Number.isFinite(distance) ? Math.max(maximum, distance) : maximum, 0);
+  const range = extent * radius / 100;
+  const nearby = distances.filter(({ distance }) => distance <= range).sort((a, b) => a.distance - b.distance).map(({ point }) => point);
   const nearbyKey = nearby.map(({ id }) => id).join(",");
   const nearbyIds = new Set(nearby.map(({ id }) => id));
   const focused = active ?? nearby[0]?.id ?? defaultAnchor;
@@ -131,7 +133,7 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   return <>
     <p id={diagramHint}>{points.length} {points.length === 1 ? "photo" : "photos"} on the map{plot.comparable > points.length
       ? ` · Sample of ${plot.comparable} comparable photos` : ""}. Drag or use arrow keys to pan. Scroll or pinch to zoom. Select a spot to explore nearby photos.</p>
-    <div className="similarity-plot" ref={chart} tabIndex={0} aria-describedby={diagramHint} role="group" aria-label="Photos on the map"
+    <div className="similarity-map-shell"><div className="similarity-plot" ref={chart} tabIndex={0} aria-describedby={diagramHint} role="group" aria-label="Photos on the map"
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         const direction = directions[event.key];
@@ -210,20 +212,20 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
         </button>;
       })}
     </div>
+    <div className="similarity-map-zoom photo-actions" role="group" aria-label="Map zoom">
+      <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={camera.scale >= 8} onClick={() => zoom(1.4)}><Plus size={18} /></button>
+      <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={camera.scale <= 1} onClick={() => zoom(1 / 1.4)}><Minus size={18} /></button>
+      <button type="button" className="icon-button" aria-label="Reset map view" title="Reset map view" onClick={() => setCamera(initialCamera)}><Home size={18} /></button>
+    </div></div>
     <div className="similarity-legend" aria-label="Map legend">
       <span>Lower score <span className="similarity-heat" aria-hidden="true" /> Higher score</span>
       <span><span className="similarity-unrated" aria-hidden="true" /> Unrated</span>
       {inBook && <><span><Check size={14} aria-hidden="true" /> Picked</span><span><Circle size={12} aria-hidden="true" /> Not picked</span></>}
     </div>
     <div className="similarity-controls">
-      <div className="photo-actions" role="group" aria-label="Map zoom">
-        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={camera.scale <= 1} onClick={() => zoom(1 / 1.4)}><Minus size={18} /></button>
-        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={camera.scale >= 8} onClick={() => zoom(1.4)}><Plus size={18} /></button>
-        <button type="button" className="icon-button" aria-label="Reset map view" title="Reset map view" onClick={() => setCamera(initialCamera)}><Home size={18} /></button>
-      </div>
       <div className="similarity-range">
         <label htmlFor={radiusLabel}>Selection radius</label>
-        <input id={radiusLabel} type="range" min="5" max="150" value={radius} onChange={(event) => setRadius(event.currentTarget.valueAsNumber)} />
+        <input id={radiusLabel} type="range" min="1" max="100" value={radius} onChange={(event) => setRadius(event.currentTarget.valueAsNumber)} />
       </div>
       <span role="status">{nearby.length} nearby {nearby.length === 1 ? "photo" : "photos"}</span>
       {onFilter && <button type="button" className="quiet" aria-pressed={filtered} onClick={() => setFiltered(!filtered)}>

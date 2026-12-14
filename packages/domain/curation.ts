@@ -102,8 +102,9 @@ export async function runCuration(task: IngestionTask, signal: AbortSignal) {
     const current = await tx.query(`SELECT 1 FROM memory WHERE id=$1 AND project=$2 AND included AND automatic_picks FOR UPDATE`, [memory, project]);
     if (!await lockIngestionTask(tx, task)) return;
     if (locked.rowCount && current.rowCount && (await curationInput(tx, memory)).snapshot === snapshot) {
-      await tx.query(`INSERT INTO memory_curation(memory,snapshot,scores) VALUES ($1,$2,$3)
-        ON CONFLICT (memory) DO UPDATE SET snapshot=excluded.snapshot,scores=excluded.scores`, [memory, snapshot, Object.fromEntries(scores)]);
+      await tx.query(`INSERT INTO memory_curation(memory,snapshot,scores,ballots) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (memory) DO UPDATE SET snapshot=excluded.snapshot,scores=excluded.scores,ballots=excluded.ballots`,
+      [memory, snapshot, Object.fromEntries(scores), JSON.stringify([...ballots, spread])]);
       await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE id=$1", [memory]);
     }
     await finishIngestionTask(tx, task);

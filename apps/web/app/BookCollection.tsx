@@ -8,9 +8,10 @@ import { emptySelection, extendSelection, selectedIds, toggleSelection } from "@
 import type { listProjects } from "@7book/domain/projects";
 import { PrintPage } from "../../../packages/book/PrintPage";
 import type { Page } from "../../../packages/book/types";
+import type { BookDimensions } from "../../../packages/book/formats";
 import { changeSelectedBooks } from "./actions";
 
-type Card = { project: Awaited<ReturnType<typeof listProjects>>[number]; cover?: Page };
+type Card = { project: Awaited<ReturnType<typeof listProjects>>[number]; cover?: { page: Page; dimensions: BookDimensions } };
 type ArchiveChange = { id: string; revision: number }[];
 
 export function BookCollection({ cards }: { cards: Card[] }) {
@@ -68,7 +69,7 @@ export function BookCollection({ cards }: { cards: Card[] }) {
         }} onKeyDown={(event) => {
           if (event.key === " ") { event.preventDefault(); toggle(project.id, event.shiftKey); }
         }}>
-          {cover ? <span className="cover"><PrintPage page={cover} source={(asset) => `/api/photos/${asset}/thumbnail`} /></span>
+          {cover ? <span className="cover"><PrintPage page={cover.page} dimensions={cover.dimensions} source={(asset) => `/api/photos/${asset}/thumbnail`} /></span>
             : <span className="cover empty-book-cover" aria-hidden="true">{project.title}</span>}
           <strong>{project.title}</strong>
           <span className="counts">{project.memories} {project.memories === 1 ? "memory" : "memories"} · {project.photos} {project.photos === 1 ? "photo" : "photos"}</span>

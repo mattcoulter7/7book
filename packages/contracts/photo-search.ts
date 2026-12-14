@@ -14,11 +14,17 @@ export type SearchBoundary = z.infer<typeof searchBoundary>;
 const searchArea = z.object({ latitude, longitude, radius: z.number().min(.1).max(1000), boundary: searchBoundary.optional() });
 export type SearchArea = z.infer<typeof searchArea>;
 
-const searchFacet = z.object({ kind: z.enum(["tag", "person", "place", "date"]), label: z.string().trim().min(1).max(140) });
+const searchFacet = z.object({
+  kind: z.enum(["tag", "person", "place", "date"]), label: z.string().trim().min(1).max(140),
+  personKey: z.string().min(1).max(150).optional(),
+}).refine((facet) => !facet.personKey || facet.kind === "person");
 export type SearchFacet = z.infer<typeof searchFacet>;
+export type PhotoPersonOption = { label: string; personKey: string; importedLabel?: string };
 export const photoSearch = z.object({
   project: id.optional(), memory: id.optional(), reuse: z.boolean().optional(), details: z.boolean().optional(), ready: z.boolean().optional(),
   text: z.string().trim().max(160), visual: z.boolean().optional(),
-  facets: z.array(searchFacet).max(12), area: searchArea.optional(),
-}).refine((input) => (!input.memory || input.project) && (!input.reuse || input.project && !input.memory));
+  facets: z.array(searchFacet).max(12), area: searchArea.optional(), peopleMode: z.enum(["include", "only"]).optional(),
+  me: z.boolean().optional(), sharedLibrary: z.boolean().optional(),
+}).refine((input) => (!input.memory || input.project) && (!input.reuse || input.project && !input.memory)
+  && (!input.sharedLibrary || !input.project));
 export type PhotoSearch = z.infer<typeof photoSearch>;

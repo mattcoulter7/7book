@@ -3,6 +3,7 @@ import { pool, transaction, type Tx } from "@7book/db";
 import { purgePrivateObject } from "@7book/storage";
 import { hosted, lockBilling, settleCredit } from "./credits";
 import { notify } from "./notifications";
+import { detachBookPhotos } from "./photo-removal";
 
 const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project
   WHERE pa.asset=a.id AND pa.included AND NOT p.library_import)
@@ -12,13 +13,20 @@ const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=
 export async function trashLibraryPhotos(owner: string, input: string[]) {
   const assets = [...new Set(input)].sort();
   return transaction(async (tx) => {
-    const { rows } = await tx.query<{ id: string; retained: boolean }>(`SELECT a.id,(${retained}) AS retained FROM asset a
+    const { rows: books } = await tx.query<{ id: string }>(`SELECT id FROM project p WHERE owner=$1 AND NOT library_import
+      AND (cover_asset=ANY($2::uuid[]) OR EXISTS (
+        SELECT 1 FROM project_asset WHERE project=p.id AND included AND asset=ANY($2::uuid[]))) ORDER BY id FOR UPDATE`, [owner, assets]);
+    const projectIds = books.map(({ id }) => id);
+    const { rows } = await tx.query<{ id: string }>(`SELECT a.id FROM asset a
       WHERE owner=$1 AND id=ANY($2::uuid[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`, [owner, assets]);
     if (rows.length !== assets.length) throw new BookError("PHOTO_UNAVAILABLE", "Some photos are no longer available.", 409);
-    const protectedPhotos = await tx.query(`SELECT 1 FROM asset a WHERE owner=$1 AND id=ANY($2::uuid[]) AND (${retained}) LIMIT 1`, [owner, assets]);
-    if (rows.some((row) => row.retained) || protectedPhotos.rowCount) {
-      throw new BookError("PHOTO_IN_BOOK", "Some photos are still used in a book or a saved export.", 409);
+    const changedBooks = await tx.query(`SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND NOT p.library_import
+      WHERE pa.owner=$1 AND pa.asset=ANY($2::uuid[]) AND pa.included AND NOT (p.id=ANY($3::uuid[])) LIMIT 1`,
+    [owner, assets, projectIds]);
+    if (changedBooks.rowCount) {
+      throw new BookError("BOOK_CHANGED", "A photo was just added to another book. Review the removal again.", 409);
     }
+    if (projectIds.length) await detachBookPhotos(tx, projectIds, assets);
     await tx.query("UPDATE asset SET deleted_at=transaction_timestamp() WHERE id=ANY($1::uuid[])", [assets]);
     const { rows: [change] } = await tx.query<{ id: string }>(`INSERT INTO library_removal(owner,assets,removed_at)
       VALUES ($1,$2,transaction_timestamp()) RETURNING id`, [owner, assets]);
@@ -71,7 +79,8 @@ export async function clearPendingPurge(tx: Tx, owner: string, sha256: string) {
     for (const photo of requests.rows) await settleCredit(tx, owner, photo.reservation, false);
   }
   const { rows: derivatives } = await tx.query<{ storage_key: string }>(`SELECT DISTINCT d.storage_key FROM asset_derivative d WHERE d.asset=$1
-    AND NOT EXISTS (SELECT 1 FROM asset_derivative other WHERE other.storage_key=d.storage_key AND other.asset<>d.asset)`, [asset.id]);
+    AND NOT EXISTS (SELECT 1 FROM asset_derivative other WHERE other.storage_key=d.storage_key AND other.asset<>d.asset)
+    UNION SELECT storage_key FROM generated_print_photo WHERE asset=$1`, [asset.id]);
   for (const { storage_key } of derivatives) await purgePrivateObject(storage_key);
   const shared = await tx.query("SELECT 1 FROM asset WHERE original_key=$1 AND id<>$2 LIMIT 1", [asset.original_key, asset.id]);
   if (!shared.rowCount) await purgePrivateObject(asset.original_key);

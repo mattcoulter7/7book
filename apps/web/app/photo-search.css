@@ -1,11 +1,20 @@
 .photo-search { display: grid; justify-items: start; gap: 8px; width: 100%; margin-block: 8px; }
 .photo-search > [id] { width: min(100%, 40rem); }
-.photo-search-compact { display: contents; }
-.photo-search-compact > [id] { flex-basis: 100%; }
+.photo-search-compact { width: min(100%, 15rem); margin: 0; }
+.photo-search-compact:focus-within { width: min(100%, 21rem); }
 .photo-search-trigger, .photo-search-chips button, .photo-search-actions button { display: inline-flex; align-items: center; gap: 6px; }
 .photo-search-panel { display: grid; gap: 8px; min-width: 0; }
 .photo-search-entry { display: flex; align-items: center; gap: 6px; }
 .photo-search-entry input { width: 100%; min-width: 0; }
+.photo-search-entry > svg { flex: none; }
+.photo-search-filters { position: relative; flex: none; }
+.photo-search-filters > summary { display: flex; align-items: center; justify-content: center; gap: 4px; width: 44px; height: 44px; cursor: pointer; }
+.photo-search-filters > summary::-webkit-details-marker { display: none; }
+.photo-search-filter-panel { position: absolute; z-index: 6; top: 100%; right: 0; width: min(17rem, calc(100vw - 4rem)); background: var(--paper); border: 1px solid var(--ink); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+.photo-search-filter-panel label { display: grid; gap: 4px; }
+.photo-search-people { max-height: 12rem; overflow: auto; }
+.photo-search-people label { display: flex; align-items: center; min-height: 32px; }
+.photo-search-people input[type=checkbox] { width: auto; min-height: auto; }
 .photo-search-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .photo-search-chips button { text-align: start; max-width: 100%; overflow-wrap: anywhere; }
 .photo-search-chips small { font-weight: normal; }

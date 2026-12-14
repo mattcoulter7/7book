@@ -2,12 +2,11 @@ import { buffer } from "node:stream/consumers";
 import { lock } from "@7book/ai";
 import { normalizeMetadata, type Place, type RawMetadata } from "@7book/clustering/metadata";
 import { distanceKm } from "@7book/clustering";
-import { pool, transaction } from "@7book/db";
+import { pool } from "@7book/db";
 import { readBlob } from "@7book/storage";
 import { calendarCandidates, calendarWindow, corroborateCalendarPlace, expectedScene, sameVenue } from "./calendar-place-evidence";
 import { calendarEvents, googleCalendarEnabled, type CalendarConnection } from "./google-calendar";
 import { hosted } from "./credits";
-import { queueGrouping } from "./memory-grouping";
 import { searchPhotoPlaces } from "./photo-place";
 
 type Ticket = CalendarConnection & { asset: string; lease: string; raw: RawMetadata; image: string; sign: string | null };
@@ -106,18 +105,10 @@ export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
   catch (error) { if (combined.aborted) return; throw error; }
   finally { clearInterval(watch); }
   if (combined.aborted) return;
-  await transaction(async (tx) => {
-    const { rowCount } = await tx.query(`UPDATE google_calendar_photo_place SET lease=NULL,checked_at=now(),
+  await pool.query(`UPDATE google_calendar_photo_place SET lease=NULL,checked_at=now(),
       state=$4,name=$5,latitude=$6,longitude=$7,regions=$8
       WHERE asset=$1 AND connection=$2 AND lease=$3 AND NOT EXISTS(
         SELECT 1 FROM account_data_request WHERE owner=$9 AND kind='close' AND state='requested')`,
     [ticket.asset, ticket.connection, ticket.lease, result?.state ?? "none", result?.name ?? null,
       result?.point?.latitude ?? null, result?.point?.longitude ?? null, JSON.stringify(result?.regions ?? []), ticket.owner]);
-    if (!rowCount || result?.state !== "matched") return;
-    const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
-      WHERE pa.asset=$1 AND pa.included AND p.archived_at IS NULL AND NOT p.library_import`, [ticket.asset]);
-    for (const book of books) await queueGrouping(tx, book.project, ticket.asset);
-    await tx.query(`UPDATE memory m SET automatic_title_attempted=false WHERE NOT m.title_manual AND m.title='Untitled memory'
-      AND EXISTS (SELECT 1 FROM memory_asset WHERE memory=m.id AND asset=$1)`, [ticket.asset]);
-  });
 }

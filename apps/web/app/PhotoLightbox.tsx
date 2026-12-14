@@ -1,10 +1,14 @@
 "use client";
 
-import { CalendarDays, ChevronLeft, ChevronRight, ImageOff, Info, MapPin, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Crop, ImageOff, Info, MapPin, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { inspectAsset } from "@7book/domain/account-gallery";
+import { photoTags } from "@7book/ai/photo-tags";
+import { rotationSuggestion } from "@7book/contracts/photo-edit";
 import { PhotoNote } from "./PhotoNote";
 import { PlacePicker } from "./PlacePicker";
+import { ImageEdit } from "./ImageEdit";
 
 const formatDay = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const dateLabel = (day: string) => formatDay.format(new Date(day + "T12:00:00Z"));
@@ -32,6 +36,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   collaborator?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const router = useRouter();
   const flushNote = useRef<(() => Promise<boolean>) | null>(null);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const [loadedDetail, setDetail] = useState<{ asset: string; value: Detail }>();
@@ -41,19 +46,25 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [saving, setSaving] = useState(false);
   const [issue, setIssue] = useState("");
   const [version, setVersion] = useState(0);
+  const [imageEdit, setImageEdit] = useState<{ asset: string; suggested?: 90 | 180 | 270 }>();
+  const [googlePlace, setGooglePlace] = useState<{ asset: string; value: string }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;
   const panel = openPanel?.asset === asset ? openPanel.type : null;
   const metadata = detail?.metadata;
   const rating = detail?.rating;
+  const tags = photoTags(rating);
+  const rotation = rotationSuggestion.safeParse(rating?.rotation);
   const calendar = detail?.calendar;
-  const grade = score ?? (typeof rating?.score === "number" ? rating.score : null);
+  const grade = detail ? typeof rating?.score === "number" ? rating.score : null : score;
+  const editingImage = imageEdit?.asset === asset && detail?.width && detail.height;
   const day = metadata?.localDate ?? date;
   const when = day ? dateLabel(day) : metadata?.dateRange
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
+  const livePlace = googlePlace?.asset === asset ? googlePlace.value : "";
   const where = metadata
-    ? metadata.label || (calendar?.state === "matched" ? `${calendar.name} · Calendar match` : metadata.place ? "Camera location available"
+    ? livePlace || metadata.label || (metadata.place ? "Camera location available"
       : calendar ? "Place suggested from Calendar" : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
 
@@ -83,6 +94,21 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       }).catch(() => { if (!controller.signal.aborted) setIssue("Could not load photo information."); });
     return () => controller.abort();
   }, [asset, project, version, collaborator]);
+  useEffect(() => {
+    setGooglePlace(undefined);
+    if (collaborator || !metadata?.googlePlaceId) return;
+    const abort = new AbortController();
+    void (async () => {
+      const response = await fetch("/api/map", { signal: abort.signal });
+      if (!response.ok) return;
+      const { googleMapsBrowserKey } = await response.json();
+      if (!googleMapsBrowserKey || abort.signal.aborted) return;
+      const { googlePlaceLabel } = await import("./google-place-map");
+      const value = await googlePlaceLabel(googleMapsBrowserKey, undefined, metadata.googlePlaceId ?? undefined);
+      if (value && !abort.signal.aborted) setGooglePlace({ asset, value });
+    })().catch(() => {});
+    return () => abort.abort();
+  }, [asset, metadata, collaborator]);
   async function correct(fields: Record<string, unknown>) {
     if (pending.current) return;
     pending.current = true;
@@ -112,7 +138,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
 
   return <dialog ref={dialog} className="lightbox" aria-label="Photo viewer" onCancel={(event) => {
     event.preventDefault();
-    if (panel && !saving) dismissPanel(); else navigate(close);
+    if (editingImage) setImageEdit(undefined);
+    else if (panel && !saving) dismissPanel(); else navigate(close);
   }}
     onClick={(event) => { if (event.target === event.currentTarget) navigate(close); }} onKeyDown={(event) => {
       if (event.key === "Escape" && panel) {
@@ -121,7 +148,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         if (!saving) dismissPanel();
         return;
       }
-      if (panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
+      if (editingImage || panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
       if (event.key === "ArrowLeft" && previous) { event.preventDefault(); navigate(previous); }
       if (event.key === "ArrowRight" && next) { event.preventDefault(); navigate(next); }
     }}>
@@ -130,29 +157,40 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         onPointerUp={(event) => {
           if (event.pointerType === "touch") { event.preventDefault(); requestAnimationFrame(() => navigate(close)); }
         }} autoFocus><X size={21} /></button>
-      <div className="lightbox-frame" onTouchStart={(event) => {
-        if (frameContent) return;
+    <div className="lightbox-frame" onTouchStart={(event) => {
+        if (frameContent || editingImage) return;
         const point = event.touches[0]; swipe.current = { x: point.clientX, y: point.clientY };
       }} onTouchEnd={(event) => {
-        if (frameContent) return;
+        if (frameContent || editingImage) return;
         const start = swipe.current; swipe.current = null;
         const point = event.changedTouches[0];
         if (!start || Math.abs(point.clientY - start.y) > 45) return;
         if (point.clientX - start.x > 55 && previous) navigate(previous);
         if (point.clientX - start.x < -55 && next) navigate(next);
       }}>
-        {frameContent ?? (available ? <FullPhoto key={asset} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
-        {!frameContent && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
-        {!frameContent && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
+        {editingImage && detail ? <ImageEdit key={asset} asset={asset} width={detail.width!} height={detail.height!} revision={detail.visual_revision}
+          edited={Boolean(detail.visual_transform)} suggestedTurn={imageEdit.suggested} close={() => setImageEdit(undefined)} saved={() => {
+            setImageEdit(undefined); setVersion((value) => value + 1); router.refresh();
+          }} /> : frameContent ?? (available ? <FullPhoto key={asset + ":" + version} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
+        {!frameContent && !editingImage && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
+        {!frameContent && !editingImage && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
       </div>
       <div className="lightbox-caption">
-        <div className="photo-caption"><strong>{detail?.name ?? label}</strong><span>{when} · {where}</span></div>
+        <div className="photo-caption"><strong>{detail?.name ?? label}</strong><span>{[when, where, ...(metadata?.people ?? []),
+          tags.length ? tags.join(", ") : null].filter(Boolean).join(" · ")}</span>
+          {livePlace && <small translate="no">Google Maps</small>}
+        </div>
         {grade != null && <div key={asset} className="photo-rating" aria-label={`7book assessment ${grade} out of 100`}>
           <span className="rating-burst" aria-hidden="true"><span>{grade >= 85 ? "POW!" : grade >= 70 ? "BAM!" : grade >= 50 ? "SNAP!" : "CLICK!"}</span></span>
           <strong>{grade}/100</strong>
         </div>}
       </div>
-      <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
+      {!editingImage && <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
+        {!collaborator && available && detail?.width && detail.height && !frameContent && <button className="icon-button" type="button"
+          aria-label="Crop and rotate photo" title="Crop and rotate photo" aria-pressed={Boolean(editingImage)} onClick={() => {
+            setPanel(null);
+            setImageEdit(editingImage ? undefined : { asset });
+          }}><Crop size={20} /></button>}
         {!collaborator && ([["date", "Change capture date", CalendarDays], ["place", "Change capture place", MapPin], ["info", "Photo information", Info]] as const)
           .map(([type, name, Icon]) => <button key={type} className="icon-button" type="button" aria-label={name} title={name}
             aria-expanded={panel === type} disabled={saving || (type !== "info" && (!available || !detail))} onClick={(event) => {
@@ -161,7 +199,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             }}><Icon size={20} /></button>)}
         {actions}
         {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
-      </div>
+      </div>}
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
           type="button" disabled={saving} onClick={dismissPanel}><X size={18} /></button>
@@ -172,8 +210,12 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {metadata?.place && <p>{metadata.place.latitude.toFixed(4)}, {metadata.place.longitude.toFixed(4)}</p>}
           {metadata?.people?.length ? <p>People · {metadata.people.join(", ")}</p> : null}
+          {tags.length > 0 && <p>Tags · {tags.join(", ")}</p>}
           {metadata?.sourceUrl && <a href={metadata.sourceUrl} target="_blank" rel="noreferrer">Open in Google Photos</a>}
           <h3>7book assessment</h3>
+          {rotation.success && rotation.data.confidence >= .85 && <p>
+            <button className="quiet" type="button" onClick={() => { setPanel(null); setImageEdit({ asset, suggested: rotation.data.turn }); }}>Preview suggested rotation</button>
+          </p>}
           {grade != null ? <>
             <p><strong>{grade}/100</strong>{typeof rating?.positive === "string" && " · " + rating.positive}</p>
             {["observation", "limitation", "summary", "explanation"].map((name) => typeof rating?.[name] === "string"
@@ -193,22 +235,25 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           const values = new FormData(event.currentTarget);
           const start = String(values.get("day"));
           const end = String(values.get("end") ?? "");
+          const time = String(values.get("time") ?? "");
           if (end && end < start) { setIssue("Choose an end date on or after the first date."); return; }
-          void correct(end && end !== start ? { dateRange: { start, end } } : { day: start });
+          void correct(end && end !== start ? { dateRange: { start, end } } : time ? { capture: start + "T" + time + ":00" } : { day: start });
         }}>
           <label>Capture date<input name="day" type="date" defaultValue={day ?? metadata?.dateRange?.start} required /></label>
+          <label>Time at the photo’s location (optional)<input name="time" type="time" defaultValue={metadata?.localDateTime?.slice(11, 16)} /></label>
           <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>
           <button disabled={saving}>Save date</button>
         </form>}
         {panel === "place" && <fieldset disabled={saving}>
           {calendar && <div className="photo-actions">
             <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
-            <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name,
-              latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Use this place</button>
+            <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name, googlePlaceId: null,
+              latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
           </div>}
           {detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", ...metadata?.place }}
-          save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null })} /></fieldset>}
+          <PlacePicker initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
+          save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null,
+            longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null })} /></fieldset>}
       </aside>}
       {children}
     </div>

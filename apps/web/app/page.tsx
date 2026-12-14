@@ -78,9 +78,10 @@ async function Projects({ owner }: { owner: string }) {
   const projects = await listProjects(owner);
   const cards = [];
   for (let start = 0; start < projects.length; start += 8) {
-    cards.push(...await Promise.all(projects.slice(start, start + 8).map(async (project) => ({
-      project, cover: (await readBook(owner, project.id, true))?.scene.pages[0],
-    }))));
+    cards.push(...await Promise.all(projects.slice(start, start + 8).map(async (project) => {
+      const scene = (await readBook(owner, project.id, true))?.scene;
+      return { project, cover: scene?.pages[0] && { page: scene.pages[0], dimensions: { width: scene.width, height: scene.height } } };
+    })));
   }
   return <BookCollection cards={cards} />;
 }

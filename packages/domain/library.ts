@@ -4,6 +4,7 @@ import { pool, transaction } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
 import { queueGrouping } from "./memory-grouping";
 import { cancelActivity } from "./cancel-activity";
+import { detachBookPhotos } from "./photo-removal";
 
 export async function readLibrary(owner: string, project: string, after?: string) {
   const { rows } = await pool.query<{ id: string; name: string }>(`SELECT a.id,a.name FROM asset a
@@ -58,16 +59,7 @@ export async function editLibrary(owner: string, project: string, data: z.infer<
       if (attached.length) await touchBook(tx, project);
       return { assets: attached.map(({ asset }) => asset), revision: current.revision + Number(Boolean(attached.length)) };
     } else {
-      if ((await tx.query(`SELECT 1 FROM memory_asset ma JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
-        WHERE ma.project=$1 AND ma.asset=ANY($2::uuid[]) LIMIT 1`, [project, assets])).rowCount) {
-        throw new BookError("PHOTO_SELECTED", "Remove selected photos from their memory picks before removing them from the book.", 409);
-      }
-      await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1 WHERE project=$1 AND id IN
-        (SELECT memory FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[]))`, [project, assets]);
-      await tx.query("DELETE FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
-      await tx.query("DELETE FROM clustering_exception WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
-      await tx.query("UPDATE project_asset SET included=false WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
+      await detachBookPhotos(tx, [project], assets);
     }
-    await touchBook(tx, project);
   });
 }
