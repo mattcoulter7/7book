@@ -146,6 +146,11 @@ async function main() {
     for (const [width, height] of [[390, 844], [768, 1024], [1024, 768], [1440, 900], [1920, 1080]]) {
       await page.setViewportSize({ width, height });
       await page.evaluate(() => document.fonts.ready);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ?
+        [...document.querySelectorAll<HTMLElement>("body *")].filter((item) => item.getBoundingClientRect().right > innerWidth + 1 &&
+          !item.closest(".similarity-plot, [data-photo-strip]")).map((item) => `${item.tagName}.${item.className}`).slice(0, 15) : []);
+      if (overflow.length) await page.screenshot({ path: `${evidence}/map-overflow-${width}.png` });
+      assert.deepEqual(overflow, [], `Horizontal overflow at ${width} CSS pixels`);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
       await graph.screenshot({ path: `${evidence}/map-${width}.png` });
     }

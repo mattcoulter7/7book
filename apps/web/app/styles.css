@@ -281,7 +281,7 @@ html:has(.activity-trigger) { scroll-padding-bottom: max(76px, calc(env(safe-are
 }
 .wave-gallery { position: relative; }
 .wave-gallery > .section-heading > .photo-actions { flex-shrink: 0; gap: 4px; }
-.similarity-view { margin-block: 4px 10px; }
+.similarity-view { margin-block: 4px 10px; min-width: 0; }
 .similarity-view > button { gap: 7px; }
 .similarity-panel { margin-top: 8px; min-width: 0; }
 .similarity-panel > p { margin: 4px 0 8px; color: var(--muted); }
@@ -577,6 +577,7 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .memory-editor-hero .memory-hero-photo img { display: block; height: 100%; object-fit: cover; }
 .description-button { max-width: 100%; overflow-wrap: anywhere; }
 .fit-warning { width: fit-content; background: var(--butter); border-radius: 9px; padding: 5px 9px; }
+.memory-curation { grid-template-columns: minmax(0, 1fr); }
 .curation-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 128px),1fr)); gap: 7px; }
 .curation-tile { min-height: 0; }
 .curation-tile .current-pick, .curation-tile:is(:hover,:focus-within) .tile-select { opacity: 1; }
