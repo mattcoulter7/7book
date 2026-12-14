@@ -9,6 +9,7 @@ import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memori
 import type { Pick } from "@7book/selection";
 import { diversityWeights, pickWeights } from "@7book/selection/pick-weights";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
 import { PhotoCrop } from "./PhotoCrop";
@@ -111,6 +112,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const [replacement, setReplacement] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
+  const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [stack, setStack] = useState<string | null>(null);
   const [cropping, setCropping] = useState<string | null>(null);
   const [compare, setCompare] = useState<string | null>(null);
@@ -128,7 +130,12 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const alternatives = photos.filter((photo) => !selectedIds.has(photo.id));
   const arranged = [...selection.picks.flatMap((pick) => photos.find((photo) => photo.id === pick.asset) ?? []), ...alternatives];
   const nearbyIds = similarPhotos ? new Set(similarPhotos) : null;
-  const viewOrder = viewing && nearbyIds?.has(viewing) ? arranged.filter(({ id }) => nearbyIds.has(id)) : arranged;
+  const ranks = matches && new Map(matches.ids.map((id, index) => [id, index]));
+  const searchPhotos = ranks ? arranged.filter(({ id }) => ranks.has(id)) : null;
+  if (matches?.visual && searchPhotos && ranks) searchPhotos.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
+  const candidates = searchPhotos ? searchPhotos.filter(({ id }) => !nearbyIds || nearbyIds.has(id)) : arranged;
+  const viewOrder = viewing && candidates.some(({ id }) => id === viewing) && matches ? candidates
+    : viewing && nearbyIds?.has(viewing) ? arranged.filter(({ id }) => nearbyIds.has(id)) : arranged;
   const viewIndex = viewOrder.findIndex(({ id }) => id === viewing);
   const viewed = viewOrder[viewIndex];
   const cropFrame = !editing.pending && initial.cropFrames.find((frame) => frame.asset === viewed?.id);
@@ -226,8 +233,10 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
       </div>
-      <SimilarityView assets={photos.map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
-        photos={photos.map(({ id, assessment, legacy }) => ({ id, member: memory.id,
+      {!!photos.length && <PhotoSearch project={project} memory={memory.id} ready shared={collaborator} version={memory.revision}
+        visibleCount={matches ? candidates.length : undefined} onChange={setMatches} />}
+      <SimilarityView assets={(searchPhotos ?? photos).map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
+        photos={(searchPhotos ?? photos).map(({ id, assessment, legacy }) => ({ id, member: memory.id,
           score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
         openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
       {editing.error && <div role="alert" className="photo-actions">
@@ -274,7 +283,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>}
       {!photos.length && <p>Photos added to this memory will appear here.</p>}
       <div className="curation-grid">
-        {arranged.filter((photo) => nearbyIds ? nearbyIds.has(photo.id) : selectedIds.has(photo.id) || stackRepresentatives.has(photo.id) || compare).map((photo) => {
+        {candidates.filter((photo) => matches || (nearbyIds ? nearbyIds.has(photo.id) : selectedIds.has(photo.id) || stackRepresentatives.has(photo.id) || compare)).map((photo) => {
           const pick = selection.picks.find((item) => item.asset === photo.id);
           const stackSize = byStack.get(photo.stack)?.length ?? 0;
           return <div key={photo.id} className={"board-tile curation-tile" + (!pick && editing.accepted && selection.picks.length ? " alternate" : "")}>

@@ -8,6 +8,7 @@ import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gal
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
+import { PhotoSearch, type PhotoMatches } from "./PhotoSearch";
 import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
@@ -44,7 +45,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [day, setDay] = useState("");
   const [membership, setMembership] = useState("");
-  const [person, setPerson] = useState("");
+  const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [targetBook, setTargetBook] = useState(project ?? "");
   const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | "reassess" | null>(null);
   const [inspecting, setInspecting] = useState<string | null>(initialPhoto ?? null);
@@ -70,6 +71,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const longPressed = useRef(false);
   const countUpdate = useProjectPhotoCount()?.update;
   const fetchSeq = useRef(0);
+  const previousPhotos = useRef(new Set(initial.photos.map(({ id }) => id)));
   const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}) }), [project, reuse]);
 
   async function refresh(signal?: AbortSignal) {
@@ -123,10 +125,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const selecting = allSelected.size > 0;
   useEffect(() => {
     const present = new Set(gallery.photos.map(({ id }) => id));
+    const removed = new Set([...previousPhotos.current].filter((id) => !present.has(id)));
+    previousPhotos.current = present;
+    if (!removed.size) return;
     setSelection((current) => {
-      if ([...selectedIds(current)].every((id) => present.has(id))) return current;
-      return { base: new Set([...current.base].filter((id) => present.has(id))),
-        range: new Set([...current.range].filter((id) => present.has(id))), anchor: current.anchor && present.has(current.anchor) ? current.anchor : null };
+      if ([...selectedIds(current)].every((id) => !removed.has(id))) return current;
+      return { base: new Set([...current.base].filter((id) => !removed.has(id))),
+        range: new Set([...current.range].filter((id) => !removed.has(id))), anchor: current.anchor && !removed.has(current.anchor) ? current.anchor : null };
     });
   }, [gallery.photos]);
   useEffect(() => {
@@ -134,17 +139,19 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (selecting) actionPanel.current?.focus({ preventScroll: true });
     else setAction(null);
   }, [action, selecting]);
-  const people = useMemo(() => [...new Map(gallery.photos.flatMap((photo) => (photo.people ?? []).map((name) => [name.toLowerCase(), name] as const))).entries()]
-    .sort(([, a], [, b]) => a.localeCompare(b)), [gallery.photos]);
-  const filtered = useMemo(() => gallery.photos.filter((photo) => (!day || photo.day === day)
-    && (!person || photo.people?.some((name) => name.toLowerCase() === person))
+  const searchPhotos = matches?.gallery?.photos ?? gallery.photos;
+  const filtered = useMemo(() => {
+    const ranks = matches && new Map(matches.ids.map((id, index) => [id, index]));
+    const found = searchPhotos.filter((photo) => (!ranks || ranks.has(photo.id)) && (!day || photo.day === day)
     && (!membership || photo.projects.includes(membership))
     && (filter === "all" || filter === "selected" && allSelected.has(photo.id) || filter === "unpicked" && !photo.keeper
       || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict)
       || filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state))
-      || filter === "standouts" && (photo.score ?? 0) >= 80)), [gallery.photos, day, membership, filter, allSelected, person]);
+      || filter === "standouts" && (photo.score ?? 0) >= 80));
+    return matches?.visual && ranks ? found.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!) : found;
+  }, [searchPhotos, matches, day, membership, filter, allSelected]);
   const hasUploads = (!project || reuse) && gallery.photos.some((photo) => photo.upload);
-  const grouping = hasUploads ? groupBy ?? (project ? "date" : "upload") : "date";
+  const grouping = matches?.visual ? "matches" : hasUploads ? groupBy ?? (project ? "date" : "upload") : "date";
   const similarityAssets = useMemo(() => filtered.map((photo) => photo.id), [filtered]);
   const visible = useMemo(() => {
     if (!similarPhotos) return filtered;
@@ -155,7 +162,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
   const hidden = [...allSelected].filter((id) => !visibleSet.has(id)).length;
-  const selectedPhoto = gallery.photos.find((photo) => photo.id === inspecting);
+  const selectedPhoto = searchPhotos.find((photo) => photo.id === inspecting) ?? gallery.photos.find((photo) => photo.id === inspecting);
   const inspectedIndex = inspecting ? visibleIds.indexOf(inspecting) : -1;
   useEffect(() => {
     const node = scroll.current;
@@ -262,7 +269,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <div className="photo-actions">
-        {hasUploads && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+        {hasUploads && !matches?.visual && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
           onChange={(event) => setGroupBy(event.target.value === "upload" ? "upload" : "date")}>
           <option value="upload">Upload batch</option><option value="date">Capture date</option>
         </select>}
@@ -270,21 +277,19 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         {headerAction}
       </div>
     </div>
+    {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision}
+      visibleCount={matches ? visible.length : undefined} onChange={setMatches} />}
     {showFilters && <div className="photo-actions gallery-filters">
       <label>Show <select value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
         <option value="selected">My current selection</option><option value="unpicked">Not in a spread</option><option value="standouts">Standouts</option>
       </select></label>
       <label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
-      {(people.length > 0 || person) && <label>People <select value={person} onChange={(event) => setPerson(event.target.value)}>
-        <option value="">Everyone</option>
-        {people.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-      </select></label>}
       {!project && books.length > 0 && <label>Book <select value={membership} onChange={(event) => setMembership(event.target.value)}>
         <option value="">All books</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}
     </div>}
-    {gallery.truncated && <p>Showing up to {galleryPhotoLimit.toLocaleString("en-AU")} photos.</p>}
+    {(matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing up to {galleryPhotoLimit.toLocaleString("en-AU")} photos.</p>}
     {notice && <p role="status">{notice} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
@@ -304,7 +309,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;
         const uploadedAt = upload ? formatUpload.format(new Date(upload.at)) : null;
-        const label = grouping === "date" ? dayLabel(group.day) : upload
+        const label = grouping === "matches" ? "Visual matches" : grouping === "date" ? dayLabel(group.day) : upload
           ? upload.archiveNames.join(", ") || "Upload"
           : "No recorded upload batch";
         const groupLabel = upload ? `${label} · ${uploadedAt}` : label;
@@ -324,7 +329,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
               }}>
               {mixed ? <Minus size={16} /> : <Check size={16} />}
             </button>
-            {grouping === "date" ? <h3>{label}</h3> : <div className="gallery-upload-heading">
+            {grouping !== "upload" ? <h3>{label}</h3> : <div className="gallery-upload-heading">
               <h3 title={groupLabel}>{label}</h3>
               {upload && <time dateTime={upload.at}>{uploadedAt}</time>}
             </div>}
@@ -466,7 +471,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       actions={selectedPhoto.stackSize > 1 && <button className="icon-button" type="button" aria-label="Similar shots" title="Similar shots"
         aria-expanded={stackOpen} onClick={() => setStackOpen(!stackOpen)}><Layers size={20} /></button>}>
       {stackOpen && <div className="lightbox-info" aria-label="Similar shots">
-        <PhotoStrip>{gallery.photos.filter((photo) => photo.stack === selectedPhoto.stack && photo.member === selectedPhoto.member).map((photo) =>
+        <PhotoStrip>{searchPhotos.filter((photo) => photo.stack === selectedPhoto.stack && photo.member === selectedPhoto.member).map((photo) =>
           <button key={photo.id} className="suggestion-photo" aria-label={"View photo · " + dayLabel(photo.day)} aria-pressed={photo.id === selectedPhoto.id}
             onClick={() => setInspecting(photo.id)}>
             <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" />

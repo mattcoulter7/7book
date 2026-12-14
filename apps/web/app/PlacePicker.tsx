@@ -2,16 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Map as MapInstance, Marker as MapMarker, StyleSpecification } from "maplibre-gl";
+import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
 
 type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number };
 type Point = { latitude: number; longitude: number };
-type SearchResult = Point & { placeLabel: string; detail?: string; specific?: boolean };
+type SearchResult = Point & { placeLabel: string; detail?: string; specific?: boolean; boundary?: SearchBoundary };
 let protocol: { tile: (...args: never[]) => unknown } | undefined;
 
-export function PlacePicker({ initial, centre, purpose, save }: {
-  initial?: PlaceValue; centre?: Point; purpose?: "distance"; save: (value: PlaceValue) => void;
-}) {
-  const distance = purpose === "distance";
+export function PlacePicker({ initial, centre, purpose, save, useArea }: {
+  initial?: PlaceValue; centre?: Point;
+} & ({ purpose?: "distance"; save: (value: PlaceValue) => void; useArea?: never }
+  | { purpose: "area"; useArea: (label: string, area: SearchArea) => void; save?: never })) {
+  const areaSearch = purpose === "area";
+  const distance = Boolean(purpose);
   const [label, setLabel] = useState(initial?.placeLabel ?? "");
   const [chosen, setChosen] = useState<Point | null>(initial?.latitude === undefined || initial.longitude === undefined
     ? null : { latitude: initial.latitude, longitude: initial.longitude });
@@ -21,6 +24,8 @@ export function PlacePicker({ initial, centre, purpose, save }: {
   const [search, setSearch] = useState("");
   const [searchStatus, setSearchStatus] = useState("");
   const [suggestedLabel, setSuggestedLabel] = useState("");
+  const [boundary, setBoundary] = useState<SearchBoundary>();
+  const [radius, setRadius] = useState("5");
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapInstance | null>(null);
   const marker = useRef<MapMarker | null>(null);
@@ -29,7 +34,7 @@ export function PlacePicker({ initial, centre, purpose, save }: {
 
   function placePin(value: Point) {
     setChosen(value);
-    if (distance) { setLabel(""); setSuggestedLabel(""); }
+    if (distance) { setLabel(""); setSuggestedLabel(""); setBoundary(undefined); }
   }
 
   useEffect(() => {
@@ -102,6 +107,7 @@ export function PlacePicker({ initial, centre, purpose, save }: {
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
       const query = new URLSearchParams({ q: search });
+      if (areaSearch) query.set("area", "1");
       if (start.current) {
         query.set("lat", String(start.current.latitude));
         query.set("lon", String(start.current.longitude));
@@ -115,11 +121,11 @@ export function PlacePicker({ initial, centre, purpose, save }: {
       }).catch(() => { if (!abort.signal.aborted) setSearchStatus("Place search is unavailable. You can still choose a pin."); });
     }, 250);
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [search]);
+  }, [search, areaSearch]);
 
   useEffect(() => {
     setSuggestedLabel("");
-    if (!chosen) return;
+    if (!chosen || areaSearch) return;
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
       fetch(`/api/map?lat=${chosen.latitude.toFixed(5)}&lon=${chosen.longitude.toFixed(5)}`, { signal: abort.signal }).then(async (response) => {
@@ -130,7 +136,7 @@ export function PlacePicker({ initial, centre, purpose, save }: {
       }).catch(() => {});
     }, 250);
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [chosen]);
+  }, [chosen, areaSearch]);
 
   return <div className="place-picker">
     <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Venue, landmark, or address" /></label>
@@ -138,8 +144,10 @@ export function PlacePicker({ initial, centre, purpose, save }: {
     {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet"
       onClick={() => {
         start.current = item;
-        setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]);
-        map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: item.specific ? 16 : 11 });
+        setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]); setBoundary(item.boundary);
+        const bounds = item.boundary?.bounds;
+        if (bounds && bounds[2] <= bounds[3]) map.current?.fitBounds([[bounds[2], bounds[0]], [bounds[3], bounds[1]]], { padding: 22, animate: false, maxZoom: 15 });
+        else map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: item.specific ? 16 : 11 });
       }}>{item.placeLabel}{item.detail && <small>{item.detail}</small>}</button>)}</div>}
     <div ref={container} className="interactive-map" aria-busy={!loaded && !issue} aria-label={distance
       ? "Choose a starting point on the map. You can also search or use the map centre."
@@ -147,7 +155,22 @@ export function PlacePicker({ initial, centre, purpose, save }: {
     {issue && <p>{issue}</p>}
     {distance && !loaded && !issue && <p role="status">Loading map…</p>}
     {!distance && <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={suggestedLabel || (chosen ? "Name this spot" : "Add a place name")} /></label>}
-    <div className="photo-actions">
+    {areaSearch ? <div className="photo-actions">
+      {chosen && (boundary ? <span>{label} {boundary.polygons?.length ? "boundary" : "area"}</span> : <label>Distance (km)
+        <input type="number" aria-label="Distance in kilometres" min={0.1} max={1000} step="any" value={radius}
+          onChange={(event) => setRadius(event.target.value)} /></label>)}
+      {chosen && <button type="button" disabled={!boundary && (+radius < .1 || +radius > 1000)}
+        onClick={() => useArea(label || "Map pin", { ...chosen, radius: boundary ? 5 : +radius, boundary })}>Search this area</button>}
+      {loaded && <button type="button" className="quiet" onClick={() => {
+        const extent = map.current?.getBounds();
+        const center = map.current?.getCenter().wrap();
+        if (!extent || !center) return;
+        const longitude = (value: number) => ((value + 540) % 360) - 180;
+        const [west, east] = extent.getEast() - extent.getWest() >= 360 ? [-180, 180] : [longitude(extent.getWest()), longitude(extent.getEast())];
+        useArea("Map area", { latitude: center.lat, longitude: center.lng, radius: 5,
+          boundary: { bounds: [Math.max(-90, extent.getSouth()), Math.min(90, extent.getNorth()), west, east] } });
+      }}>Search the visible map</button>}
+    </div> : <div className="photo-actions">
       <button type="button" disabled={!chosen && (distance || !label.trim())}
         onClick={() => save({ placeLabel: label.trim() || suggestedLabel, ...chosen })}>{distance ? "Sort by distance" : "Save place"}</button>
       {distance && loaded && <button type="button" className="quiet" onClick={() => {
@@ -156,6 +179,6 @@ export function PlacePicker({ initial, centre, purpose, save }: {
       }}>Use map centre</button>}
       {!distance && chosen && <button type="button" className="quiet" onClick={() => setChosen(null)}>Remove pin</button>}
       {!distance && <button type="button" className="quiet" onClick={() => save({ placeLabel: "" })}>Leave unknown</button>}
-    </div>
+    </div>}
   </div>;
 }

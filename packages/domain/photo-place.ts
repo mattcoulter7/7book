@@ -3,6 +3,7 @@ import { distanceKm } from "@7book/clustering";
 import type { Place } from "@7book/clustering/metadata";
 import { mapRegions } from "@7book/book/map-source";
 import { mapPlaces, regionPlaces } from "@7book/book/regional-map";
+import { searchBoundary, type SearchBoundary } from "@7book/contracts/photo-search";
 
 const label = z.string().trim().min(1).max(100).refine((value) => !/[<>\p{Cc}]/u.test(value));
 const reverseResult = z.object({
@@ -14,6 +15,7 @@ const reverseResult = z.object({
   lat: z.coerce.number().min(-90).max(90).optional(),
   lon: z.coerce.number().min(-180).max(180).optional(),
   boundingbox: z.tuple([z.coerce.number(), z.coerce.number(), z.coerce.number(), z.coerce.number()]).optional(),
+  geojson: z.object({ type: z.string(), coordinates: z.unknown() }).optional(),
   address: z.record(z.string(), z.string()).optional(),
 });
 const venueCategories = new Set(["amenity", "leisure", "natural", "tourism", "historic", "waterway", "man_made", "shop", "attraction", "office", "sport"]);
@@ -61,14 +63,18 @@ async function readGeocoder(url: URL, signal?: AbortSignal, retry = false): Prom
   } catch (error) { if (retry) throw error; return null; }
 }
 
-type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[] };
+type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[]; boundary?: SearchBoundary };
 
-export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false): Promise<PlaceMatch[]> {
+export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false, areas = false): Promise<PlaceMatch[]> {
   const url = geocoder("search");
   const local = mapPlaces(query, await mapRegions());
   if (!url) return local;
   url.searchParams.set("q", query);
   url.searchParams.set("limit", "8");
+  if (areas) {
+    url.searchParams.set("polygon_geojson", "1");
+    url.searchParams.set("polygon_threshold", "0.0002");
+  }
   if (near) {
     const longitudeSpan = Math.min(1, 0.1 / Math.max(.1, Math.cos(near.latitude * Math.PI / 180)));
     url.searchParams.set("viewbox", [Math.max(-180, near.longitude - longitudeSpan), Math.min(90, near.latitude + .1),
@@ -82,8 +88,13 @@ export async function searchPhotoPlaces(query: string, near?: Place, signal?: Ab
     const resolved = placeFromReverseResult(item);
     const placeLabel = match.data.name || resolved?.name;
     if (!placeLabel) return [];
+    const { boundingbox, geojson } = match.data;
+    const polygons = geojson?.type === "Polygon" ? [geojson.coordinates] : geojson?.type === "MultiPolygon" ? geojson.coordinates : undefined;
+    const outline = searchBoundary.safeParse({ bounds: boundingbox, polygons });
+    const bounds = searchBoundary.safeParse({ bounds: boundingbox });
+    const boundary = areas && (polygons || !resolved?.specific) ? outline.data ?? bounds.data : undefined;
     return [{ placeLabel, latitude: match.data.lat, longitude: match.data.lon,
-      detail: match.data.display_name, specific: resolved?.specific, category: match.data.type ?? match.data.category, regions: resolved?.regions }];
+      detail: match.data.display_name, specific: resolved?.specific, category: match.data.type ?? match.data.category, regions: resolved?.regions, boundary }];
   });
   return [...new Map([...found, ...local].map((item) => [`${item.placeLabel}:${item.latitude.toFixed(4)}:${item.longitude.toFixed(4)}`, item])).values()].slice(0, 8);
 }

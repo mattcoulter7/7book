@@ -20,6 +20,7 @@ import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
 import { BookPages } from "./BookPages";
 import { ShareProject } from "./ShareProject";
+import { SharedPhotos } from "./SharedPhotos";
 import { WorkspaceRefresh } from "./WorkspaceControls";
 import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 
@@ -69,13 +70,7 @@ export default async function ProjectPage({ params, searchParams }: {
       <h1>{shared.title}</h1>
       <p>Shared with you · Can view</p>
       <BookPages pages={shared.pages} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
-      {!!photos.length && <details className="workspace-section"><summary>Project photos</summary>
-        <div className="shared-photos">{photos.map(({ id }, index) => {
-          const source = `/api/projects/${key.data}/shared-photo/${id}`;
-          return <a key={id} href={source} target="_blank" rel="noreferrer" aria-label={`Open photo ${index + 1}`}>
-            <img src={source} alt="" loading="lazy" /></a>;
-        })}</div>
-      </details>}
+      <SharedPhotos project={key.data} photos={photos} />
     </section>;
   }
   const [photos, collection, board, gallery, book, balance, recipients] = await Promise.all([

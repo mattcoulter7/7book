@@ -1,6 +1,6 @@
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 
-export type GalleryGrouping = "date" | "upload";
+export type GalleryGrouping = "date" | "upload" | "matches";
 
 export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date") {
   const gap = 6;
@@ -8,7 +8,8 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
   const ratio = (photo: GalleryPhoto) => photo.width && photo.height
     ? Math.min(2.1, Math.max(.7, photo.width / photo.height)) : 4 / 3;
 
-  const groups = [...Map.groupBy(photos, (photo) => grouping === "date" ? photo.day ?? "unknown" : photo.upload?.id ?? "unknown-upload")];
+  const groups = [...Map.groupBy(photos, (photo) => grouping === "matches" ? "matches"
+    : grouping === "date" ? photo.day ?? "unknown" : photo.upload?.id ?? "unknown-upload")];
   if (grouping === "upload") groups.sort(([a, first], [b, second]) =>
     (Date.parse(second[0].upload?.at ?? "") || 0) - (Date.parse(first[0].upload?.at ?? "") || 0) || a.localeCompare(b));
 

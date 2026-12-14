@@ -1,0 +1,11 @@
+.photo-search { display: grid; justify-items: start; gap: 8px; width: 100%; margin-block: 8px; }
+.photo-search > [id] { width: min(100%, 40rem); }
+.photo-search-trigger, .photo-search-chips button, .photo-search-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.photo-search-panel { display: grid; gap: 8px; min-width: 0; }
+.photo-search-entry { display: flex; align-items: center; gap: 6px; }
+.photo-search-entry input { width: 100%; min-width: 0; }
+.photo-search-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.photo-search-chips button { text-align: start; max-width: 100%; overflow-wrap: anywhere; }
+.photo-search-chips small { font-weight: normal; }
+.photo-search-panel > p { margin: 0; }
+.photo-search .place-picker input[type=number] { width: 6rem; }

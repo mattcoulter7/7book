@@ -2,6 +2,7 @@ import errno
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import time
 from functools import lru_cache
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 from typing import Literal
 
 import numpy as np
@@ -29,6 +31,8 @@ LOCK = json.loads((Path(__file__).resolve().parents[2] / "models.lock.json").rea
 SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "HEIF": "image/heif"}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+encoder_lock = Lock()
+text_encoding_slot = BoundedSemaphore(1)
 
 
 class ImageRequest(BaseModel):
@@ -40,6 +44,10 @@ class ImageRequest(BaseModel):
 class ContactCardRequest(BaseModel):
     thumbnails: list[str] = Field(min_length=1, max_length=7)
     first_label: int | None = Field(default=None, ge=1, le=14)
+
+
+class TextEmbeddingRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=160)
 
 
 def render_contact_card(thumbnails, first_label=None):
@@ -181,8 +189,13 @@ def technical(image):
     }
 
 
-@lru_cache(maxsize=1)
 def encoder():
+    with encoder_lock:
+        return load_encoder()
+
+
+@lru_cache(maxsize=1)
+def load_encoder():
     import torch
     from transformers import AutoImageProcessor, AutoModel
 
@@ -208,6 +221,42 @@ def embed(image):
     if len(vector) != 768 or not np.isfinite(vector).all() or abs(np.linalg.norm(vector) - 1) > 0.00001:
         raise ValueError("Invalid embedding vector")
     return vector
+
+
+@lru_cache(maxsize=1)
+def text_tokenizer():
+    from transformers import AutoTokenizer
+    from transformers.utils.hub import cached_file
+
+    spec = LOCK["embedding"]
+    tokenizer = cached_file(spec["repository"], "tokenizer.json", revision=spec["processorRevision"], local_files_only=True)
+    if not tokenizer:
+        raise ValueError("Text tokenizer is missing")
+    return AutoTokenizer.from_pretrained(Path(tokenizer).parent, local_files_only=True)
+
+
+@app.post("/text-embedding")
+def text_embedding(request: TextEmbeddingRequest):
+    if not text_encoding_slot.acquire(blocking=False):
+        raise HTTPException(status_code=429, detail="Text search is busy")
+    try:
+        torch, _, model = encoder()
+        inputs = text_tokenizer()(request.text, padding="max_length", max_length=model.config.text_config.max_position_embeddings,
+                                  truncation=True, return_tensors="pt")
+        with torch.inference_mode():
+            features = model.get_text_features(**inputs)
+            if not isinstance(features, torch.Tensor):
+                features = features.pooler_output
+            vector = torch.nn.functional.normalize(features.float(), dim=-1)[0].tolist()
+        if len(vector) != LOCK["embedding"]["dimension"] or not np.isfinite(vector).all() or abs(np.linalg.norm(vector) - 1) > 0.00001:
+            raise ValueError("Invalid text embedding")
+        # Translate a modest match probability into a cosine cutoff in this checkpoint's space.
+        threshold = (math.log(.08 / .92) - model.logit_bias.item()) / model.logit_scale.exp().item()
+        return {"vector": vector, "threshold": threshold}
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
+        raise HTTPException(status_code=503, detail="Text search is temporarily unavailable") from exc
+    finally:
+        text_encoding_slot.release()
 
 
 @app.get("/health")

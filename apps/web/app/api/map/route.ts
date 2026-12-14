@@ -24,7 +24,7 @@ export async function GET(request: Request) {
     const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
     const near = url.searchParams.has("lat") && url.searchParams.has("lon")
       ? point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true) : null;
-    return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, near ?? undefined, request.signal), { headers });
+    return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, near ?? undefined, request.signal, false, url.searchParams.has("area")), { headers });
   }
   if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
     const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);

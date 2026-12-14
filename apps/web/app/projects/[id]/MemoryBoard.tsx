@@ -11,6 +11,7 @@ import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { MemoryOrder } from "@7book/domain/memory-order";
 import { photoDragType, PhotoGallery } from "../../PhotoGallery";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { PlacePicker } from "../../PlacePicker";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
@@ -110,6 +111,8 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
   const [session, setSession] = useState<Session | null>(null);
   const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [matches, setMatches] = useState<PhotoMatches | null>(null);
+  const [viewingMatch, setViewingMatch] = useState(false);
   const [notice, setNotice] = useState<{ message: string; change?: string; memory?: string; before?: Board } | null>(null);
   const [library, setLibrary] = useState<Awaited<ReturnType<typeof readAccountGallery>> | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -140,7 +143,10 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
   const trips = timeline.flatMap(({ trip }) => trip ?? []);
   const revealTrips = Boolean(session || placePhotos);
   const ordered = [...data.tray, ...data.memories.flatMap((memory) => memory.photos)];
-  const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : ordered;
+  const ranks = matches && new Map(matches.ids.map((id, index) => [id, index]));
+  const matched = ranks ? ordered.filter(({ id }) => ranks.has(id)) : [];
+  if (matches?.visual && ranks) matched.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
+  const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : viewingMatch ? matched : ordered;
   const compact = view !== "expanded";
   const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 7 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
@@ -587,7 +593,15 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
               if (latitude !== undefined && longitude !== undefined) void setOrder({ kind: "distance", origin: { latitude, longitude, label: placeLabel } });
             }} />}
         </div>}
-        <SimilarityView assets={ordered.map(({ id }) => id)} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
+        {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} version={data.revision}
+          visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
+        {!!matched.length && <div aria-label="Matching photos"><PhotoStrip>{matched.map(({ id, name }) =>
+          <button type="button" className="suggestion-photo" key={id} aria-label={"Open " + name} onClick={() => {
+            setViewStack(null); setViewingMatch(true); setViewing(id);
+          }}><img src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" /></button>)}</PhotoStrip></div>}
+        <SimilarityView assets={(matches ? matched : ordered).map(({ id }) => id)} openPhoto={(id, opener) => {
+          opener.focus(); setViewingMatch(Boolean(matches)); setViewing(id);
+        }} />
         {error && <p role="alert" className="board-feedback">{error}</p>}
         {notice && !session && !placePhotos && <div className="board-toast photo-actions" role="status"><span>{notice.message}</span>
           {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
@@ -626,7 +640,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
     </div>
     {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name} collaborator={collaborator}
       onCorrection={() => router.refresh()}
-      close={() => { setViewing(null); setViewStack(null); }}
+      close={() => { setViewing(null); setViewStack(null); setViewingMatch(false); }}
       previous={viewerIndex ? () => setViewing(viewerPhotos[viewerIndex - 1].id) : undefined}
       next={viewerIndex < viewerPhotos.length - 1 ? () => setViewing(viewerPhotos[viewerIndex + 1].id) : undefined}>
       {viewStack && <div className="lightbox-info" aria-label="Photo stack"><PhotoStrip>{viewerPhotos.map((photo) =>
