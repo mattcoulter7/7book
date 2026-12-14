@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
-import { editorialVersion, previousEditorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
+import { editorialVersion, previousEditorialVersion, readableEditorialVersions, rubric, type Editorial } from "@7book/ai/editorial";
 import { photoTags } from "@7book/ai/photo-tags";
 import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
@@ -109,9 +109,10 @@ export async function readMemory(actor: string, project: string, memory: string,
     if (editor && !record.note_printable) record.context_note = "";
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
     const context = summarizeMemory(record, (await memoryEvidence(tx, project, memory)).get(memory) ?? []);
-    const { snapshot } = await curationInput(tx, memory);
+    const { compatibleSnapshots } = await curationInput(tx, memory);
     const comparison = (await tx.query<{ scores: Record<string, number>; ballots: { forward: string[]; reverse: string[] }[] }>(
-      "SELECT scores,ballots FROM memory_curation WHERE memory=$1 AND snapshot=$2", [memory, snapshot])).rows[0];
+      `SELECT scores,ballots FROM memory_curation WHERE memory=$1 AND snapshot=ANY($2::text[])
+        ORDER BY array_position($2::text[],snapshot) LIMIT 1`, [memory, compatibleSnapshots])).rows[0];
     const calculated = suggest(candidates, picks.filter((pick) => pick.pinned), overrides,
       comparison ? new Map(Object.entries(comparison.scores)) : undefined, record.pick_count);
     const suggestion = { ...calculated, comparison };
@@ -148,13 +149,14 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$4 AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum
     LEFT JOIN asset_analysis editorial ON editorial.asset=a.id AND editorial.kind=$2 AND editorial.version=$3 AND editorial.input_checksum=d.checksum
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis aa WHERE aa.asset=a.id AND (aa.kind<>$2 OR aa.version<>$3)
-      ORDER BY aa.created_at DESC LIMIT 1) previous ON true
+      ORDER BY CASE WHEN aa.input_checksum=d.checksum THEN array_position($7::text[],aa.version) END NULLS LAST,
+        aa.created_at DESC LIMIT 1) previous ON true
     LEFT JOIN processing_task embedding ON embedding.kind='embedding' AND embedding.input_key=a.id || ':' || $4 || ':' || d.checksum
     LEFT JOIN LATERAL (SELECT state FROM processing_task WHERE kind='vision' AND input_key IN
       (a.id || ':' || $3 || ':' || d.checksum,a.id || ':' || $3 || ':' || d.checksum || ':reassess',a.id || ':' || $6 || ':' || d.checksum)
       ORDER BY (state IN ('pending','running')) DESC,created_at DESC LIMIT 1) vision ON true
     WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`,
-  [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion, previousEditorialVersion]);
+  [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion, previousEditorialVersion, readableEditorialVersions]);
   const { rows: picks } = await tx.query<Pick>("SELECT asset,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory]);
   const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
     FROM stack_override WHERE memory=$1 ORDER BY left_asset,right_asset`, [memory]);

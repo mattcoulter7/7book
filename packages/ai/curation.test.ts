@@ -20,7 +20,8 @@ test("memory ballots compare numbered JPEGs and require exactly one entry per ph
   });
 
   let order = [8, 4, 2, 1, 3, 6, 7, 5];
-  const calls: { model: string; temperature: number; reasoning_effort?: string; max_tokens: number; messages: { content: unknown[] }[] }[] = [];
+  const calls: { model: string; temperature?: number; reasoning_effort?: string; max_tokens?: number; max_completion_tokens?: number;
+    store?: boolean; messages: { content: unknown[] }[] }[] = [];
   t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
     calls.push(JSON.parse(String(init.body)));
     return Response.json({ choices: [{ message: { content: JSON.stringify({ order }) } }] });
@@ -47,5 +48,12 @@ test("memory ballots compare numbered JPEGs and require exactly one entry per ph
   assert.equal(calls[4].temperature, 0);
   assert.equal(calls[4].reasoning_effort, undefined);
   assert.equal(calls[4].max_tokens, 900);
+  process.env.COMPARISON_ROUTE_VERSION = "gpt-6.2-sol";
+  assert.deepEqual(await rankMemoryPhotos(cards.slice(0, 1), 2, "spread"), [0, 1]);
+  assert.equal(calls[5].reasoning_effort, "medium");
+  assert.equal(calls[5].max_completion_tokens, 4096);
+  assert.equal(calls[5].store, false);
+  assert.equal(calls[5].temperature, undefined);
+  assert.equal(calls[5].max_tokens, undefined);
   await assert.rejects(rankMemoryPhotos(cards.slice(0, 1), 8, "comparison"), RangeError);
 });

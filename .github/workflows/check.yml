@@ -77,6 +77,7 @@ jobs:
           node --import tsx evals/v050-themes.ts
           node --import tsx evals/v050-search.ts
           node --import tsx evals/v060-sharing.ts
+          node --import tsx evals/assessment-provider-switch.ts
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
           test -s .local/wave31-evidence/board-interactions.webm

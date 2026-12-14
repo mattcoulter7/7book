@@ -3,8 +3,10 @@ import { lock } from "@7book/ai";
 import type { Tx } from "@7book/db";
 import { hosted } from "./credits";
 
-export const curationVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vision.digest)
-  + ":memory-curation1:prep" + lock.preprocessingVersion;
+const curationSuffix = ":memory-curation1:prep" + lock.preprocessingVersion;
+export const curationVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vision.digest) + curationSuffix;
+const priorCurationVersions = (process.env.COMPARISON_COMPATIBLE_ROUTE_VERSIONS ?? "").split(",")
+  .map((provider) => provider.trim()).filter(Boolean).map((provider) => provider + curationSuffix);
 
 export async function curationInput(db: Pick<Tx, "query">, memory: string) {
   const { rows } = await db.query<{ id: string; thumbnail: string; checksum: string; pick_count: number }>(`SELECT a.id,
@@ -24,9 +26,12 @@ export async function curationInput(db: Pick<Tx, "query">, memory: string) {
       )
     ) ORDER BY a.id`, [memory, lock.preprocessingVersion, hosted]);
   const pickCount = rows[0]?.pick_count ?? 7;
-  const version = pickCount === 7 ? curationVersion : `${curationVersion}:picks${pickCount}`;
-  const snapshot = createHash("sha256").update(JSON.stringify([version, rows.map(({ id, checksum }) => [id, checksum])])).digest("hex");
-  return { rows, snapshot, pickCount };
+  const photos = rows.map(({ id, checksum }) => [id, checksum]);
+  const compatibleSnapshots = [...new Set([curationVersion, ...priorCurationVersions])].map((route) => {
+    const version = pickCount === 7 ? route : `${route}:picks${pickCount}`;
+    return createHash("sha256").update(JSON.stringify([version, photos])).digest("hex");
+  });
+  return { rows, snapshot: compatibleSnapshots[0], compatibleSnapshots, pickCount };
 }
 
 export async function savedCuration(tx: Tx, memory: string, snapshot: string) {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, previousEditorialVersion, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
+import { editorialVersion, readableEditorialVersions, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { distanceKm } from "@7book/clustering";
@@ -66,10 +66,10 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     JOIN asset a ON a.id=s.asset AND a.owner=$2 AND a.state='ready' AND a.deleted_at IS NULL
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
     LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
-      AND ((r.kind=$3 AND r.version IN ($4,$9)) OR (r.kind=$7 AND r.version=$8))
-      ORDER BY (r.version=$4) DESC,(r.kind=$3) DESC,r.created_at DESC LIMIT 1) aa ON true
+      AND ((r.kind=$3 AND r.version=ANY($9::text[])) OR (r.kind=$7 AND r.version=$8))
+      ORDER BY (r.version=$4) DESC,(r.kind=$3) DESC,array_position($9::text[],r.version),r.created_at DESC LIMIT 1) aa ON true
     ORDER BY s.memory,s.position`, [project, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
-      embeddingSpace, legacyRubric, legacyEditorialVersion, previousEditorialVersion]);
+      embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const stories = ordered.map(({ memory, day, end, location, place, places, tripName }) => ({
     id: memory.id, title: memory.title, description: "", note: memory.note, chapter: (!memory.chapter_confirmed ? tripName : null) ?? memory.chapter,

@@ -9,6 +9,10 @@ export const rubric = "instagram_worthiness_v3";
 const assessmentProvider = process.env.ASSESSMENT_ROUTE_VERSION || lock.vision.digest;
 export const previousEditorialVersion = assessmentProvider + ":editorial-prompt3:schema3:prep" + lock.preprocessingVersion;
 export const editorialVersion = assessmentProvider + ":editorial-prompt4:schema4:prep" + lock.preprocessingVersion;
+export const readableEditorialVersions = [...new Set([editorialVersion, previousEditorialVersion,
+  ...(process.env.ASSESSMENT_COMPATIBLE_ROUTE_VERSIONS ?? "").split(",").map((provider) => provider.trim()).filter(Boolean)
+    .flatMap((provider) => [provider + ":editorial-prompt4:schema4:prep" + lock.preprocessingVersion,
+      provider + ":editorial-prompt3:schema3:prep" + lock.preprocessingVersion])])];
 export const comparisonVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vision.digest) + ":compare1:prep" + lock.preprocessingVersion;
 export const editorialWeights = { impact: 25, composition: 20, lightColour: 15, moment: 20, technical: 10, distinctiveness: 10 } as const;
 const rating = z.number().int().min(0).max(10);
