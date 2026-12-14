@@ -55,7 +55,8 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note"> & { chapter_confirmed: boolean }>(`SELECT
     m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
     trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,CASE WHEN m.note_printable THEN m.context_note END AS note
-    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included`, [project]);
+    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included
+    AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
     CASE WHEN a.note_printable THEN a.context_note END AS note,

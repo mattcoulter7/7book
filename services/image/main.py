@@ -326,12 +326,16 @@ def process(request: ImageRequest):
         raise HTTPException(code, info[:180]) from error
 
 
-def avatar_jpeg(data: bytearray):
+def avatar_jpeg(data: bytearray, preview: bool = False):
     try:
         with Image.open(io.BytesIO(data)) as raw:
             if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1 or raw.width * raw.height > 25_000_000:
                 raise ValueError()
-            photo = ImageOps.fit(upright_rgb(raw), (256, 256), Image.Resampling.LANCZOS)
+            photo = upright_rgb(raw)
+            if preview:
+                photo.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            else:
+                photo = ImageOps.fit(photo, (256, 256), Image.Resampling.LANCZOS)
             output = io.BytesIO()
             photo.save(output, "JPEG", quality=88, optimize=True)
             return Response(output.getvalue(), media_type="image/jpeg")
@@ -340,10 +344,10 @@ def avatar_jpeg(data: bytearray):
 
 
 @app.post("/avatar")
-async def avatar(request: Request):
+async def avatar(request: Request, preview: bool = False):
     data = bytearray()
     async for chunk in request.stream():
         if len(chunk) + len(data) > 5_000_000:
             raise HTTPException(413, "Choose a photo under 5 MB")
         data.extend(chunk)
-    return await run_in_threadpool(avatar_jpeg, data)
+    return await run_in_threadpool(avatar_jpeg, data, preview)

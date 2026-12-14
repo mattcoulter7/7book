@@ -52,4 +52,8 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-045 | Photos previously corrected from a suggestion became evidence for correcting other photos | Keep copied locations out of the reference pool. Show the actual proposed pin and strongest similar reference first. Verify whole-stack correction, Undo, unrelated book edits and the manual picker after dismissal in `evals/location-review.ts`. |
 | UX-046 | The similarity graph ignored the Google Maps viewport and both map panels overflowed the gallery | Open both maps together, pan across the bounds and verify the plotted photos match the gallery area at desktop and phone widths in `evals/location-review.ts`. |
 
+| UX-047 | Standouts could only show photos outside a memory | Use the actual book picks and cover to determine whether a photo is unpicked. Verify both assigned and unassigned standouts and a swap in the same memory. |
+| UX-048 | A recurring tag could group distant dates and feed a false location suggestion | Group by capture evidence. Verify retired tag memories retain every photo, preserve edited memories, and refuse to borrow a place from a distant capture date. |
+| UX-049 | Portrait profile photos rendered as an oval or cut off the subject | Crop the image in a square with a circular preview, verify keyboard framing and a saved square image after reload. |
+
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

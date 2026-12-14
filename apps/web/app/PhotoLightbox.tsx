@@ -289,6 +289,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         {issue && <p role="alert">{issue}</p>}
         {panel === "info" && (detail ? <>
           <h3>{detail.name}</h3>
+          {project && detail.memory && <p><Link
+            href={`/projects/${project}?view=memories&memory=${detail.memory.id}`}
+            onClick={() => navigate(close)}>Open memory <strong>{detail.memory.title}</strong></Link></p>}
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {position && <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}

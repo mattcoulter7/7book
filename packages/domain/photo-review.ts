@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
-import { photoTags } from "@7book/ai/photo-tags";
 import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type RawMetadata } from "@7book/clustering/metadata";
 import { BookError, id, revision } from "@7book/contracts";
@@ -12,7 +11,7 @@ import { correctPhotos, updateGallery } from "./account-gallery";
 import { editBoard } from "./board";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { lockProject, movePhotos, touchBook } from "./memories";
-import { calendarApplies, independentLocation } from "./memory-order";
+import { calendarApplies, independentLocation, nearbyCapture } from "./memory-order";
 import { searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
 import { readReviewWarnings } from "./books";
@@ -31,14 +30,15 @@ export type ReviewCard = { key: string; asset: string; title: string; evidence: 
 
 type Row = {
   asset: string; state: string; thumb: boolean; raw: RawMetadata; overrides: RawMetadata; memory: string | null;
-  trip: string | null; memory_title: string; location: string; latitude: number | null; longitude: number | null;
+  trip: string | null; memory_title: string; grouping: string | null; memory_included: boolean;
+  location: string; latitude: number | null; longitude: number | null;
   rating: Record<string, unknown> | null; vector: string | null; calendar: string | null; calendar_state: string | null;
   calendar_latitude: number | null; calendar_longitude: number | null; dismissals: string[];
   visual_revision: number; stack: string | null; split: string[];
   original_missing: boolean;
   rotating: boolean;
   embed_checksum: string | null;
-  picked: boolean;
+  picked: boolean; spread_picked: boolean;
 };
 
 export type ReviewUndo = { kind: "correction" | "board" | "rotation"; change: string };
@@ -63,9 +63,11 @@ type Candidate = ReviewCard & { confidence: number; targets: string[]; conflicti
 async function candidates(db: Tx | typeof pool, owner: string, project: string, focus?: string, onlyPicked = false) {
   const { rows } = await db.query<Row>(`SELECT pa.asset,a.state,ma.stack,a.visual_revision,
     ARRAY(SELECT CASE WHEN so.left_asset=a.id THEN so.right_asset ELSE so.left_asset END FROM stack_override so
-      WHERE so.memory=ma.memory AND NOT so.together AND a.id IN (so.left_asset,so.right_asset)) AS split,a.original_missing,((selected.asset IS NOT NULL AND m.included AND m.selection_accepted AND NOT ma.excluded)
+      WHERE so.memory=ma.memory AND NOT so.together AND a.id IN (so.left_asset,so.right_asset)) AS split,a.original_missing,
+    (selected.asset IS NOT NULL AND m.included AND m.selection_accepted AND NOT ma.excluded) AS spread_picked,
+    ((selected.asset IS NOT NULL AND m.included AND m.selection_accepted AND NOT ma.excluded)
       OR (p.include_cover AND p.cover_asset IS NOT NULL AND p.cover_asset=a.id)) AS picked,thumb.asset IS NOT NULL AS thumb,
-    coalesce(md.raw,'{}') AS raw,pa.overrides,ma.memory,m.trip,m.title AS memory_title,
+    coalesce(md.raw,'{}') AS raw,pa.overrides,ma.memory,m.trip,m.title AS memory_title,m.grouping,m.included AS memory_included,
     CASE WHEN m.location_confirmed THEN m.location ELSE '' END AS location,
     CASE WHEN m.location_confirmed THEN m.latitude END AS latitude,
     CASE WHEN m.location_confirmed THEN m.longitude END AS longitude,
@@ -91,11 +93,11 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
   const photos = rows.map((row) => {
     const metadata = normalizeMetadata(row.raw, row.overrides);
     const day = metadata.localDate ? Date.parse(metadata.localDate) / dayMs : null;
-    return { ...row, metadata, day, anchor: independentLocation(row.raw, row.overrides) && !metadata.placeConflict, tags: new Set(photoTags(row.rating).map((tag) => tag.toLowerCase())) };
+    return { ...row, metadata, day, anchor: independentLocation(row.raw, row.overrides) && !metadata.placeConflict };
   });
   const memories = Map.groupBy(photos.filter((photo) => photo.memory), (photo) => photo.memory);
   const byDay = Map.groupBy(photos.filter((photo) => photo.day !== null && photo.state === "ready"), (photo) => photo.day);
-  const byTrip = Map.groupBy(photos.filter((photo) => photo.trip && photo.memory), (photo) => photo.trip);
+  const byTrip = Map.groupBy(photos.filter((photo) => photo.trip && photo.memory && photo.memory_included && photo.grouping !== "theme"), (photo) => photo.trip);
   const variants = Map.groupBy(photos.flatMap((photo) => photo.metadata.variantKeys.map((key) => ({ key, photo }))), ({ key }) => key);
   const stacks = Map.groupBy(photos.filter((photo) => photo.memory && photo.stack), (photo) => photo.memory + ":" + photo.stack);
   const vectorCache = new Map<string, number[]>();
@@ -146,7 +148,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       const card = { key, asset, title, evidence, references: [], support, change, confidence, targets, guard, rejectedVenues, affected: targets.length,
         conflictingCapturePins: change.kind === "place" && change.lookup && metadata.placeConflict ? metadata.places : undefined,
         alternatives: 0, thumbnail: photo.thumb, memory,
-        repairable: change.kind === "exception" && photo.original_missing && photo.picked };
+        repairable: change.kind === "exception" && photo.original_missing && photo.spread_picked };
       if (existing >= 0) proposals[existing] = card;
       else proposals.push(card);
     };
@@ -184,10 +186,13 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
         addPlace(matched ? .99 : .73, metadata.place ?? point(photo.calendar_latitude, photo.calendar_longitude, true),
           photo.calendar, matched ? "The photo and a Google Calendar event point to this place." : "A Google Calendar event lists this place near the capture time.");
       }
-      if (needsPlace) {
-        addPlace(.79, point(photo.latitude, photo.longitude, true), photo.location, "This memory has a confirmed location.");
-        for (const peer of peers) {
-          if (peer.anchor) addPlace(.66, peer.metadata.place, peer.metadata.label ?? "", "Another photo in this memory was taken here.",
+      if (needsPlace && photo.grouping !== "theme") {
+        const recent = peers.filter((peer) => nearbyCapture(metadata, peer.metadata));
+        if (recent.length === peers.length) {
+          addPlace(.79, point(photo.latitude, photo.longitude, true), photo.location, "This memory has a confirmed location.");
+        }
+        for (const peer of recent) {
+          if (peer.anchor) addPlace(.66, peer.metadata.place, peer.metadata.label ?? "", "Another photo from around the same time in this memory was taken here.",
             peer.thumb ? peer.asset : undefined);
         }
       }
@@ -226,23 +231,31 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
           }
         }
       }
-      if ((!metadata.localDate || metadata.dateConflict) && !metadata.dateRange) {
-        for (const peer of peers) {
-          if (peer.metadata.localDate && !peer.metadata.dateConflict && peer.metadata.dateSource !== "Your correction") {
-            add(.61, { kind: "date", value: { day: peer.metadata.localDate } }, "Use this capture date",
-              "Another photo in the same memory has this date.", peer.thumb ? [peer.asset] : []);
-          }
-        }
+      if (!metadata.localDate && !metadata.dateRange && photo.grouping !== "theme") {
+        const dated = peers.filter(({ metadata: info }) => info.localDate && !info.dateConflict && info.dateSource !== "Your correction");
+        const days = new Set(dated.map(({ metadata: info }) => info.localDate!));
+        if (days.size === 1) add(.61, { kind: "date", value: { day: dated[0].metadata.localDate! } }, "Use this capture date",
+          "The dated photos in this memory were taken on this day.", dated.filter(({ thumb }) => thumb).map(({ asset }) => asset));
       }
-      if (photo.trip && memory && !peers.length && photo.tags.size) {
+      if (photo.trip && memory && photo.memory_included && !peers.length && metadata.localDate && !metadata.dateConflict) {
         const others = Map.groupBy((byTrip.get(photo.trip) ?? []).filter((peer) => peer.memory !== memory), (peer) => peer.memory!);
         for (const [target, members] of others) {
           if (members.length < 2) continue;
-          const shared = [...photo.tags].filter((tag) => members.filter((peer) => peer.tags.has(tag)).length >= Math.ceil(members.length / 2));
-          if (!shared.length) continue;
-          add(.62 + Math.min(shared.length, 4) * .025, { kind: "move", value: { memory: target } },
-            "Move to " + members[0].memory_title, "This memory from the same trip shares " + shared.join(", ") + ".",
-            members.filter((peer) => peer.thumb && shared.some((tag) => peer.tags.has(tag))).map((peer) => peer.asset));
+          const match = members.flatMap((peer) => {
+            if (!nearbyCapture(metadata, peer.metadata)) return [];
+            const gap = metadata.place && peer.metadata.place && !metadata.placeConflict && !peer.metadata.placeConflict
+              ? distanceKm(metadata.place, peer.metadata.place) : null;
+            if (gap !== null && gap > .6) return [];
+            const visual = photo.vector && peer.vector ? similarity(vector(photo), vector(peer)) : 0;
+            return visual >= .86 || gap !== null && gap <= .15 && metadata.localDateTime && peer.metadata.localDateTime
+              ? [{ peer, visual }] : [];
+          }).sort((a, b) => b.visual - a.visual);
+          if (!match.length) continue;
+          add(.66 + Math.max(0, match[0].visual) * .1, { kind: "move", value: { memory: target } },
+            "Move to " + members[0].memory_title, match[0].visual >= .86
+              ? "This memory from the same trip contains visually similar photos taken around the same time."
+              : "This memory from the same trip contains photos taken around the same time and place.",
+            match.filter(({ peer }) => peer.thumb).map(({ peer }) => peer.asset));
         }
       }
     }
@@ -250,7 +263,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       : photo.state !== "ready" ? "" : metadata.dateConflict ? "Capture dates disagree"
       : metadata.placeConflict ? "Photo locations disagree" : !metadata.localDate && !metadata.dateRange ? "Capture date unknown"
       : !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction" ? "Place unknown" : "";
-    if (reason) add(0, { kind: "exception", value: { reason } }, reason, photo.original_missing && photo.picked
+    if (reason) add(0, { kind: "exception", value: { reason } }, reason, photo.original_missing && photo.spread_picked
       ? "The preview is still available. Upload the full-size version to use it in this book." : "Open the photo to review its details.");
     const distinct: typeof proposals = [];
     for (const proposed of proposals.sort((left, right) => right.confidence - left.confidence)) {
@@ -268,25 +281,28 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
   return cards.sort((a, b) => b.confidence - a.confidence);
 }
 
-export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string, onlyPicked = false, placeFirst = false) {
+export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string, onlyPicked = false, placeFirst = false, printOnly = false) {
   const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const [all, print] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked), focus ? [] : readReviewWarnings(owner, project)]);
-  const reported = new Set<string>();
+  const [all, print] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
+    focus && !printOnly ? [] : readReviewWarnings(owner, project)]);
+  const reported = new Set(all.filter((item) => item.title === "Full-size photo unavailable").map(({ asset }) => asset));
   for (const warning of print.sort((left, right) => left.ppi - right.ppi)) {
     if (reported.has(warning.asset)) continue;
     reported.add(warning.asset);
     const reason = "Low print resolution";
     all.push({ key: createHash("sha256").update(reason + warning.asset).digest("hex"), asset: warning.asset,
       title: reason, evidence: `This photo prints at ${warning.ppi} PPI after cropping. The print target is 300 PPI.`,
-      change: { kind: "exception", value: { reason } }, thumbnail: true, references: [], repairable: true,
+      change: { kind: "exception", value: { reason } }, thumbnail: true, references: [], repairable: Boolean(warning.memory),
       alternatives: 0, confidence: 0, targets: [warning.asset], memory: warning.memory });
   }
   const rank = (item: ReviewCard & { confidence: number }) => item.confidence ? 10 + item.confidence
     : item.title === "Full-size photo unavailable" ? 2 : item.title === "Low print resolution" ? 1 : 0;
   all.sort((left, right) => rank(right) - rank(left));
-  const scoped = focus ? all.filter(({ asset, change }) => asset === focus && change.kind !== "exception") : all;
+  const scoped = printOnly ? all.filter(({ title, change }) => change.kind === "exception" &&
+    (title === "Full-size photo unavailable" || title === "Low print resolution"))
+    : focus ? all.filter(({ asset, change }) => asset === focus && change.kind !== "exception") : all;
   const assets = [...new Set(scoped.map(({ asset }) => asset))];
   const remaining = new Set(assets.slice(after ? assets.indexOf(after) + 1 : 0));
   const cards = scoped.filter(({ asset }) => remaining.has(asset));
@@ -302,7 +318,7 @@ export async function photoReview(owner: string, project: string, after?: string
     exceptions: cards.filter(({ change }) => change.kind === "exception").length };
 }
 
-const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), onlyPicked: z.boolean().optional() });
+const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), onlyPicked: z.boolean().optional(), printOnly: z.boolean().optional() });
 export const reviewDecision = z.discriminatedUnion("decision", [
   z.object({ asset: id, key: reviewKey, decision: z.enum(["apply", "dismiss"]), revision,
     guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
@@ -403,7 +419,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     undo = { kind: "rotation", change };
   }
   const next = input.navigation ? await photoReview(owner, project, input.navigation.after, input.asset, undefined,
-    input.navigation.focus, input.navigation.onlyPicked, "placeDismissed" in pending && pending.placeDismissed)
+    input.navigation.focus, input.navigation.onlyPicked, "placeDismissed" in pending && pending.placeDismissed, input.navigation.printOnly)
     .catch(() => undefined) : undefined;
   return { saved: true, undo, next };
 }

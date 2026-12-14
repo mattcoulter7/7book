@@ -388,6 +388,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
   async function commit({ source, spot, base }: Session) {
     if (!spot || committing.current || busy) return false;
     const next = projectBoard(base, source, spot);
+    next.memories = next.memories.filter(({ photos }) => photos.length > 0);
     if (source.kind === "memory" && next.memories.every((memory, index) =>
       memory.id === base.memories[index]?.id && memory.trip?.id === base.memories[index]?.trip?.id)) return false;
     if (source.kind !== "memory" && source.ids.length > 500) { setNotice({ message: "Choose up to 500 photos for one move." }); return false; }

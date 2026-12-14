@@ -629,11 +629,20 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .pick-calculation > strong { margin-inline-start: auto; }
 .pick-calculation img, .comparison-result img { width: 48px; height: 38px; object-fit: cover; border-radius: 6px; }
 .comparison-ballots ol { display: grid; gap: 5px; padding-inline-start: 22px; }
-.avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.avatar img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; aspect-ratio: 1; border-radius: 50%; object-fit: cover; }
+.profile-toggle .avatar { overflow: hidden; }
 .avatar.profile-avatar { position: relative; width: 84px; height: 84px; padding: 0; border-radius: 50%; font-size: 1.65rem; }
 .profile-camera { position: absolute; bottom: 0; right: 0; display: grid; place-items: center; width: 28px; height: 28px;
   background: var(--ink); color: var(--paper); border: 2px solid var(--paper); border-radius: 50%; }
 .profile-photo-menu { margin: 8px 0 14px; display: grid; gap: 8px; }
+.profile-crop { display: grid; gap: 8px; width: min(100%, 320px); }
+.profile-crop h3 { margin: 0; }
+.profile-crop-frame { position: relative; overflow: hidden; aspect-ratio: 1; background: var(--ink); border-radius: 10px; cursor: grab; touch-action: none; }
+.profile-crop-frame:active { cursor: grabbing; }
+.profile-crop-frame img { position: absolute; max-width: none; pointer-events: none; }
+.profile-crop-frame::after { content: ""; pointer-events: none; position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 10em #27223885; }
+.profile-crop label { display: flex; align-items: center; gap: 8px; }
+.profile-crop input { min-width: 0; }
 .avatar-library { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; margin-top: 8px; }
 .standout-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(110px, 34vw), 1fr)); gap: 8px; }
 .standout-photos button { width: 100%; aspect-ratio: 4 / 3; }

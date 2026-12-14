@@ -57,7 +57,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   return <div className="workspace-content">
     <BookPages scene={scene} requested={requested} memory={memory} project={project} zoom={zoom} />
     <div className="book-controls">
-      <section className="workspace-section form-stack">
+      <section className="workspace-section form-stack" id="book-settings">
         <h2>Book pages</h2>
         <label>Book size <select ref={sizeControl} value={pending?.op === "size" ? pending.size : book.size} disabled={busy || !!pending}
           onChange={async (event) => {

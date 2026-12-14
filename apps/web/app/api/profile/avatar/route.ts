@@ -34,7 +34,9 @@ export async function POST(request: Request) {
   try {
     requireOrigin(request);
     const user = await requireAccount(request.headers);
-    const asset = new URL(request.url).searchParams.get("asset");
+    const query = new URL(request.url).searchParams;
+    const asset = query.get("asset");
+    const preview = query.has("preview");
     if (asset !== null) {
       const selected = asset === "" ? null : id.parse(asset);
       const { rowCount } = await pool.query(`UPDATE app_profile SET avatar_asset=$2,avatar_image=NULL,avatar_revision=avatar_revision+1
@@ -58,12 +60,13 @@ export async function POST(request: Request) {
         }
         chunks.push(part.value);
       }
-      const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/avatar", {
+      const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + (preview ? "/avatar?preview=true" : "/avatar"), {
         method: "POST", body: Buffer.concat(chunks), signal: AbortSignal.timeout(20_000),
       }).catch(() => null);
       if (!response?.ok) throw new BookError("IMAGE_UPLOAD", response?.status === 422
         ? "Choose a supported still photo." : "The photo could not be prepared. Try again.", response?.status === 422 ? 422 : 503);
       const bytes = Buffer.from(await response.arrayBuffer());
+      if (preview) return new Response(new Uint8Array(bytes), { headers });
       await pool.query("UPDATE app_profile SET avatar_asset=NULL,avatar_image=$2,avatar_revision=avatar_revision+1 WHERE id=$1", [user.id, bytes]);
     }
     return Response.json({ saved: true });

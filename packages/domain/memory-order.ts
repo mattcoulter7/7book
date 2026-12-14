@@ -21,6 +21,14 @@ type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
 export type MemoryPlace = Place & { name: string | null; photos: number; regions: string[] };
 
+export function nearbyCapture(left: Evidence, right: Evidence) {
+  if (!left.localDate || !right.localDate || left.dateConflict || right.dateConflict) return false;
+  if (left.instant && right.instant) return Math.abs(Date.parse(left.instant) - Date.parse(right.instant)) <= 3 * 3_600_000;
+  if (left.localDate !== right.localDate) return false;
+  return !left.localDateTime || !right.localDateTime ||
+    Math.abs(Date.parse(left.localDateTime + "Z") - Date.parse(right.localDateTime + "Z")) <= 3 * 3_600_000;
+}
+
 export function independentLocation(raw: RawMetadata, overrides: RawMetadata) {
   const corrections = raw["7book:Corrections"] as RawMetadata | undefined;
   return !["latitude", "longitude", "placeLabel", "googlePlaceId"].some((field) =>
@@ -42,14 +50,15 @@ export function placeEvidence(photo: PlaceEvidence) {
     regions: calendar?.regions ?? [] } : null;
 }
 
-export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string, independent = false) {
+export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string, independent = false, excludingAsset?: string) {
   const { rows } = await tx.query<{ memory: string; raw: RawMetadata | null; overrides: RawMetadata }>(`SELECT ma.memory,md.raw,pa.overrides
     FROM memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
     JOIN memory assigned ON assigned.id=ma.memory
     JOIN asset a ON a.id=ma.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN asset_metadata md ON md.asset=a.id
     WHERE ma.project=$1 AND NOT ma.excluded AND ($2::uuid IS NULL OR ma.memory=$2)
-      AND ($3::uuid IS NULL OR assigned.trip=$3) ORDER BY ma.asset`, [project, memory ?? null, trip ?? null]);
+      AND ($3::uuid IS NULL OR assigned.trip=$3) AND ma.asset IS DISTINCT FROM $4::uuid
+    ORDER BY ma.asset`, [project, memory ?? null, trip ?? null, excludingAsset ?? null]);
   return Map.groupBy(rows.filter(({ raw, overrides }) => !independent || independentLocation(raw ?? {}, overrides)).map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
     ({ memory, ...normalizeMetadata(raw ?? {}, overrides) })), (row) => row.memory);
 }

@@ -15,7 +15,9 @@ type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
 
-export function PhotoReview({ project, library, initial, focus }: { project: string; library: string; initial: Review; focus?: string }) {
+export function PhotoReview({ project, library, initial, focus, printOnly = false }: {
+  project: string; library: string; initial: Review; focus?: string; printOnly?: boolean;
+}) {
   const [review, setReview] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
@@ -104,12 +106,13 @@ export function PhotoReview({ project, library, initial, focus }: { project: str
       if (restart) skip.current = undefined;
       const query = new URLSearchParams({ review: "1" });
       if (focus) query.set("focus", focus);
+      if (printOnly) query.set("print", "1");
       if (picked) query.set("onlyPicked", "1");
       let next: Review | undefined;
       if (card && (decision === "apply" || decision === "dismiss")) {
         const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key,
           revision: review.revision, guard: card.guard, rejectVenue,
-          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, after: skip.current },
+          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, after: skip.current, printOnly },
           venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point } : undefined } });
         if (rejectVenue && matched) {
           setPlaces({ ...matched, index: matched.index + 1 });
@@ -151,12 +154,19 @@ export function PhotoReview({ project, library, initial, focus }: { project: str
 
   return <section className="workspace-content photo-review">
     <div className="section-heading">
-      <h2 ref={heading} tabIndex={-1}>Action required</h2>
-      <span aria-live="polite">{review.suggestions} {review.suggestions === 1 ? "suggestion" : "suggestions"}{review.exceptions > 0 &&
-        ` · ${review.exceptions} ${review.exceptions === 1 ? "photo issue" : "photo issues"}`}</span>
-      <Link href={`/projects/${project}?view=review&section=standouts`}>Standouts without a memory</Link>
+      <h2 ref={heading} tabIndex={-1}>{printOnly ? "Print quality" : "Action required"}</h2>
+      <span aria-live="polite">{printOnly
+        ? `${review.remaining} ${review.remaining === 1 ? "photo" : "photos"} to review`
+        : <>{review.suggestions} {review.suggestions === 1 ? "suggestion" : "suggestions"}{review.exceptions > 0 &&
+          ` · ${review.exceptions} ${review.exceptions === 1 ? "photo issue" : "photo issues"}`}</>}</span>
+      <nav className="photo-actions" aria-label="Review views">
+        {printOnly ? <Link href={`/projects/${project}?view=review`}>All suggestions</Link> : <>
+          <Link href={`/projects/${project}?view=review&section=print`}>Print quality</Link>
+          <Link href={`/projects/${project}?view=review&section=standouts`}>Unpicked standouts</Link>
+        </>}
+      </nav>
     </div>
-    {!focus && <div className="review-filter">
+    {!focus && !printOnly && <div className="review-filter">
       <label><input type="checkbox" checked={onlyPicked} disabled={busy}
         onChange={(event) => void advance(undefined, true, true, event.target.checked)} /> Only review photos picked for the book</label>
       <small>Reviewing all photos is recommended. Better metadata can strengthen memories and improve future picks.</small>
@@ -188,6 +198,11 @@ export function PhotoReview({ project, library, initial, focus }: { project: str
           ? date.format(new Date(card.change.value.day + "T12:00:00Z"))
           : time.format(new Date(card.change.value.capture.replace(" ", "T").slice(0, 19) + "Z"))}</strong>}
         <p>{card.evidence}</p>
+        {card.change.kind === "move" && <Link href={`/projects/${project}?view=memories&memory=${card.change.value.memory}`}
+          target="_blank" rel="noreferrer">View destination memory <small>(opens in a new tab)</small></Link>}
+        {printOnly && (card.repairable && card.memory
+          ? <Link href={`/projects/${project}?view=memories&memory=${card.memory}&photo=${card.asset}`}>Open in memory</Link>
+          : <Link href={`/projects/${project}?view=book#book-settings`}>Choose a different cover</Link>)}
         {!!card.references.length && <div className="review-references" role="group" aria-label="Reference photos">
           {card.references.map((asset, index) => <button key={asset} type="button" className="quiet" aria-label={`Open reference photo ${index + 1}`}
             onClick={(event) => open(asset, event.currentTarget)}><img className="review-evidence" src={`/api/photos/${asset}/thumbnail`} alt="" /></button>)}
@@ -209,7 +224,7 @@ export function PhotoReview({ project, library, initial, focus }: { project: str
           card={card} library={library} project={project} revision={review.revision} onReplace={() => void advance()} />}
       </div>
     </article> : <div className="workspace-section">
-      <p>{focus ? "You’ve reached the end of the suggestions for this photo." : skip.current ? "You’ve reached the end of this pass." : "You’re caught up."}</p>
+      <p>{focus ? "You’ve reached the end of the suggestions for this photo." : skip.current ? "You’ve reached the end of this pass." : printOnly ? "No photos need attention for printing." : "You’re caught up."}</p>
       {focus ? <Link href={`/projects/${project}?view=review`}>Review other photos</Link>
         : <button type="button" className="quiet" disabled={busy} onClick={() => void advance(undefined, true)}>Check again</button>}
     </div>}

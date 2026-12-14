@@ -10,7 +10,7 @@ export const photoTotal = (count: number) => `${count} ${count === 1 ? "photo" :
 const memoryTotal = (count: number) => `${count} ${count === 1 ? "memory" : "memories"}`;
 export const groupingLabel: Record<NonNullable<BoardMemory["grouping"]>, string> = {
   time: "Grouped by time", place: "Grouped by place", similarity: "Grouped by similar photos", manual: "Grouped by you",
-  uncertain: "Check this grouping", theme: "Recurring theme",
+  uncertain: "Check this grouping", theme: "Check this grouping",
 };
 
 export function TripBranch({ trip, memories, open, toggle, busy, revision, rename, addMemory, children, receiving }: {
@@ -75,7 +75,6 @@ export function RegroupPanel({ state, revision, busy, applying, refresh, apply, 
     {"error" in state && <p role="alert">{state.error}</p>}
     {preview && <>
       <p role="status">{photoTotal(preview.photos)} checked · {memoryTotal(preview.memories)} in the proposed timeline · {preview.trips} proposed {preview.trips === 1 ? "trip" : "trips"}.</p>
-      {Boolean(preview.themes) && <p>{preview.themes} recurring {preview.themes === 1 ? "theme brings" : "themes bring"} together single photos from different days.</p>}
       {preview.preserved > 0 && <p>Photo assignments stay the same in {memoryTotal(preview.preserved)} with existing edits.</p>}
       {preview.review > 0 && <p>{preview.review} to review in Unsorted or marked memories.</p>}
     </>}

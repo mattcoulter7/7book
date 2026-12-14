@@ -79,7 +79,7 @@ async function main() {
     await page.goto(path + "?view=review&section=standouts");
     const score = page.getByRole("slider", { name: /Minimum score/ });
     await score.press("End");
-    await page.getByText("No unassigned photos rated 100 or above.", { exact: true }).waitFor();
+    await page.getByText("No unpicked photos rated 100 or above.", { exact: true }).waitFor();
     await score.press("Home");
     await waitForPhotoImage(page, ".standout-photos img");
     await capture(page, "standout-score-1440");

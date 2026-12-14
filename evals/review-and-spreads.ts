@@ -52,8 +52,11 @@ async function main() {
     }
     for (const [asset, latitude] of [[panorama, -38.31], [portrait, -38.3101], [square, -38.3102], [wide, -37.9]] as const) {
       await tx.query("UPDATE asset_metadata SET raw=raw||$2 WHERE asset=$1", [asset,
-        { "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.93 }]);
+        { "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.93,
+          "ExifIFD:DateTimeOriginal": "2025:05:26 12:10:00" }]);
     }
+    await tx.query("UPDATE asset_metadata SET raw=raw||$2 WHERE asset=$1",
+      [full, { "ExifIFD:DateTimeOriginal": "2025:05:26 12:00:00" }]);
     await tx.query(`UPDATE memory SET location='Coastal Coffee',location_confirmed=true,latitude=-38.31,longitude=144.93 WHERE id=$1`, [memories[0]]);
   });
   const book = await readBook(owner, project);
@@ -188,7 +191,9 @@ async function main() {
     await tx.query("INSERT INTO memory_trip(id,project,title,source) VALUES ($1,$2,'Kayak trip','time')", [trip, project]);
     await tx.query("UPDATE memory SET trip=$2,included=true WHERE id=ANY($1::uuid[])", [[source, memories[0]], trip]);
     await tx.query("UPDATE project_asset SET included=true,overrides=$3 WHERE asset=$1 AND project=$2",
-      [singleton, project, { placeLabel: "Launch ramp", latitude: -38.3, longitude: 144.9 }]);
+      [singleton, project, { placeLabel: "Launch ramp", latitude: -38.31005, longitude: 144.93 }]);
+    await tx.query("UPDATE asset_metadata SET raw=raw||$2 WHERE asset=$1",
+      [singleton, { "ExifIFD:DateTimeOriginal": "2025:05:26 12:15:00" }]);
     await tx.query("INSERT INTO memory_asset(memory,project,asset,provenance,stack) VALUES ($1,$2,$3,'confirmed',$3)", [source, project, singleton]);
     const tagged = [portrait, square, wide, singleton];
     await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
