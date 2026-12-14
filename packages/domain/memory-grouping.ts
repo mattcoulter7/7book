@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, previousEditorialVersion } from "@7book/ai/editorial";
+import { readableEditorialVersions } from "@7book/ai/editorial";
 import { photoTags } from "@7book/ai/photo-tags";
 import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
@@ -71,10 +71,10 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean, themesOnl
     ${vectors ? `LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
     LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$3 AND ae.preprocess_version=$2 AND ae.input_checksum=d.checksum
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis ar WHERE ar.asset=a.id AND ar.input_checksum=d.checksum
-      AND ar.version IN ($4,$5) ORDER BY (ar.version=$4) DESC,ar.created_at DESC LIMIT 1) analysis ON true` : ""}
+      AND ar.version=ANY($4::text[]) ORDER BY array_position($4::text[],ar.version),ar.created_at DESC LIMIT 1) analysis ON true` : ""}
     WHERE pa.project=$1 AND pa.included ${themesOnly ? `AND m.id IS NOT NULL AND m.trip IS NULL AND (m.grouping='theme' OR NOT EXISTS (
       SELECT 1 FROM memory_asset peer WHERE peer.memory=m.id AND peer.asset<>pa.asset))` : ""} ORDER BY pa.asset`,
-  vectors ? [project, lock.preprocessingVersion, embeddingSpace, editorialVersion, previousEditorialVersion] : [project]);
+  vectors ? [project, lock.preprocessingVersion, embeddingSpace, readableEditorialVersions] : [project]);
   return rows;
 }
 
@@ -134,9 +134,9 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, incoming: PhotoMetadat
       ae.embedding::text AS vector,analysis.result AS signals FROM asset_derivative d
       LEFT JOIN asset_embedding ae ON ae.asset=d.asset AND ae.preprocess_version=$2 AND ae.input_checksum=d.checksum AND ae.space=$3
       LEFT JOIN LATERAL (SELECT result FROM asset_analysis ar WHERE ar.asset=d.asset AND ar.input_checksum=d.checksum
-        AND ar.version IN ($4,$5) ORDER BY (ar.version=$4) DESC,ar.created_at DESC LIMIT 1) analysis ON true
+        AND ar.version=ANY($4::text[]) ORDER BY array_position($4::text[],ar.version),ar.created_at DESC LIMIT 1) analysis ON true
       WHERE d.asset=ANY($1::uuid[]) AND d.preprocess_version=$2 AND d.purpose='analysis'`,
-    [near, lock.preprocessingVersion, embeddingSpace, editorialVersion, previousEditorialVersion]);
+    [near, lock.preprocessingVersion, embeddingSpace, readableEditorialVersions]);
     for (const row of evidence) {
       const candidate = photos.get(row.asset)!;
       candidate.vector = row.vector ? JSON.parse(row.vector) as number[] : null;

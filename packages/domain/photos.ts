@@ -1,7 +1,7 @@
 import { interpret } from "@7book/clustering";
 import { normalizeMetadata, type RawMetadata } from "@7book/clustering/metadata";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, rubric } from "@7book/ai/editorial";
+import { editorialVersion, readableEditorialVersions, rubric } from "@7book/ai/editorial";
 import { photoPageSize, uploadLifetimeMs, type BookPhotos, type PhotoFilter } from "@7book/contracts/photos";
 import { pool, transaction, type Tx } from "@7book/db";
 import { z } from "zod";
@@ -65,9 +65,12 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='thumb' AND d.preprocess_version=$5
     LEFT JOIN asset_derivative analysis ON analysis.asset=a.id AND analysis.purpose='analysis' AND analysis.preprocess_version=$5
-    LEFT JOIN processing_task v ON v.kind='vision' AND v.input_key=a.id || ':' || $6 || ':' || analysis.checksum
+    LEFT JOIN LATERAL (SELECT state FROM processing_task WHERE kind='vision' AND input_key IN (
+      SELECT a.id || ':' || version || ':' || analysis.checksum FROM unnest($11::text[]) AS version
+    ) ORDER BY (state IN ('pending','running')) DESC,(input_key=a.id || ':' || $6 || ':' || analysis.checksum) DESC,created_at DESC LIMIT 1) v ON true
     LEFT JOIN processing_task t ON t.kind='embedding' AND t.input_key=a.id || ':' || $7 || ':' || analysis.checksum
-    LEFT JOIN asset_analysis aa ON aa.asset=a.id AND aa.kind=$8 AND aa.version=$6 AND aa.input_checksum=analysis.checksum
+    LEFT JOIN LATERAL (SELECT ar.asset FROM asset_analysis ar WHERE ar.asset=a.id AND ar.kind=$8
+      AND ar.version=ANY($11::text[]) AND ar.input_checksum=analysis.checksum LIMIT 1) aa ON true
     LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$7 AND ae.preprocess_version=$5 AND ae.input_checksum=analysis.checksum
     LEFT JOIN photo_processing_request hosted ON hosted.owner=a.owner AND hosted.asset=a.id
       AND hosted.generation=($5::text || ':' || $6 || ':' || $7)
@@ -85,7 +88,7 @@ export async function readBookPhotos(owner: string, project: string, after?: str
       AND created_at>now()-($10::bigint * interval '1 millisecond')) AS transferring,
     coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.imported_at DESC,w.id DESC) FROM windowed w),'[]') AS photos
   FROM gallery`,
-  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs]);
+  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs, readableEditorialVersions]);
   const { rows: transfers } = await pool.query<BookPhotos["transfers"][number]>(`SELECT s.id,s.name,t.state='failed' AS failed
     FROM upload_session s JOIN processing_task t ON t.kind='complete' AND t.input_key=s.id::text
     WHERE s.project=$1 AND s.owner=$2 AND s.state='transferring' AND s.created_at>now()-interval '7 days'

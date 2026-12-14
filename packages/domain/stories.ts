@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { editorialVersion, previousEditorialVersion, legacyEditorialVersion, readVenueText } from "@7book/ai/editorial";
+import { readableEditorialVersions, legacyEditorialVersion, readVenueText } from "@7book/ai/editorial";
 import { distanceKm } from "@7book/clustering";
 import { lock } from "@7book/ai";
 import { BookError, id, revision } from "@7book/contracts";
@@ -86,9 +86,9 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
     LEFT JOIN asset_derivative t ON t.asset=s.asset AND t.purpose='thumb' AND t.preprocess_version=$4
     LEFT JOIN asset_derivative d ON d.asset=s.asset AND d.purpose='analysis' AND d.preprocess_version=$4
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis a WHERE a.asset=s.asset AND a.input_checksum=d.checksum
-      AND a.version=ANY($5::text[]) ORDER BY (a.version=$6) DESC,a.created_at DESC LIMIT 1) aa ON true
+      AND a.version=ANY($5::text[]) ORDER BY array_position($5::text[],a.version),a.created_at DESC LIMIT 1) aa ON true
     WHERE s.memory=$1 ORDER BY s.position`,
-  [record.id, owner, project, lock.preprocessingVersion, [editorialVersion, previousEditorialVersion, legacyEditorialVersion], editorialVersion]);
+  [record.id, owner, project, lock.preprocessingVersion, [...readableEditorialVersions, legacyEditorialVersion]]);
   if (!rows.length && !context.trim() && !record.location_confirmed) return false;
   const evidence = summarizeMemory(record, (await memoryEvidence(tx, project, record.id)).get(record.id) ?? []);
   const photos = rows.map(({ observation, venueText, note, raw, overrides }) => {

@@ -60,6 +60,12 @@ Use Gemini's free tier with synthetic fixtures on an isolated instance. Google's
 
 Gemini replaces Ollama for photo assessments, [memory curation](photo-curation.md), stories and context suggestions. The image service still makes derivatives and runs the pinned SigLIP2 embedding model on CPU. The renderer still uses Chromium, so leave RAM for PDF exports along with the database, broker and other services.
 
+## Switching the model on an existing installation
+
+Point the four 7book aliases at the new model in LiteLLM, then set `ASSESSMENT_ROUTE_VERSION` and `COMPARISON_ROUTE_VERSION` on the web and worker services to match. With GPT-6.2 Sol, use `gpt-6.2-sol` for both settings. Keep the provider credential in LiteLLM's private environment. Verify each alias with synthetic inputs before sending library photos through it.
+
+Set `ASSESSMENT_COMPATIBLE_ROUTE_VERSIONS` and `COMPARISON_COMPATIBLE_ROUTE_VERSIONS` to the previous route identifiers to retain compatible results during the change. The app prefers new scores and comparisons when available. Older ratings require the same image data, and older comparisons require the same photos and pick count. Pause the worker while changing the proxy and refresh the web and worker settings together so jobs are attributed to the correct model.
+
 ## Setup verification
 
 | Scenario | Result |
