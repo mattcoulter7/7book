@@ -10,7 +10,7 @@ import { editPhoto, runAutomaticRotation } from "@7book/domain/photo-edit";
 import type { IngestionTask } from "@7book/domain/task-state";
 import { editBook, readBook } from "@7book/domain/books";
 import { authenticate, origin, seed } from "./wave31-fixture";
-import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
+import { googleMapsFixture, googleMapsScript, waitForPhotoImage } from "./google-maps-fixture";
 
 const evidence = ".local/audience-map-history-evidence";
 async function capture(page: Page, name: string) {
@@ -81,14 +81,14 @@ async function main() {
     await score.press("End");
     await page.getByText("No unassigned photos rated 100 or above.", { exact: true }).waitFor();
     await score.press("Home");
-    await page.locator(".standout-photos img").first().evaluate((image: HTMLImageElement) => image.decode());
+    await waitForPhotoImage(page, ".standout-photos img");
     await capture(page, "standout-score-1440");
 
     await page.goto(path + "?photo=" + subject);
     const viewer = page.getByRole("dialog", { name: "Photo viewer" });
     const suggestions = viewer.getByRole("link", { name: /suggestion/ });
     await suggestions.waitFor();
-    await viewer.locator(".lightbox-frame img").first().evaluate((image: HTMLImageElement) => image.decode());
+    await waitForPhotoImage(page, ".lightbox-frame img");
     await capture(page, "photo-suggestions-1440");
     await suggestions.click();
     await page.getByRole("heading", { name: "Fixture Google Café", exact: true }).waitFor();
@@ -98,7 +98,7 @@ async function main() {
     await viewer.getByRole("button", { name: "Photo information" }).click();
     await viewer.getByText(/Edit history/).click();
     await viewer.getByText(/Capture place corrected/).waitFor();
-    await viewer.locator(".lightbox-frame img").first().evaluate((image: HTMLImageElement) => image.decode());
+    await waitForPhotoImage(page, ".lightbox-frame img");
     await capture(page, "history-1440");
     await viewer.getByRole("button", { name: "Undo capture place corrected", exact: true }).click();
     await viewer.getByText("Change undone.", { exact: true }).waitFor();
@@ -114,7 +114,7 @@ async function main() {
       await place.press("Enter");
       await page.getByText("1 photo in this map area", { exact: true }).waitFor();
       await page.locator(`[data-gallery-photo="${cover}"]`).waitFor();
-      await map.locator(`.map-photo-pin img[src="/api/photos/${cover}/thumbnail"]`).evaluate((image: HTMLImageElement) => image.decode());
+      await waitForPhotoImage(page, `.map-photo-pin img[src="/api/photos/${cover}/thumbnail"]`);
       assert.equal(await page.locator(`[data-gallery-photo="${northern}"]`).count(), 0);
       await map.getByRole("button", { name: "Pan map north" }).click();
       await page.locator(`[data-gallery-photo="${northern}"]`).waitFor();

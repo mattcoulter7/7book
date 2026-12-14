@@ -1,3 +1,12 @@
+import type { Page } from "playwright";
+
+export async function waitForPhotoImage(page: Page, selector: string) {
+  await page.waitForFunction((selector) => {
+    const image = document.querySelector<HTMLImageElement>(selector);
+    return Boolean(image?.complete && image.naturalWidth > 0);
+  }, selector);
+}
+
 export const googleMapsScript = /^https:\/\/maps\.googleapis\.com\/maps\/api\/js\?/u;
 export function googleMapsFixture({
   place = "Fixture Google Café",
