@@ -8,6 +8,8 @@ import { PrintPage } from "../../../../../packages/book/PrintPage";
 import type { Page, Scene } from "../../../../../packages/book/types";
 import type { BookDimensions } from "../../../../../packages/book/formats";
 import { curlStrips, type Curl } from "./page-curl";
+import { PhotoMap } from "../../PhotoMap";
+import { PhotoLightbox } from "../../PhotoLightbox";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
@@ -65,6 +67,8 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   const memoryPage = memory ? pages.find((page) => page.memory === memory)?.number : undefined;
   const requestedPage = memoryPage ?? (Number(requested) || 1);
   const [number, setNumber] = useState(requestedPage);
+  const [exploreMap, setExploreMap] = useState(false);
+  const [mapPhoto, setMapPhoto] = useState<{ asset: string; opener: HTMLElement }>();
   const router = useRouter();
   useEffect(() => { setNumber(requestedPage); }, [requestedPage]);
   const index = Math.max(0, spreads.findIndex((items) => items.some((page) => page.number === number)));
@@ -89,6 +93,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   useEffect(() => { setTurn(null); }, [zoom, dimensions]);
 
   const page = spread?.[0];
+  const isMap = spread?.some(({ label }) => label === "Memory map");
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
   const memoryPages = [...new Map((spread ?? []).filter(({ memory }) => memory).map((item) => [item.memory, item])).values()];
   const pageUrl = (value: number, enlarged = zoom) =>
@@ -99,6 +104,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   function go(target: number) {
     const next = spreads[target]?.[0].number;
     if (next === undefined) return;
+    setExploreMap(false);
     setNumber(next);
     window.history.replaceState(window.history.state, "", pageUrl(next));
   }
@@ -121,8 +127,8 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   }
   function turnPage(direction: -1 | 1) {
     const box = stage.current?.getBoundingClientRect();
-    if (turn || animation.current || !spreads[index + direction] || !box) return;
-    if (reducedMotion()) { go(index + direction); return; }
+    if (turn || animation.current || !spreads[index + direction]) return;
+    if (!box || reducedMotion()) { go(index + direction); return; }
     settle({ direction, progress: 0, pull: 0, width: box.width / 2, height: box.height }, true);
   }
   function start(event: PointerEvent<HTMLDivElement>) {
@@ -165,7 +171,10 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
       </Link>}
     </div>
     {page ? <>
-      <div ref={stage} className="book-spread" aria-label="Book pages" onPointerDown={start}
+      {isMap && !shared && <div className="photo-actions"><button type="button" className="quiet" aria-pressed={exploreMap}
+        onClick={() => setExploreMap(!exploreMap)}>{exploreMap ? "Show print map" : "Explore on Google Maps"}</button></div>}
+      {isMap && !shared && exploreMap ? <PhotoMap project={project} initialOpen searchable
+        openPhoto={(asset, opener) => setMapPhoto({ asset, opener })} /> : <div ref={stage} className="book-spread" aria-label="Book pages" onPointerDown={start}
         style={{ "--book-page-ratio": width / height } as CSSProperties}
         onPointerMove={(event) => { const curl = dragCurl(event); if (curl) setTurn(curl); }}
         onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
@@ -179,7 +188,9 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
             <TurningLeaf turn={turn} dimensions={dimensions} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} sharedSource={sharedSource} />
           </>}
         </div>
-      </div>
+      </div>}
+      {mapPhoto && <PhotoLightbox asset={mapPhoto.asset} project={project} label="Photo on the map" returnFocus={mapPhoto.opener}
+        close={() => setMapPhoto(undefined)} />}
       <div className="section-heading print-nav">
         <div className="photo-actions">
           <button type="button" className="quiet" aria-disabled={index === 0 || !!turn} onClick={() => turnPage(-1)}>← Previous</button>

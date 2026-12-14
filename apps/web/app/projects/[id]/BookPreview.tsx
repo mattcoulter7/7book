@@ -16,16 +16,19 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   project: string; book: Book; requested?: string; memory?: string; zoom: boolean; collaborator?: boolean;
 }) {
   const { book, scene, cover, issues, warnings, manual, blocked, exports, previewHash } = data;
+  const warnedPhotos = new Set(warnings.map(({ asset }) => asset)).size;
   const [review, setReview] = useState("");
   const reviewNeeded = Boolean(issues.length || warnings.length || manual);
   const reviewKey = JSON.stringify([previewHash, book.revision, cover?.id, issues, warnings, manual]);
   const confirmed = review === reviewKey;
   const [notice, setNotice] = useState("");
   const [downloadPage, setDownloadPage] = useState("1");
+  const [audienceQuery, setAudienceQuery] = useState("");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
     | { op: "size"; size: BookSize; revision: number }
     | { op: "photo_fit"; fit: "fill" | "fit"; revision: number }
     | { op: "pick_count"; count: number; revision: number }
+    | { op: "audience"; audience: string[]; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
@@ -38,9 +41,13 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
     if (document.activeElement === document.body) sizeControl.current?.focus({ preventScroll: true });
   }, [busy, pending]);
   const coverChoice = pending?.op === "cover" ? pending.asset : data.invalidCover ? null : book.cover_asset;
+  const audience = pending?.op === "audience" ? pending.audience : book.audience;
+  const available = "audienceOptions" in data ? data.audienceOptions ?? [] : [];
+  const options = [...available, ...audience.filter((key) => !available.some((option) => option.key === key))
+    .map((key) => ({ key, label: key.startsWith("person:") ? key.slice(7) : "Unavailable profile", kind: "unavailable" }))];
   const interiorCount = scene.pages.length - Number(book.include_cover);
 
-  async function chooseCover(photo?: Book["photos"][number]) {
+  async function chooseCover(photo?: Book["coverPhotos"][number]) {
     const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
     setExporting(false);
     setPageEdit(input);
@@ -88,7 +95,23 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             setPageEdit(input);
             if (!await mutate({ type: "book", input })) setPageEdit(null);
           }} /> {label}</label>)}
-        {book.include_cover && data.photos.length > 0 && <details className="cover-picker">
+        {!collaborator && <details className="book-audience">
+          <summary>Audience {audience.length > 0 && <small>· {options.filter(({ key }) => audience.includes(key)).map(({ label }) => label).join(", ")}</small>}</summary>
+          <p>Everyone selected here should appear on the cover.</p>
+          {options.length > 7 && <input type="search" value={audienceQuery} aria-label="Find audience members" placeholder="Find a person"
+            onChange={(event) => setAudienceQuery(event.currentTarget.value)} />}
+          <div className="photo-search-people">{options.filter(({ label }) => label.toLocaleLowerCase().includes(audienceQuery.toLocaleLowerCase())).map(({ key, label, kind }) =>
+            <label key={key}><input type="checkbox" checked={audience.includes(key)} disabled={busy || !!pending}
+              onChange={async (event) => {
+                const next = event.currentTarget.checked ? [...audience, key] : audience.filter((item) => item !== key);
+                const input = { op: "audience" as const, audience: next, revision: book.revision };
+                setExporting(false);
+                setPageEdit(input);
+                if (!await mutate({ type: "book", input })) setPageEdit(null);
+              }} /> {label} <small>{kind === "profile" ? "Profile" : kind === "person" ? "Google Photos" : "No longer available"}</small></label>)}</div>
+        </details>}
+        {book.include_cover && audience.length > 0 && !data.coverPhotos.length && <p>No photos in this book include everyone in the audience.</p>}
+        {book.include_cover && data.coverPhotos.length > 0 && <details className="cover-picker">
           <summary>{cover && <img src={"/api/photos/" + cover.id + "/thumbnail"} alt="" />}
             Cover photo <small>{coverChoice ? "Selected" : "Automatic"}</small>
           </summary>
@@ -96,8 +119,8 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             <button className="quiet" type="button" aria-pressed={!coverChoice} disabled={busy || !!pending} onClick={() => void chooseCover()}>
               Automatic
             </button>
-            {data.photos.map((photo) => <button key={photo.id} type="button" className="suggestion-photo cover-option"
-              aria-label={"Use " + (data.stories.find((story) => story.id === photo.memory)?.title ?? "book") + " photo " + (data.photos.indexOf(photo) + 1)}
+            {data.coverPhotos.map((photo, index) => <button key={photo.id} type="button" className="suggestion-photo cover-option"
+              aria-label={"Use " + (data.stories.find((story) => story.id === photo.memory)?.title ?? "book") + " photo " + (index + 1)}
               aria-pressed={coverChoice === photo.id} disabled={busy || !!pending} onClick={() => void chooseCover(photo)}>
               <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading="lazy" /><PhotoScore score={photo.score} />
             </button>)}
@@ -117,7 +140,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         </details>}
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
-          <summary>{warnings.length} {warnings.length === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
+          <summary>{warnedPhotos} {warnedPhotos === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
           <ul className="print-warning-photos">{warnings.map((warning) => {
             const photo = data.photos.find((item) => item.id === warning.asset);
             const story = data.stories.find((item) => item.id === photo?.memory);

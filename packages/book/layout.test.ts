@@ -81,10 +81,61 @@ test("collages give compatible strong photos more room and fitting preserves pix
   assert.ok(collage.frames.some((frame) => frame.crop.w < frame.width || frame.crop.h < frame.height));
   const [fitted] = layoutMemory({ ...story, photoFit: "fit" }, 2);
   assert.ok(fitted.frames.every((frame) => Math.abs(frame.crop.w - frame.width) < .01 && Math.abs(frame.crop.h - frame.height) < .01));
-  const [weighted] = layoutMemory({ ...story, photos: [{ ...photos[0], score: 85 }, { ...photos[0], id: "low-rated", score: 35 }] }, 2);
-  assert.ok(weighted.frames[0].w * weighted.frames[0].h > weighted.frames[1].w * weighted.frames[1].h);
+  const weighted = layoutMemory({ ...story, photos: [{ ...photos[0], score: 84 }, { ...photos[0], id: "low-rated", score: 35 }] }, 2)
+    .flatMap(({ frames }) => frames);
+  assert.ok(weighted[0].w * weighted[0].h > weighted[1].w * weighted[1].h);
   const [mixed] = layoutMemory({ ...story, photos: [{ ...photos[1], score: 85 }, { ...photos[0], score: 45 }] }, 2, false, bookFormats["28x21"]);
   assert.ok(mixed.frames[0].w * mixed.frames[0].h > mixed.frames[1].w * mixed.frames[1].h);
+});
+
+test("automatic collages preserve source area across every book size and mixed photo count", () => {
+  const shapes = [
+    [.21, .27, .36, .5, .66, .75, .9],
+    [1.05, 1.18, 1.33, 1.5, 1.77, 2.4, 4.1],
+    [3.5, .35, 1, 1.78, .56, 2.7, .75],
+    [.28, 4.1, .28, 4.1, .28, 4.1, .28],
+  ];
+  for (const [size, dimensions] of Object.entries(bookFormats)) for (const ratios of shapes) for (let count = 1; count <= 7; count++) {
+    const selected = ratios.slice(0, count).map((ratio, index) => ({ ...photos[index], width: 3200 * ratio, height: 3200, score: 35 + 6 * index }));
+    for (const photoFit of ["fill", "fit"] as const) {
+      const pages = layoutMemory({ ...memory, photos: selected, photoFit }, 2, false, dimensions);
+      assert.deepEqual(pages.flatMap(({ frames }) => frames.map(({ asset }) => asset)), selected.map(({ id }) => id));
+      for (const { frames } of pages) for (const [index, image] of frames.entries()) {
+        const context = `${size}, ${count}, ${photoFit}, ${ratios.join(",")}`;
+        assert.ok(image.crop.w * image.crop.h / (image.width * image.height) >= (photoFit === "fit" ? 1 : .88) - 1e-9, context);
+        assert.ok(Math.abs(image.w / image.h - image.crop.w / image.crop.h) < 1e-8, context);
+        assert.ok(image.x >= 0 && image.y >= 0 && image.x + image.w <= dimensions.width + 1e-8 &&
+          image.y + image.h <= dimensions.height + 1e-8, context);
+        for (const other of frames.slice(index + 1)) assert.ok(image.x >= other.x + other.w || other.x >= image.x + image.w ||
+          image.y >= other.y + other.h || other.y >= image.y + image.h, context);
+      }
+    }
+  }
+});
+
+test("a print-ready panorama crosses one real facing pair with a continuous crop at the seam", () => {
+  const fit = bookFormats["28x21"];
+  const panorama = { ...photos[2], width: 6400, height: 2400, score: 97, id: "panorama" };
+  const portrait = { ...photos[1], score: 70, id: "companion" };
+  const story = { ...memory, photos: [panorama, portrait] };
+  for (const cover of [false, true]) for (const map of [false, true]) {
+    const scene = layoutBook("The coastline", 1, [story], map, false, undefined, undefined, { cover, closing: false, size: "28x21" });
+    const spread = scene.pages.filter(({ frames }) => frames.some(({ asset }) => asset === panorama.id));
+    assert.deepEqual(spread.map(({ side }) => side), ["left", "right"]);
+    assert.equal(spread[1].number, spread[0].number + 1);
+    assert.ok(spread.every(({ memory, frames: [frame] }) => memory === story.id && frame.x === 0 && frame.y === 0 &&
+      frame.w === fit.width && frame.h === fit.height && frame.ppi >= 240));
+    const [left, right] = spread.map(({ frames: [frame] }) => frame.crop);
+    assert.equal(left.x + left.w, right.x);
+    assert.equal(left.y, right.y);
+    assert.equal(left.h, right.h);
+    assert.ok((left.w + right.w) * left.h / (panorama.width * panorama.height) >= .85);
+    assert.equal(scene.pages.flatMap(({ frames }) => frames).filter(({ asset }) => asset === portrait.id).length, 1);
+  }
+  for (const photo of [{ ...panorama, score: 70 }, { ...panorama, width: 640, height: 240 }, { ...panorama, note: "A photo note" }]) {
+    assert.equal(layoutMemory({ ...memory, photos: [photo] }, 2, false, fit).length, 1);
+  }
+  assert.equal(layoutMemory({ ...memory, photos: [panorama], photoFit: "fit" }, 2, false, fit).length, 1);
 });
 
 test("cover and closing can be excluded independently without breaking facing spreads", () => {

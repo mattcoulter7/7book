@@ -1,7 +1,8 @@
 import { pool } from "@7book/db";
 
 const stageLabels: Record<string, string> = { complete: "Saving photos", prepare: "Finding dates and making previews",
-  vision: "Looking at photos", embedding: "Finding similar shots", group: "Finding memories", story: "Naming memories", suggest: "Choosing the best shots",
+  vision: "Looking at photos", embedding: "Finding similar shots", orientation: "Rotating photo upright",
+  group: "Finding memories", story: "Naming memories", suggest: "Choosing the best shots",
   export: "Making your book", credit: "Waiting for credits" };
 
 let throughput: { until: number; result: Promise<number> } | undefined;
@@ -44,7 +45,7 @@ export async function readActivity(owner: string, project?: string) {
     WHERE coalesce(a.owner,u.owner,p.owner)=$1
       AND ($2::uuid IS NULL OR u.project=$2 OR p.id=$2 OR t.payload->>'project'=$2::text OR EXISTS(
         SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
-      AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest')
+      AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest','orientation')
       AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day')
       AND (a.id IS NULL OR a.deleted_at IS NULL)
     UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL,r.created_at,NULL,NULL,NULL,false,false,a.state='ready',false

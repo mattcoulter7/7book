@@ -17,6 +17,7 @@ export type PhotoTransform = z.infer<typeof photoTransform>;
 export const photoEdit = z.discriminatedUnion("op", [
   z.object({ op: z.literal("edit"), revision, turn: quarterTurns, crop: cropRectangle }),
   z.object({ op: z.literal("restore"), revision }),
+  z.object({ op: z.literal("undoEdit"), change: z.uuid() }),
 ]);
 
 export function composePhotoEdit(current: PhotoTransform, crop: CropRectangle, turn: number): PhotoTransform {

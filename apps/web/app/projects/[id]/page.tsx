@@ -26,6 +26,7 @@ import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 import { photoReview } from "@7book/domain/photo-review";
 import { PhotoReview } from "./PhotoReview";
 import { StandoutPhotos } from "./StandoutPhotos";
+import { InlineBookTitle } from "./InlineMemory";
 
 export default async function ProjectPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string; section?: string }>;
@@ -86,7 +87,7 @@ export default async function ProjectPage({ params, searchParams }: {
     view === "book" || standouts ? readBook(user.id, project.id) : null,
     hosted && view === "photos" ? getCreditBalance(user.id) : null,
     projectRecipients(user.id, project.id),
-    view === "review" && !standouts ? photoReview(user.id, project.id) : null,
+    view === "review" && !standouts ? photoReview(user.id, project.id, undefined, undefined, undefined, photo.data) : null,
   ]);
   const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
   if (view === "memories" && query.memory && !selected) notFound();
@@ -95,7 +96,7 @@ export default async function ProjectPage({ params, searchParams }: {
     <section className="project-head">
       <div>
         <Link href="/" className="back-link">← My books</Link>
-        <h1>{project.title}</h1>
+        <InlineBookTitle project={project.id} title={project.title} revision={project.revision} />
         <p className="summary"><ProjectPhotoCount /> · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
       </div>
       <div className="photo-actions">
@@ -117,9 +118,9 @@ export default async function ProjectPage({ params, searchParams }: {
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
       memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} />}
-    {review && <PhotoReview project={project.id} library={await libraryImport(user.id)} initial={review} />}
+    {review && <PhotoReview key={photo.data ?? "all"} project={project.id} library={await libraryImport(user.id)} initial={review} focus={photo.data} />}
     {standouts && gallery && book && <StandoutPhotos project={project.id} data={book}
-      photos={gallery.photos.filter(({ member, score, thumbnail }) => !member && thumbnail && (score ?? 0) >= 80)
+      photos={gallery.photos.filter(({ member, score, thumbnail }) => !member && thumbnail && score != null)
         .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))} />}
   </ProjectPhotoCounts>;
 }

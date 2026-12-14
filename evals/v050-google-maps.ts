@@ -61,8 +61,7 @@ async function main() {
     await place.fill("coffee near here");
     await place.press("Enter");
     await page.getByRole("button", { name: "Search this area", exact: true }).tap();
-    await page.getByText("1 matching photo", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
+    await page.getByText("1 photo in this map area", { exact: true }).waitFor();
     const photoMap = page.getByRole("region", { name: "Photos on Google Maps", exact: true });
     await photoMap.getByRole("button", { name: "Photo pin", exact: true }).tap();
     await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).waitFor();
@@ -71,6 +70,36 @@ async function main() {
     await page.screenshot({ path: ".local/v050-evidence/google-photo-map-390.png", style: "nextjs-portal { display:none }" });
     await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).tap();
     await page.getByRole("dialog", { name: "Photo viewer", exact: true }).waitFor();
+
+    // Save a venue that exists only in Google Places, over a previous GPS correction.
+    await context.route("**/api/map?q=*", (route) => route.fulfill({ json: [] }));
+    const viewer = page.getByRole("dialog", { name: "Photo viewer", exact: true });
+    await viewer.getByRole("button", { name: "Change capture place" }).tap();
+    await viewer.getByRole("combobox", { name: "Find a place" }).fill("fixture cafe");
+    await viewer.getByRole("option", { name: /Fixture Google Café/ }).tap();
+    const venueSaved = page.waitForResponse((response) => response.url().endsWith("/api/library") && response.request().method() === "POST");
+    const mapRefreshed = page.waitForResponse((response) => response.url().includes("/api/photos/map?") && response.request().method() === "GET");
+    await viewer.getByRole("button", { name: "Use this place" }).tap();
+    assert.equal((await venueSaved).status(), 200);
+    assert.equal((await mapRefreshed).status(), 200);
+    const savedVenue = await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [fixture.one, fixture.assets[0]]);
+    assert.deepEqual(savedVenue.rows[0].overrides, { latitude: null, longitude: null, placeLabel: "", googlePlaceId: "fixture-cafe" });
+    await page.reload();
+    await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
+    await photoMap.getByText("1 photo with a location · Google Maps", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => (window as Window & { googlePlaceResolved?: number }).googlePlaceResolved), 1);
+    await photoMap.getByRole("button", { name: "Photo pin", exact: true }).tap();
+    await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).scrollIntoViewIfNeeded();
+    await photoMap.locator(".board-strip img").first().evaluate((img: HTMLImageElement) => img.decode());
+    await page.screenshot({ path: ".local/v050-evidence/google-venue-photo-map-390.png", style: "nextjs-portal { display:none }" });
+    await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).tap();
+    await viewer.getByText(/Fixture Google Café/).first().waitFor();
+    await viewer.getByRole("button", { name: "Photo information" }).tap();
+    await viewer.getByText("-37.8300, 144.9800", { exact: true }).waitFor();
+    await page.screenshot({ path: ".local/v050-evidence/google-venue-photo-info-390.png", style: "nextjs-portal { display:none }" });
+    await viewer.getByRole("button", { name: "Change capture place" }).tap();
+    await viewer.getByText("Fixture Google Café", { exact: true }).last().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: ".local/v050-evidence/google-venue-reopened-390.png", style: "nextjs-portal { display:none }" });
 
     const fallback = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await authenticate(fallback, fixture.token);

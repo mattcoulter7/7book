@@ -5,13 +5,13 @@ import { bookAction, editBook } from "@7book/domain/books";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
 import { assignPhotos, editMemory, editMemorySchema, readMemory, readReplacement, replacePrintPhoto, substituteStandout } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
-import { getProject } from "@7book/domain/projects";
+import { getProject, renameBook } from "@7book/domain/projects";
 import { editStory, regenerateNames, storyAction } from "@7book/domain/stories";
 import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
-import { decidePhotoReview, photoReview, reviewDecision } from "@7book/domain/photo-review";
+import { decidePhotoReview, photoReview, reviewDecision, reviewKey } from "@7book/domain/photo-review";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -22,6 +22,7 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("story"), memory: id, input: storyAction }),
   z.object({ type: z.literal("storyBatch"), memories: z.union([z.literal("all"), z.array(id).min(1).max(1000)]) }),
   z.object({ type: z.literal("book"), input: bookAction }),
+  z.object({ type: z.literal("renameBook"), title: z.string().trim().min(1).max(100), previous: z.string().max(400) }),
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
   z.object({ type: z.literal("review"), input: reviewDecision }),
@@ -54,7 +55,10 @@ export async function GET(request: Request, { params }: Context) {
     if (query.has("review")) {
       const after = id.optional().parse(query.get("after") ?? undefined);
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
-      return Response.json(await photoReview(user.id, project, after, prefer), { headers: { "cache-control": "private, no-store" } });
+      const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
+      const focus = id.optional().parse(query.get("focus") ?? undefined);
+      const result = await photoReview(user.id, project, after, prefer, preferKey, focus);
+      return Response.json(query.has("count") ? { suggestions: result.suggestions } : result, { headers: { "cache-control": "private, no-store" } });
     }
     const memory = query.get("memory");
     if (memory) {
@@ -87,6 +91,7 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "renameBook") return Response.json(await renameBook(user.id, project, data.previous, data.title));
     if (data.type === "replacePhoto") {
       await replacePrintPhoto(user.id, project, data.input);
       return Response.json({ saved: true });
@@ -96,8 +101,7 @@ export async function POST(request: Request, { params }: Context) {
       return Response.json({ saved: true });
     }
     if (data.type === "review") {
-      await decidePhotoReview(user.id, project, data.input);
-      return Response.json({ saved: true });
+      return Response.json(await decidePhotoReview(user.id, project, data.input));
     }
     if (data.type === "sharing") return Response.json(await editSharing(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));

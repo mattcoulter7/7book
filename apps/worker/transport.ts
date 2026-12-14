@@ -24,12 +24,12 @@ async function configure() {
 }
 
 async function reconcile() {
-  await pool.query(`UPDATE processing_task SET state=CASE WHEN kind IN ('story','suggest') AND attempt>=max_attempts THEN 'failed' ELSE 'pending' END,
-    error=CASE WHEN kind IN ('story','suggest') AND attempt>=max_attempts THEN 'The work could not finish.' ELSE error END,
+  await pool.query(`UPDATE processing_task SET state=CASE WHEN kind IN ('story','suggest','orientation') AND attempt>=max_attempts THEN 'failed' ELSE 'pending' END,
+    error=CASE WHEN kind IN ('story','suggest','orientation') AND attempt>=max_attempts THEN 'The work could not finish.' ELSE error END,
     lease_until=NULL,lease_token=NULL,dispatched_at=NULL,available_at=now()+
       CASE WHEN attempt>=max_attempts THEN least(21600,900*power(2,least(5,attempt-max_attempts))) * interval '1 second'
       ELSE interval '15 seconds' END
-    WHERE kind IN ('complete','prepare','group','vision','embedding','story','suggest') AND state='running'
+    WHERE kind IN ('complete','prepare','group','vision','embedding','story','suggest','orientation') AND state='running'
       AND (lease_until IS NULL OR lease_until<=now())`);
   await pool.query(`UPDATE processing_task SET state='pending',available_at=now(),dispatched_at=NULL
     WHERE state='blocked' AND available_at<=now()`);

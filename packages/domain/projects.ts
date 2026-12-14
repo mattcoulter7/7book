@@ -7,7 +7,7 @@ type Project = { id: string; title: string; timezone: string; memories: number; 
 
 const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,
   (SELECT count(*)::int FROM project_asset pa JOIN asset a ON a.id=pa.asset WHERE pa.project=p.id AND pa.included AND
-    (a.state='queued' OR EXISTS(SELECT 1 FROM processing_task t WHERE t.kind IN ('vision','embedding') AND
+    (a.state='queued' OR EXISTS(SELECT 1 FROM processing_task t WHERE t.kind IN ('vision','embedding','orientation') AND
       t.payload->>'asset'=a.id::text AND t.state IN ('pending','running')))) AS processing,
   (SELECT count(*)::integer FROM memory WHERE project=p.id AND included) AS memories,
   (SELECT count(*)::integer FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner
@@ -20,6 +20,19 @@ export async function listProjects(owner: string) {
 
 export async function getProject(owner: string, id: string) {
   return (await pool.query<Project>(selectProject + " AND p.id=$2 AND p.archived_at IS NULL", [owner, id])).rows[0] ?? null;
+}
+
+export async function renameBook(owner: string, project: string, previous: string, title: string) {
+  return transaction(async (tx) => {
+    const { rows: [book] } = await tx.query<{ title: string; revision: number }>(`SELECT title,revision FROM project
+      WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL FOR UPDATE`, [project, owner]);
+    if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+    if (book.title === title) return book;
+    if (book.title !== previous) return { ...book, conflict: true };
+    const { rows: [saved] } = await tx.query<{ title: string; revision: number }>(
+      "UPDATE project SET title=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING title,revision", [project, title]);
+    return saved;
+  });
 }
 
 export async function listArchivedProjects(owner: string) {

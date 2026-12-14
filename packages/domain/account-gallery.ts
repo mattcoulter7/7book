@@ -118,7 +118,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;
   const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
-  const nearby = project && !metadata.place && !metadata.label && metadata.placeSource !== "Your correction"
+  const nearby = project && !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction"
     ? await transaction(async (tx) => {
       const { rows: [memory] } = await tx.query<MemoryPosition>(`SELECT m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,
         m.location,m.location_confirmed,m.latitude,m.longitude FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
@@ -131,7 +131,29 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
     ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string }>(`SELECT name,latitude,longitude,state
       FROM google_calendar_photo_place WHERE owner=$1 AND asset=$2 AND state IN ('matched','suggested')`, [owner, asset])).rows[0] ?? null : null;
-  return { ...rest, metadata, nearby, calendar };
+  const { rows: history } = await pool.query<{ id: string; kind: string; scope: "photo" | "details"; created_at: Date; undone: boolean;
+    can_undo: boolean; title: string | null; value: Record<string, unknown> | null }>(`SELECT * FROM (
+    SELECT v.id,v.kind,'photo' AS scope,v.created_at,v.undone_at IS NOT NULL AS undone,
+      v.kind<>'undo' AND v.undone_at IS NULL AND v.next_transform IS NOT DISTINCT FROM a.visual_transform AS can_undo,
+      NULL::text AS title,v.next_transform AS value
+    FROM photo_visual_change v JOIN asset a ON a.id=v.asset WHERE v.asset=$2 AND a.owner=$1
+    UNION ALL
+    SELECT c.id,CASE WHEN item.before->'day' IS DISTINCT FROM item.after->'day' OR
+      item.before->'capture' IS DISTINCT FROM item.after->'capture' OR item.before->'dateRange' IS DISTINCT FROM item.after->'dateRange'
+      THEN 'date' ELSE 'place' END,'details',c.created_at,c.undone_at IS NOT NULL OR $2=ANY(c.undone_assets),
+      c.undone_at IS NULL AND NOT $2=ANY(c.undone_assets) AND NOT EXISTS (
+        SELECT 1 FROM jsonb_object_keys(item.before||item.after) AS fields(key)
+        WHERE item.before->fields.key IS DISTINCT FROM item.after->fields.key
+          AND (CASE WHEN c.project IS NULL THEN md.corrections ELSE pa.overrides END)->fields.key IS DISTINCT FROM item.after->fields.key
+      ),p.title,item.after
+    FROM photo_metadata_change c LEFT JOIN project p ON p.id=c.project
+    CROSS JOIN LATERAL jsonb_to_recordset(c.photos) item(asset uuid,before jsonb,after jsonb)
+    LEFT JOIN asset_metadata md ON md.asset=item.asset
+    LEFT JOIN project_asset pa ON pa.project=c.project AND pa.asset=item.asset AND pa.included
+    WHERE c.owner=$1 AND c.photos @> jsonb_build_array(jsonb_build_object('asset',$2::uuid)) AND item.asset=$2
+      AND (c.project IS NULL OR c.project=$3 OR $3 IS NULL AND p.archived_at IS NULL)
+    ) h ORDER BY created_at DESC,id LIMIT 40`, [owner, asset, project ?? null]);
+  return { ...rest, metadata, nearby, calendar, history };
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
@@ -141,7 +163,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("attach"), project: id, assets: attachIds }),
   z.object({ op: z.literal("remove"), project: id, assets: ids }),
   z.object({ op: z.literal("undoAttach"), project: id, assets: attachIds, revision: z.number().int().positive() }),
-  z.object({ op: z.literal("undoCorrection"), change: id }),
+  z.object({ op: z.literal("undoCorrection"), change: id, project: id.optional(), asset: id.optional() }),
   z.object({ op: z.literal("trash"), assets: ids }),
   z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
@@ -221,16 +243,31 @@ export async function updateGallery(owner: string, raw: unknown) {
   if (data.op === "undoTrash") return undoLibraryRemoval(owner, data.change);
   if (data.op === "undoCorrection") {
     return transaction(async (tx) => {
-      const { rows: [record] } = await tx.query<{ project: string | null; photos: PhotoChange[] }>(`SELECT project,photos
-        FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL FOR UPDATE`, [data.change, owner]);
+      const { rows: [record] } = await tx.query<{ project: string | null; photos: PhotoChange[]; undone_assets: string[] }>(`SELECT project,photos,undone_assets
+        FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL AND ($3::uuid IS NULL OR project=$3) FOR UPDATE`,
+      [data.change, owner, data.project ?? null]);
       if (!record) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
-      const current = await lockPhotoCorrections(tx, owner, record.photos.map(({ asset }) => asset), record.project);
+      const changes = record.photos.filter(({ asset }) => (!data.asset || data.asset === asset) && !record.undone_assets.includes(asset));
+      if (!changes.length) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
+      const current = await lockPhotoCorrections(tx, owner, changes.map(({ asset }) => asset), record.project);
       const values = new Map(current.map(({ asset, value }) => [asset, value]));
-      if (record.photos.some(({ asset, after }) => !isDeepStrictEqual(values.get(asset), after))) {
-        throw new BookError("UNDO_STALE", "These photos have newer corrections. Those edits have been kept.", 409);
-      }
-      await writePhotoCorrections(tx, owner, record.project, record.photos, true);
-      await tx.query("UPDATE photo_metadata_change SET undone_at=now() WHERE id=$1", [data.change]);
+      const restored = changes.map(({ asset, before, after }) => {
+        const value = values.get(asset)!;
+        const snapshot = { ...value };
+        for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+          if (isDeepStrictEqual(before[field], after[field])) continue;
+          if (!isDeepStrictEqual(after[field], value[field])) {
+            throw new BookError("UNDO_STALE", "These photo details have a newer correction.", 409);
+          }
+          if (field in before) snapshot[field] = before[field];
+          else delete snapshot[field];
+        }
+        return { asset, before: snapshot, after };
+      });
+      await writePhotoCorrections(tx, owner, record.project, restored, true);
+      await tx.query(`UPDATE photo_metadata_change SET undone_assets=undone_assets||$2::uuid[],
+        undone_at=CASE WHEN cardinality(undone_assets||$2::uuid[])=jsonb_array_length(photos) THEN now() END WHERE id=$1`,
+      [data.change, restored.map(({ asset }) => asset)]);
       return { undone: true };
     });
   }

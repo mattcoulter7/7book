@@ -17,7 +17,7 @@ export class DraftConflict extends Error {
 }
 
 export function InlineField({ value, revision, storageKey, save, kind, onDraft, flushRef, reviewRecoveredNote = false }: {
-  value: string; revision: number; storageKey: string; save: Save; kind: "title" | "trip-title" | "note";
+  value: string; revision: number; storageKey: string; save: Save; kind: "title" | "trip-title" | "book-title" | "note";
   onDraft?: (text: string | null) => void; flushRef?: RefObject<(() => Promise<boolean>) | null>; reviewRecoveredNote?: boolean;
 }) {
   const [editing, setEditing] = useState(kind === "note");
@@ -168,7 +168,8 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
     if (keepDraft) void flush(kind !== "note"); else cancel();
   }
 
-  const label = kind === "title" ? "Memory title" : kind === "trip-title" ? "Trip title" : "What do you remember?";
+  const label = kind === "title" ? "Memory title" : kind === "trip-title" ? "Trip title"
+    : kind === "book-title" ? "Book title" : "What do you remember?";
   const text = draft ?? value;
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
@@ -179,14 +180,15 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
     }
   };
   const editable = kind !== "note" ? <input autoFocus aria-label={label} className={kind === "title" ? "inline-title" : undefined}
-    maxLength={kind === "trip-title" ? 100 : 70} value={text}
+    maxLength={kind === "trip-title" || kind === "book-title" ? 100 : 70} value={text}
     onChange={(event) => input(event.target.value)} onBlur={() => void flush(true)} onKeyDown={handleKey} />
     : <textarea aria-label={label} className="inline-description" rows={3} maxLength={2600} value={text}
       placeholder="What made it special?" onChange={(event) => input(event.target.value)} onBlur={() => void flush()} onKeyDown={handleKey} />;
   const editTitle = <button ref={trigger} type="button" className="edit-in-place" aria-label={"Edit " + label.toLowerCase() + ", " + text}
     onClick={() => setEditing(true)}>{text || "Untitled memory"} <Pencil size={16} /></button>;
   return <div className={"inline-field inline-" + kind}>
-    {editing ? editable : kind === "title" ? <h2 id="memory-edit-title">{editTitle}</h2> : <h3>{editTitle}</h3>}
+    {editing ? editable : kind === "book-title" ? <h1>{editTitle}</h1>
+      : kind === "title" ? <h2 id="memory-edit-title">{editTitle}</h2> : <h3>{editTitle}</h3>}
     {status && <small role="status">{status}{!conflict && status.startsWith("Could not save") && change.current !== null &&
       <button className="quiet" type="button" onClick={() => void flush(kind !== "note")}>Try again</button>}</small>}
     {recoveredPrivateNote.current && <div className="photo-actions">
@@ -201,6 +203,17 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
       </div>
     </div>}
   </div>;
+}
+
+export function InlineBookTitle({ project, title, revision }: { project: string; title: string; revision: number }) {
+  const router = useRouter();
+  return <InlineField kind="book-title" value={title} revision={revision} storageKey={`7book-title-${project}`}
+    save={async (text, _revision, previous) => {
+      const result = await workspaceRequest(project, { type: "renameBook", title: text, previous });
+      if (result.conflict) throw new DraftConflict(result.title, result.revision);
+      router.refresh();
+      return result.revision;
+    }} />;
 }
 
 function memorySave(project: string, memory: string): Save {

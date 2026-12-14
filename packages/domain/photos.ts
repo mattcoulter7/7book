@@ -10,19 +10,23 @@ import { headBlob } from "@7book/storage";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 
-export async function readPhotoMap(owner: string, project?: string, memory?: string) {
+export async function readPhotoMap(owner: string, project?: string, memory?: string, context?: string) {
   const { rows } = await pool.query<{ id: string; raw: RawMetadata; overrides: RawMetadata | null }>(`SELECT a.id,md.raw,pa.overrides
     FROM asset a JOIN asset_metadata md ON md.asset=a.id
-    LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.owner=a.owner AND pa.included
+    LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=coalesce($2,$5::uuid) AND pa.owner=a.owner AND pa.included
     LEFT JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.archived_at IS NULL
     LEFT JOIN memory_asset ma ON ma.asset=a.id AND ma.project=p.id
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready' AND ($2::uuid IS NULL OR p.id IS NOT NULL)
       AND ($3::uuid IS NULL OR ma.memory=$3)
-    ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, galleryPhotoLimit + 1]);
-  return { points: rows.slice(0, galleryPhotoLimit).flatMap(({ id, raw, overrides }) => {
-    const { place, placeConflict, label } = normalizeMetadata(raw, overrides ?? {});
-    return place && !placeConflict ? [{ id, latitude: place.latitude, longitude: place.longitude, label: label ?? "" }] : [];
-  }), limited: rows.length > galleryPhotoLimit };
+    ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, galleryPhotoLimit + 1, context ?? null]);
+  const points: { id: string; latitude: number; longitude: number; label: string }[] = [];
+  const venues: { id: string; placeId: string; label: string }[] = [];
+  for (const { id, raw, overrides } of rows.slice(0, galleryPhotoLimit)) {
+    const { place, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
+    if (googlePlaceId) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
+    else if (place && !placeConflict) points.push({ id, ...place, label: label ?? "" });
+  }
+  return { points, venues, limited: rows.length > galleryPhotoLimit };
 }
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
