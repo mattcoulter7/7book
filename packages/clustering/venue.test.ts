@@ -19,3 +19,9 @@ test("two pin coordinates at the same named venue cannot override the place iden
   assert.equal(compareVenues(a, b), "uncertain");
   assert.equal(compareVenues(a, b, new Map([[venuePairKey("north", "south"), "same"]])), "same");
 });
+
+test("an address or a Plus Code does not establish a separate venue", () => {
+  const point = { latitude: -37.832, longitude: 144.98 };
+  assert.equal(comparePlaceDetails(garden, { id: "pin-cell", label: "P4G7+GJ", address: "P4G7+GJ, Victoria", point }), "uncertain");
+  assert.equal(comparePlaceDetails(garden, { id: "address", label: "350 Newstead Rd", address: "350 Newstead Rd, Victoria", point }), "uncertain");
+});

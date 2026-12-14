@@ -65,16 +65,20 @@ async function check(engine: BrowserType, widths: number[]) {
     await refreshAutomaticPicks();
     const book = await readBook(owner, project);
     assert.ok(book?.stories.some((story) => story.id === venue(d) && story.photos.some(({ id }) => id === d)));
+    await page.reload();
+    await page.locator(`[data-memory-card="${venue(d)}"]`).getByLabel("1 of 3 picked").waitFor();
 
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-      for (const title of ["MAKER", "Yo-Chi", "Milksha"]) {
-        await cards.nth(2).scrollIntoViewIfNeeded();
-        await cards.getByRole("heading", { name: title, exact: true }).waitFor();
+      for (const [memory, title] of [[first, "MAKER"], [venue(c), "Yo-Chi"], [venue(d), "Milksha"]]) {
+        const card = page.locator(`[data-memory-card="${memory}"]`);
+        await card.scrollIntoViewIfNeeded();
+        await card.getByRole("heading", { name: title, exact: true }).waitFor();
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       if (engine === chromium) {
         await page.evaluate(() => document.fonts.ready);
+        await page.evaluate(() => scrollTo(0, 0));
         await page.screenshot({ path: `${directory}/split-${width}.png`, fullPage: true });
       }
     }

@@ -36,7 +36,7 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
       </button>
       <div className="timeline-trip-info">
         <h3><span ref={places.ref}>{title}</span></h3>
-        {!trip.namedByPlace && main?.fromGoogle && <MapsAttribution />}
+        {!trip.namedByPlace && main?.fromGoogle && <div><MapsAttribution /></div>}
         <small>{[date, groupingLabel[trip.source], memoryTotal(memories.length), photoTotal(total)].filter(Boolean).join(" · ")}</small>
       </div>
       {!open && covers.length > 0 && <div className="timeline-trip-covers" aria-hidden="true">{covers.map(({ id }) =>

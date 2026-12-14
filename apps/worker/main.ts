@@ -147,7 +147,7 @@ async function cleanup() {
 async function processServiceEvents() {
   while (!shutdown.signal.aborted) {
     const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
-      reconcilePendingVenues().then(refreshAutomaticPicks).then(queueAutomaticStories)]);
+      reconcilePendingVenues(), refreshAutomaticPicks().then(queueAutomaticStories)]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }

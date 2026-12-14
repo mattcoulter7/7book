@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { comparePlaceDetails } from "@7book/clustering/venue";
 import type { saveVenueDecisions, venuePairs } from "@7book/domain/memory-venues";
 import type { googleVenue } from "../../google-place-map";
 import { MapsAttribution } from "./MemoryPlaces";
@@ -57,6 +56,7 @@ export function VenueReview({ project, revision }: { project: string; revision: 
       };
       const unchecked = pending.filter(({ checked }) => !checked).slice(0, 48);
       if (key && unchecked.length) {
+        const { comparePlaceDetails } = await import("@7book/clustering/venue");
         const ids = [...new Set(unchecked.flatMap(({ first, second }) => [first, second]))];
         for (let index = 0; active && index < ids.length; index += 6) await Promise.all(ids.slice(index, index + 6).map(read));
         if (!active) return;

@@ -33,6 +33,11 @@ export function comparePlaceDetails(a: Details, b: Details): VenueRelation {
   const addressA = venueWords(a.address);
   const addressB = venueWords(b.address);
   if (!x || !y || !addressA || !addressB || !a.point || !b.point) return "uncertain";
+  // An address or Plus Code can locate a photo without identifying the venue.
+  const geographicLabel = ({ label, address }: Details) =>
+    /^[23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{2,3}(?:\s|$)/iu.test(label.trim()) ||
+    /^\d/u.test(label.trim()) && venueWords(label) === venueWords(address.split(",")[0]);
+  if (geographicLabel(a) || geographicLabel(b)) return "uncertain";
   const gap = distanceKm(a.point, b.point);
   const sameName = x === y || x.replaceAll(" ", "") === y.replaceAll(" ", "");
   if (sameName && addressA === addressB && gap <= .06) return "same";

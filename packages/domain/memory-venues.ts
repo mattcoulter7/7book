@@ -175,7 +175,7 @@ export async function reconcileBookVenues(tx: Tx, project: string) {
         start_date=CASE WHEN date_confirmed THEN start_date ELSE $3 END,
         end_date=CASE WHEN date_confirmed THEN end_date ELSE $4 END,
         location=CASE WHEN location_confirmed THEN location ELSE '' END,place_regions='[]',
-        grouping='place', automatic_title_attempted=false,venue_split_suppressed=NULL,
+        grouping='place', automatic_title_attempted=true,venue_split_suppressed=NULL,
         automatic_picks=$5 OR ($7 AND NOT EXISTS(SELECT 1 FROM selection_item WHERE memory=$1)),
         hero=coalesce((SELECT asset FROM selection_item WHERE memory=$1 AND asset=$6),
           (SELECT asset FROM selection_item WHERE memory=$1 ORDER BY position LIMIT 1)),
