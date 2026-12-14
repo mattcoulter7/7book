@@ -238,10 +238,10 @@ export async function setBookPickTarget(tx: Tx, project: string, count: number) 
   }
 }
 
-export async function refreshAutomaticPicks() {
+export async function refreshAutomaticPicks(project?: string) {
   const { rows } = await pool.query<{ id: string; project: string }>(`SELECT m.id,m.project FROM memory m
     JOIN project p ON p.id=m.project WHERE m.refresh_picks_at IS NOT NULL AND p.archived_at IS NULL
-    ORDER BY m.refresh_picks_at,m.id LIMIT 24`);
+    AND ($1::uuid IS NULL OR m.project=$1) ORDER BY m.refresh_picks_at,m.id LIMIT 24`, [project ?? null]);
   for (const item of rows) await transaction(async (tx) => {
     const project = await tx.query("SELECT 1 FROM project WHERE id=$1 AND archived_at IS NULL FOR UPDATE", [item.project]);
     if (!project.rowCount) return;

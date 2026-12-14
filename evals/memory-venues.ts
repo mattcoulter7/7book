@@ -62,7 +62,7 @@ async function check(engine: BrowserType, widths: number[]) {
     assert.equal(new Set([venue(a), venue(c), venue(d)]).size, 3);
     assert.equal((await pool.query("SELECT pinned FROM selection_item WHERE memory=$1 AND asset=$2", [venue(c), c])).rows[0].pinned, true);
     assert.equal((await pool.query("SELECT pick_count FROM memory WHERE id=$1", [venue(c)])).rows[0].pick_count, 3);
-    await refreshAutomaticPicks();
+    await refreshAutomaticPicks(project);
     const book = await readBook(owner, project);
     assert.ok(book?.stories.some((story) => story.id === venue(d) && story.photos.some(({ id }) => id === d)));
     await page.reload();
