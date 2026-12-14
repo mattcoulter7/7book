@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { embeddingSpace, lock } from "@7book/ai";
+import { editorialVersion, previousEditorialVersion } from "@7book/ai/editorial";
 import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { captureTime, collectTrips, momentFit, splitMoments, tripFit, type Grouping, type Moment, type MomentPhoto, type Trip, type TripSource } from "@7book/clustering/memory-tree";
@@ -7,7 +8,7 @@ import type { Tx } from "@7book/db";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
-type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null };
+type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null; signals: unknown };
 type MemoryRow = { id: string; title: string; start_date: string | null; trip: string | null; grouping: Grouping | null;
   title_confirmed: boolean; trip_confirmed: boolean; included: boolean };
 
@@ -55,7 +56,7 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean) {
           (other.provenance<>'suggested' OR other.excluded OR other.focal_x<>0.5 OR other.focal_y<>0.5 OR p.cover_asset=other.asset)
       ) OR EXISTS (SELECT 1 FROM selection_item si WHERE si.memory=m.id AND si.pinned)
       OR EXISTS (SELECT 1 FROM stack_override so WHERE so.memory=m.id),false) AS fixed,
-    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector
+    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector,${vectors ? "analysis.result" : "NULL::jsonb"} AS signals
     FROM project_asset pa JOIN project p ON p.id=pa.project
     JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN asset_metadata am ON am.asset=a.id
@@ -64,10 +65,18 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean) {
     LEFT JOIN memory_trip manual ON manual.id=m.trip AND manual.title_confirmed
     LEFT JOIN clustering_exception ce ON ce.project=pa.project AND ce.asset=pa.asset
     ${vectors ? `LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
-    LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$3 AND ae.preprocess_version=$2 AND ae.input_checksum=d.checksum` : ""}
+    LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$3 AND ae.preprocess_version=$2 AND ae.input_checksum=d.checksum
+    LEFT JOIN LATERAL (SELECT result FROM asset_analysis ar WHERE ar.asset=a.id AND ar.input_checksum=d.checksum
+      AND ar.version IN ($4,$5) ORDER BY (ar.version=$4) DESC,ar.created_at DESC LIMIT 1) analysis ON true` : ""}
     WHERE pa.project=$1 AND pa.included ORDER BY pa.asset`,
-  vectors ? [project, lock.preprocessingVersion, embeddingSpace] : [project]);
+  vectors ? [project, lock.preprocessingVersion, embeddingSpace, editorialVersion, previousEditorialVersion] : [project]);
   return rows;
+}
+
+function subjects(signals: unknown) {
+  if (!signals || typeof signals !== "object") return [];
+  const { sceneTags, objects } = signals as Record<string, unknown>;
+  return [sceneTags, objects].flatMap((items) => Array.isArray(items) ? items.filter((value): value is string => typeof value === "string") : []);
 }
 
 function asPhoto(row: GroupingRow): MomentPhoto {
@@ -75,7 +84,7 @@ function asPhoto(row: GroupingRow): MomentPhoto {
   const capture = groupCapture(row.raw, row.overrides);
   return { ...capture, id: row.asset, day: metadata.dateConflict ? "" : capture.day,
     place: metadata.placeConflict ? null : capture.place, label: metadata.placeConflict ? null : metadata.label,
-    vector: row.vector ? JSON.parse(row.vector) as number[] : null };
+    vector: row.vector ? JSON.parse(row.vector) as number[] : null, subjects: subjects(row.signals) };
 }
 
 type ExistingMoment = Moment & { memory: MemoryRow; fixed: boolean; held: boolean };
@@ -122,11 +131,18 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, incoming: PhotoMetadat
   const photo = photos.get(incoming.asset)!;
   const near = rows.filter((row) => photos.get(row.asset)?.day === photo.day).map((row) => row.asset);
   if (photo.day && near.length > 1) {
-    const { rows: vectors } = await tx.query<{ asset: string; vector: string }>(`SELECT ae.asset,ae.embedding::text AS vector
-      FROM asset_embedding ae JOIN asset_derivative d ON d.asset=ae.asset AND d.purpose='analysis'
-        AND d.preprocess_version=$2 AND d.checksum=ae.input_checksum
-      WHERE ae.asset=ANY($1::uuid[]) AND ae.preprocess_version=$2 AND ae.space=$3`, [near, lock.preprocessingVersion, embeddingSpace]);
-    for (const row of vectors) photos.get(row.asset)!.vector = JSON.parse(row.vector) as number[];
+    const { rows: evidence } = await tx.query<{ asset: string; vector: string | null; signals: unknown }>(`SELECT d.asset,
+      ae.embedding::text AS vector,analysis.result AS signals FROM asset_derivative d
+      LEFT JOIN asset_embedding ae ON ae.asset=d.asset AND ae.preprocess_version=$2 AND ae.input_checksum=d.checksum AND ae.space=$3
+      LEFT JOIN LATERAL (SELECT result FROM asset_analysis ar WHERE ar.asset=d.asset AND ar.input_checksum=d.checksum
+        AND ar.version IN ($4,$5) ORDER BY (ar.version=$4) DESC,ar.created_at DESC LIMIT 1) analysis ON true
+      WHERE d.asset=ANY($1::uuid[]) AND d.preprocess_version=$2 AND d.purpose='analysis'`,
+    [near, lock.preprocessingVersion, embeddingSpace, editorialVersion, previousEditorialVersion]);
+    for (const row of evidence) {
+      const candidate = photos.get(row.asset)!;
+      candidate.vector = row.vector ? JSON.parse(row.vector) as number[] : null;
+      candidate.subjects = subjects(row.signals);
+    }
   }
   const existing = await currentMoments(tx, book.id, rows, photos);
   const current = existing.find((item) => item.memory.id === incomingRow.memory);

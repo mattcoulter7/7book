@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
+import { diversityWeights, pickWeights } from "@7book/selection/pick-weights";
 import { PhotoLightbox } from "../../PhotoLightbox";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
@@ -17,6 +18,7 @@ import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion"
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 type Picks = { picks: Pick[]; hero: string | null };
 type Pending = Picks & { revision: number; selectionRevision: number; membershipRevision: number; stackRevision: number };
+const percent = (value: number) => (value * 100).toFixed(2).replace(/\.?0+$/u, "") + "%";
 
 function usePicks(project: string, detail: Detail) {
   const router = useRouter();
@@ -100,8 +102,8 @@ function usePicks(project: string, detail: Detail) {
     discard: () => { queue.current = null; setPending(null); setError(""); sessionStorage.removeItem(key); } };
 }
 
-export function MemoryEditor({ project, initial, memories, returnPage }: {
-  project: string; initial: Detail; memories: Awaited<ReturnType<typeof listMemories>>["memories"]; returnPage?: string;
+export function MemoryEditor({ project, initial, memories, returnPage, collaborator }: {
+  project: string; initial: Detail; memories: Awaited<ReturnType<typeof listMemories>>["memories"]; returnPage?: string; collaborator?: boolean;
 }) {
   const { memory, photos, suggestion } = initial;
   const editing = usePicks(project, initial);
@@ -152,7 +154,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     if (pick?.pinned) { setNotice("Unpin this photo first to remove it from your picks."); return; }
     if (pick) { change(selection.picks.filter((item) => item.asset !== photo.id)); return; }
     const conflict = selection.picks.some((item) => photos.find(({ id }) => id === item.asset)?.stack === photo.stack);
-    if (conflict || selection.picks.length >= 7) { setReplacement(photo.id); return; }
+    if (conflict || selection.picks.length >= memory.pick_count) { setReplacement(photo.id); return; }
     change([...selection.picks, { asset: photo.id, pinned: false }]);
   }
 
@@ -178,7 +180,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
     const occupied = new Set(picks.map((pick) => stackOf.get(pick.asset)));
     for (const proposed of suggestion.picks) {
       const stack = stackOf.get(proposed.asset);
-      if (picks.length === 7) break;
+      if (picks.length >= memory.pick_count) break;
       if (!stack || occupied.has(stack)) continue;
       picks.push({ asset: proposed.asset, pinned: false });
       occupied.add(stack);
@@ -198,7 +200,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         href={`/projects/${project}?view=book&memory=${memory.id}&zoom=1#book-pages`}><BookOpen size={21} /></Link>}
     </div>
     <section className={"memory-hero memory-editor-hero accent-" + memory.accent % 4 + (hero ? "" : " no-hero")}>
-      <MemoryStory project={project} detail={initial} picks={selection.picks.length} include={() => include()}
+      <MemoryStory project={project} detail={initial} picks={selection.picks.length} include={() => include()} collaborator={collaborator}
         extra={photos.length > 0 && memories.length > 1 ? <details><summary>Merge into another memory</summary>
           <p>This moves every photo and leaves this story outside the book.</p>
           {memories.filter(({ id }) => id !== memory.id).map((target) =>
@@ -215,7 +217,11 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
       </button>}
     </section>
     <section className="workspace-section memory-curation" aria-label="Photo picks">
-      <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{selection.picks.length}/7 picked</small></h2>
+      <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{selection.picks.length}/{memory.pick_count} picked</small></h2>
+        <label>Photos per spread <select value={memory.pick_count} disabled={busyEdit} onChange={(event) => {
+          const count = Number(event.currentTarget.value);
+          edit({ op: "pickCount", revision: memory.revision, count }, "Photo count updated.");
+        }}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1}>{index + 1}</option>)}</select></label>
         {editing.saving && <small role="status">Saving picks…</small>}
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
@@ -233,7 +239,15 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
           : <button className="quiet" disabled={busyEdit} onClick={() => include(undo.included, undo.revision)}>Undo</button>)}
       </div>}
       {!!suggestion.picks.length && <details><summary>{editing.accepted && suggested ? "Review suggested picks" : "How picks are suggested"}</summary>
-        <p>7book looks for photos that capture the memory, with creative framing and light that helps the moment come through. It favors a mix of distinct shots.</p>
+        <p>7book scores one photo at a time. Each new pick changes which photos would add the most to the spread. Pinned photos stay, and similar shots share one slot.</p>
+        <dl className="pick-weight-list">
+          <div><dt>How photos compare in this memory</dt><dd>{percent(pickWeights.relevance * pickWeights.comparison)}</dd></div>
+          <div><dt>Individual photo assessment</dt><dd>{percent(pickWeights.relevance * pickWeights.assessedPhoto)}</dd></div>
+          <div><dt>Visual variety, people and subjects</dt><dd>{percent(pickWeights.diversity)}</dd></div>
+          <div><dt>Mix of wide shots, close-ups and other views</dt><dd>{percent(pickWeights.shotType)}</dd></div>
+          <div><dt>Coverage across capture times</dt><dd>{percent(pickWeights.captureTime)}</dd></div>
+        </dl>
+        <p>When the information is available, variety weighs appearance at {percent(diversityWeights.visual)}, people at {percent(diversityWeights.people)}, and subjects at {percent(diversityWeights.tags)}. Appearance fills in for missing details. While comparisons run, the individual assessment carries {percent(pickWeights.relevance)}.</p>
         {editing.accepted && suggested && <>
           <p>{suggestion.picks.length} suggested photos. Pinned photos stay in your picks.</p>
           <PhotoStrip>{suggestion.picks.map((item) => {
@@ -293,7 +307,7 @@ export function MemoryEditor({ project, initial, memories, returnPage }: {
         </div>
       </div>}
     </section>
-    {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score}
+    {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} collaborator={collaborator}
       close={() => { setViewing(null); setStack(null); setCropping(null); }}
       frameContent={cropFrame && cropping === viewed.id ?
         <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} /> : undefined}

@@ -1,5 +1,5 @@
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion } from "@7book/ai/editorial";
+import { editorialVersion, previousEditorialVersion } from "@7book/ai/editorial";
 import { pool, transaction, type Tx } from "@7book/db";
 import { hosted, lockBilling, reserveCredit, settleCredit } from "./credits";
 import { queueAnalysis } from "./analysis-queue";
@@ -8,7 +8,8 @@ import { notify } from "./notifications";
 import { lockOriginal } from "./asset-lifecycle";
 
 type Stage = "vision" | "embedding";
-const generation = [lock.preprocessingVersion, editorialVersion, embeddingSpace].join(":");
+// Preserve existing photo-credit grants and reservations across rubric prompt updates.
+const generation = [lock.preprocessingVersion, previousEditorialVersion, embeddingSpace].join(":");
 
 export async function admitPhotoAnalysis(tx: Tx, owner: string, asset: string, checksum: string, retry = false) {
   await lockBilling(tx, owner);
@@ -72,9 +73,9 @@ export async function resumeFailedPhotoAnalysis() {
     JOIN photo_processing_request r ON r.asset=a.id AND r.owner=a.owner AND r.generation=$1 AND r.checksum=d.checksum
     WHERE t.state='failed' AND t.error IN ('This work needs attention.','The work could not finish.','Photo processing is paused.')
     AND r.state IN ('failed','reserved') AND (
-      (t.kind='vision' AND NOT r.vision_done AND t.input_key=a.id::text||':'||$3||':'||d.checksum)
+      (t.kind='vision' AND NOT r.vision_done AND t.input_key IN (a.id::text||':'||$3||':'||d.checksum,a.id::text||':'||$5||':'||d.checksum))
       OR (t.kind='embedding' AND NOT r.embedding_done AND t.input_key=a.id::text||':'||$4||':'||d.checksum)
-    ) ORDER BY t.available_at,t.id LIMIT 100`, [generation, lock.preprocessingVersion, editorialVersion, embeddingSpace]);
+    ) ORDER BY t.available_at,t.id LIMIT 100`, [generation, lock.preprocessingVersion, editorialVersion, embeddingSpace, previousEditorialVersion]);
   for (const row of rows) {
     await transaction(async (tx) => {
       await lockOriginal(tx, row.owner, row.sha256);
@@ -91,13 +92,13 @@ export async function resumeFailedPhotoAnalysis() {
   }
 }
 
-export async function beginHostedAnalysis(task: IngestionTask, asset: string, checksum: string) {
+export async function beginHostedAnalysis(task: IngestionTask, asset: string, checksum: string, reassess = false) {
   return transaction(async (tx) => {
     if (!await lockIngestionTask(tx, task)) return "ineligible";
     const { rows: [row] } = await tx.query<{ owner: string }>(`SELECT r.owner FROM photo_processing_request r
-      JOIN asset a ON a.id=r.asset AND a.owner=r.owner WHERE r.asset=$1 AND r.generation=$2 AND r.checksum=$3
-        AND r.state='reserved' AND a.deleted_at IS NULL`,
-    [asset, generation, checksum]);
+      JOIN asset a ON a.id=r.asset AND a.owner=r.owner WHERE r.asset=$1 AND a.deleted_at IS NULL AND
+        (NOT $4 AND r.generation=$2 AND r.checksum=$3 AND r.state='reserved' OR $4 AND r.state='consumed') LIMIT 1`,
+    [asset, generation, checksum, reassess]);
     if (!row) return "ineligible";
     const account = await lockBilling(tx, row.owner);
     if (account.frozen || account.inactive_at || (await tx.query(`SELECT 1 FROM account_data_request

@@ -90,7 +90,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
           <Heading>{memory.title}</Heading>
           {!compact && <small>{context}</small>}
         </Link>
-        <small className="board-pick-count" aria-label={count + " of 7 picked"}>{count}/7</small>
+        <small className="board-pick-count" aria-label={`${count} of ${memory.pick_count ?? 7} picked`}>{count}/{memory.pick_count ?? 7}</small>
         {checked === undefined && !placing && options}
       </>}
     </div>
@@ -100,7 +100,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
   </article>;
 }
 
-export function MemoryBoard({ project, initial }: { project: string; initial: Board }) {
+export function MemoryBoard({ project, initial, collaborator }: { project: string; initial: Board; collaborator?: boolean }) {
   const router = useRouter();
   const [view, setView] = useState<"compact" | "expanded" | null>(null);
   const [optimistic, setOptimistic] = useState<Board | null>(null);
@@ -552,9 +552,9 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             onClick={() => { capture(); const next = compact ? "expanded" : "compact"; setView(next); localStorage.setItem("7book-board-view", next); }}>
             <span aria-hidden="true" data-expanded={!compact}><Grid2X2 size={21} /><List size={22} /></span>
           </button>
-          <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
+          {!collaborator && <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
-            onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
+            onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>}
         </div></div>
         {regroup && <RegroupPanel state={regroup} revision={data.revision} busy={busy} applying={applyingRegroup}
           refresh={() => void previewRegroup()} apply={(revision) => void applyRegroup(revision)} close={closeRegroup} />}
@@ -562,14 +562,14 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
           <span role="status">{selectedCount} selected</span>
           <button type="button" className="quiet" disabled={busy || selectedCount === data.memories.length}
             onClick={() => setSelectedMemories(data.memories.map(({ id }) => id))}>Select all</button>
-          <button type="button" className="quiet" disabled={busy || !selectedCount} onClick={() => {
+          {!collaborator && <button type="button" className="quiet" disabled={busy || !selectedCount} onClick={() => {
             void mutate({ type: "storyBatch", memories: selectedCount === data.memories.length ? "all" : selectedMemories }, ({ queued, skipped }) => {
               setSelectedMemories(null);
               const count = Number(queued);
               setNotice({ message: (count ? `Renaming ${count} ${count === 1 ? "memory" : "memories"}.` : "No memories queued.") +
-                (Number(skipped) ? ` ${skipped} need a photo pick or a note first.` : "") });
+                (Number(skipped) ? ` ${skipped} kept their name or need more place information.` : "") });
             });
-          }}><Sparkles size={17} /> Regenerate names</button>
+          }}><Sparkles size={17} /> Regenerate names</button>}
         </div>}
         {sortPanel && <div className="chip-panel board-order" id="memory-order" aria-label="Book order">
           <p>This order is used in your book.</p>
@@ -624,7 +624,7 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         {session?.input === "library" && <div className="board-native-surface" data-native-drag-surface aria-hidden="true" />}
       </section>
     </div>
-    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name}
+    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name} collaborator={collaborator}
       onCorrection={() => router.refresh()}
       close={() => { setViewing(null); setViewStack(null); }}
       previous={viewerIndex ? () => setViewing(viewerPhotos[viewerIndex - 1].id) : undefined}

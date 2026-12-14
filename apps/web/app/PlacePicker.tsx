@@ -5,7 +5,7 @@ import type { Map as MapInstance, Marker as MapMarker, StyleSpecification } from
 
 type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number };
 type Point = { latitude: number; longitude: number };
-type SearchResult = Point & { placeLabel: string };
+type SearchResult = Point & { placeLabel: string; detail?: string; specific?: boolean };
 let protocol: { tile: (...args: never[]) => unknown } | undefined;
 
 export function PlacePicker({ initial, centre, purpose, save }: {
@@ -19,6 +19,7 @@ export function PlacePicker({ initial, centre, purpose, save }: {
   const [issue, setIssue] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState("");
+  const [searchStatus, setSearchStatus] = useState("");
   const [suggestedLabel, setSuggestedLabel] = useState("");
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<MapInstance | null>(null);
@@ -95,12 +96,23 @@ export function PlacePicker({ initial, centre, purpose, save }: {
   }, [chosen, loaded]);
 
   useEffect(() => {
-    if (search.trim().length < 2) { setMatches([]); return; }
+    setMatches([]);
+    if (search.trim().length < 2) { setSearchStatus(""); return; }
+    setSearchStatus("Looking for places…");
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
-      fetch("/api/map?q=" + encodeURIComponent(search), { signal: abort.signal }).then(async (response) => {
-        if (response.ok) setMatches(await response.json());
-      }).catch(() => {});
+      const query = new URLSearchParams({ q: search });
+      if (start.current) {
+        query.set("lat", String(start.current.latitude));
+        query.set("lon", String(start.current.longitude));
+      }
+      fetch("/api/map?" + query, { signal: abort.signal }).then(async (response) => {
+        if (!response.ok) throw new Error();
+        const results: SearchResult[] = await response.json();
+        if (abort.signal.aborted) return;
+        setMatches(results);
+        setSearchStatus(results.length ? "" : "No matching places. Try a name and suburb.");
+      }).catch(() => { if (!abort.signal.aborted) setSearchStatus("Place search is unavailable. You can still choose a pin."); });
     }, 250);
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [search]);
@@ -111,20 +123,24 @@ export function PlacePicker({ initial, centre, purpose, save }: {
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
       fetch(`/api/map?lat=${chosen.latitude.toFixed(5)}&lon=${chosen.longitude.toFixed(5)}`, { signal: abort.signal }).then(async (response) => {
-        if (response.ok) setSuggestedLabel((await response.json())?.placeLabel ?? "");
+        if (response.ok) {
+          const match = await response.json();
+          if (!abort.signal.aborted) setSuggestedLabel(match?.placeLabel ?? "");
+        }
       }).catch(() => {});
     }, 250);
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [chosen]);
 
   return <div className="place-picker">
-    <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Try Melbourne or Fitzroy" /></label>
+    <label>Find a place<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Venue, landmark, or address" /></label>
+    {searchStatus && <p role="status">{searchStatus}</p>}
     {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet"
       onClick={() => {
         start.current = item;
         setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]);
-        map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: 11 });
-      }}>{item.placeLabel}</button>)}</div>}
+        map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: item.specific ? 16 : 11 });
+      }}>{item.placeLabel}{item.detail && <small>{item.detail}</small>}</button>)}</div>}
     <div ref={container} className="interactive-map" aria-busy={!loaded && !issue} aria-label={distance
       ? "Choose a starting point on the map. You can also search or use the map centre."
       : "Click the map to place a pin. Use place search as a keyboard alternative."} />

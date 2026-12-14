@@ -4,11 +4,11 @@
 
 ## Trips and moments
 
-A trip groups related moments over several days. Each moment can contribute seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates and visual embeddings can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality when the place can be resolved. A moment can use a more specific landmark alongside the activity visible in the photos.
+A trip groups related moments over several days. Each moment can contribute up to seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates, visual embeddings, shared tags and distinctive objects can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality. A moment uses the confirmed place or a verified venue when available, and keeps a name entered by the owner or editor.
 
 Use **Regroup memories** in the timeline to review and apply the current grouping to an existing book. Regrouping preserves photo assignments for reviewed picks, crops, notes, excluded shots, and manually edited memories. Standalone memories and moments can also be moved into a trip through the timeline.
 
-An individual photo score still contributes to the picks. It provides the starting point while comparisons run, then contributes 15% of the relevance score alongside the comparisons. Visual variety, different shot types, and coverage across capture times also affect which photos appear together.
+Relevance contributes 73% of the score for each new pick. The memory comparison contributes 85% of relevance and the individual assessment contributes the other 15%. The individual assessment supplies all of relevance while comparisons run. Variety contributes 15% of the pick score, distinct shot types contribute 6%, and capture-time coverage contributes 6%. Within variety, appearance contributes 60%, people from imported metadata contribute 20%, and tags and visible subjects contribute 20% when those signals are available. Appearance fills in for missing details.
 
 New notes can appear beside relevant photos in the book. The preview and export use the same note placement. Earlier private notes are included only after their owner opts in or edits and saves them.
 
@@ -27,3 +27,5 @@ For 2–14 eligible photos, curation takes two requests. A larger memory takes a
 ## Quality evaluation
 
 Synthetic fixtures cover the selection rules and service integration. To judge editorial quality, capture each owner's favorite shots before showing either spread, then compare the old and new selections blind on the same memories. Track how many favorites appear in the seven, how many distinct moments are represented, how often near-repeats appear together, which spread the owner prefers, and Gemini token usage and latency. Include burst-heavy memories, less technically polished candids, quieter details and memories spanning several activities.
+
+Run `npm run tune:picks -- .local/pick-favorites.json` with the intended database environment. Use a private JSON array of objects containing a `memory` ID and a `favorites` array of photo IDs. The tool first prints the production picks, then lets you try different weights on the same assessments and comparison scores. It previews selected filenames, favourite counts, people and subjects. It uses a read-only database snapshot and makes no model calls. Keep the manifest and output private. Copy chosen weights into the selection constants after evaluating them on separate memories.

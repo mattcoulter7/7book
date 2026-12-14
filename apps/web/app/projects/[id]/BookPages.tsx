@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { useEffect, useId, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
 import { PrintPage } from "../../../../../packages/book/PrintPage";
 import { HEIGHT, WIDTH, type Page } from "../../../../../packages/book/types";
 import { curlStrips, type Curl } from "./page-curl";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
+const PageArtwork = memo(PrintPage);
 const sheet = (page?: Page, id?: string, sharedSource?: (asset: string) => string) => page &&
-  <PrintPage id={id} page={page} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
+  <PageArtwork id={id} page={page} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
@@ -46,12 +47,15 @@ function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: 
 export function BookPages({ pages, requested, memory, project, zoom, shared }: {
   pages: Page[]; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
 }) {
-  const sharedSource = shared ? (asset: string) => `/api/projects/${project}/shared-photo/${asset}` : undefined;
-  const spreads: Page[][] = [];
-  for (const page of pages) {
-    if (page.side === "right" && spreads.at(-1)?.[0].side === "left") spreads.at(-1)!.push(page);
-    else spreads.push([page]);
-  }
+  const sharedSource = useMemo(() => shared ? (asset: string) => `/api/projects/${project}/shared-photo/${asset}` : undefined, [project, shared]);
+  const spreads = useMemo(() => {
+    const result: Page[][] = [];
+    for (const page of pages) {
+      if (page.side === "right" && result.at(-1)?.[0].side === "left") result.at(-1)!.push(page);
+      else result.push([page]);
+    }
+    return result;
+  }, [pages]);
   const memoryPage = memory ? pages.find((page) => page.memory === memory)?.number : undefined;
   const requestedPage = memoryPage ?? (Number(requested) || 1);
   const [number, setNumber] = useState(requestedPage);

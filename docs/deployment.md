@@ -36,7 +36,7 @@ docker compose -f compose.yml -f compose.release.yml up -d --no-build --wait --w
 
 The `migrate` service applies database migrations before the new app processes start. Back up an existing installation before upgrading. Rolling back the images uses the previous `SEVEN_IMAGE_TAG`. Use a compatible database schema or restore a matching backup when a release requires it. Keep your existing HTTPS reverse proxy and restrict database, broker, image and LiteLLM endpoints to private networks.
 
-Photo GPS coordinates can resolve to named public venues and localities through a private Nominatim-compatible reverse geocoder. Set `MAP_REVERSE_GEOCODER_URL` to its full `/reverse` endpoint in the worker environment. Use an instance you operate or a private service authorized to handle these coordinates. Without an endpoint, naming uses the bundled and configured regional map data and confirmed photo metadata. [Reverse geocoding response format](https://nominatim.org/release-docs/latest/api/Reverse/)
+Photo GPS coordinates can resolve to named venues through a private Nominatim-compatible geocoder. Set `MAP_REVERSE_GEOCODER_URL` to its full `/reverse` endpoint in both the web and worker environments. The place picker uses the same service’s `/search` endpoint for businesses and landmarks. Use an instance you operate or a private service authorized to handle these coordinates. With the bundled map data, search covers the named places in that data and owners can apply a place name and pin manually. [Reverse geocoding](https://nominatim.org/release-docs/latest/api/Reverse/) · [Place search](https://nominatim.org/release-docs/latest/api/Search/)
 
 ## Hosted Gemini on a lightweight server
 

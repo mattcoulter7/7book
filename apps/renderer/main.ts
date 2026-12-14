@@ -82,24 +82,23 @@ async function render(job: Job) {
     try {
       const browser = await chromium.launch();
       try {
+        const page = await browser.newPage();
+        let missingImage = false;
+        page.on("requestfailed", () => { missingImage = true; });
+        page.on("response", (response) => { if (!response.ok()) missingImage = true; });
         for (let offset = 0; offset < scene.pages.length; offset += 4) {
           const pages = scene.pages.slice(offset, offset + 4);
           const assets = new Set(pages.flatMap((page) => page.frames.map((frame) => frame.asset)));
           for (const asset of assets) {
             if (!sources.has(asset)) await source(asset);
           }
-          const page = await browser.newPage();
-          let missingImage = false;
-          page.on("requestfailed", () => { missingImage = true; });
-          page.on("response", (response) => { if (!response.ok()) missingImage = true; });
-          try {
-            await page.setContent(printDocument({ ...scene, pages }, (asset) => origin + "/" + asset), { waitUntil: "load", timeout: 120_000 });
-            await page.evaluate(() => document.fonts.ready);
-            if (missingImage) throw new Error("A print image could not be loaded.");
-            const chunk = join(temp.path, "batch-" + offset + ".pdf");
-            await page.pdf({ path: chunk, printBackground: true, preferCSSPageSize: true });
-            chunks.push(chunk);
-          } finally { await page.close(); }
+          missingImage = false;
+          await page.setContent(printDocument({ ...scene, pages }, (asset) => origin + "/" + asset), { waitUntil: "load", timeout: 120_000 });
+          await page.evaluate(() => document.fonts.ready);
+          if (missingImage) throw new Error("A print image could not be loaded.");
+          const chunk = join(temp.path, "batch-" + offset + ".pdf");
+          await page.pdf({ path: chunk, printBackground: true, preferCSSPageSize: true });
+          chunks.push(chunk);
         }
       } finally { await browser.close(); }
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }

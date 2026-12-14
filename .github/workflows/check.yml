@@ -36,6 +36,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:wave31-fixture@127.0.0.1:55432/wave31_ux
       APP_ORIGIN: http://127.0.0.1:3000
+      MAP_REVERSE_GEOCODER_URL: http://127.0.0.1:43150/reverse
       BETTER_AUTH_SECRET: 7book-wave31-ephemeral-ci-browser-fixture
       STORAGE_ROOT: ${{ github.workspace }}/.local/wave31-blobs
       WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
@@ -65,6 +66,7 @@ jobs:
           node --import tsx evals/wave31.ts
           node --import tsx evals/ux-hardening.ts
           node --import tsx evals/upload-batches.ts
+          node --import tsx evals/v050.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - uses: actions/upload-artifact@v4
         if: always()
@@ -74,5 +76,6 @@ jobs:
             .local/wave31-evidence/
             .local/ux-hardening/evidence/
             .local/upload-batch-evidence/
+            .local/v050-evidence/
           include-hidden-files: true
           retention-days: 7

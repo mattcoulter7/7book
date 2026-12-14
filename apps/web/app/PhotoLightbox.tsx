@@ -22,13 +22,14 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 }
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
-  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent }: {
+  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent, collaborator }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
   onCorrection?: (change: string) => void; progress?: ReactNode;
   initialPanel?: "info";
   frameContent?: ReactNode;
+  collaborator?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const flushNote = useRef<(() => Promise<boolean>) | null>(null);
@@ -51,7 +52,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const when = day ? dateLabel(day) : metadata?.dateRange
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const where = metadata
-    ? metadata.label || (metadata.place ? "Camera location available" : "Place unknown")
+    ? metadata.label || (metadata.place ? "Camera location available" : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
 
   function navigate(action: () => void) {
@@ -68,6 +69,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     trigger.current?.focus({ preventScroll: true });
   }
   useEffect(() => {
+    if (collaborator) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ asset, ...(project ? { project } : {}) });
     void Promise.resolve().then(() => controller.signal.aborted ? null : fetch("/api/library?" + query, { signal: controller.signal, cache: "no-store" }))
@@ -78,7 +80,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         if (!controller.signal.aborted) setDetail({ asset, value: result });
       }).catch(() => { if (!controller.signal.aborted) setIssue("Could not load photo information."); });
     return () => controller.abort();
-  }, [asset, project, version]);
+  }, [asset, project, version, collaborator]);
   async function correct(fields: Record<string, unknown>) {
     if (pending.current) return;
     pending.current = true;
@@ -149,14 +151,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         </div>}
       </div>
       <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
-        {([["date", "Change capture date", CalendarDays], ["place", "Change capture place", MapPin], ["info", "Photo information", Info]] as const)
+        {!collaborator && ([["date", "Change capture date", CalendarDays], ["place", "Change capture place", MapPin], ["info", "Photo information", Info]] as const)
           .map(([type, name, Icon]) => <button key={type} className="icon-button" type="button" aria-label={name} title={name}
             aria-expanded={panel === type} disabled={saving || (type !== "info" && (!available || !detail))} onClick={(event) => {
               trigger.current = event.currentTarget;
               if (panel === type) dismissPanel(); else setPanel({ asset, type });
             }}><Icon size={20} /></button>)}
         {actions}
-        <PhotoNote key={asset} asset={asset} flushRef={flushNote} />
+        {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
       </div>
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
@@ -196,7 +198,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>
           <button disabled={saving}>Save date</button>
         </form>}
-        {panel === "place" && <fieldset disabled={saving}><PlacePicker initial={{ placeLabel: metadata?.label ?? "", ...metadata?.place }}
+        {panel === "place" && <fieldset disabled={saving}>
+          {detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
+          <PlacePicker initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", ...metadata?.place }}
           save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null })} /></fieldset>}
       </aside>}
       {children}

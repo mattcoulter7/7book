@@ -11,7 +11,7 @@ import { queueAutomaticStories, runStory } from "@7book/domain/stories";
 import { runCuration } from "@7book/domain/curation";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
-import { failHostedAnalysis, resumeWaitingPhotoAnalysis, takeHostedProviderBudget } from "@7book/domain/hosted-processing";
+import { failHostedAnalysis, resumeWaitingPhotoAnalysis } from "@7book/domain/hosted-processing";
 import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
@@ -68,10 +68,6 @@ async function runTask(task: IngestionTask) {
     if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
     if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
     if (task.kind === "group") await runGrouping(task);
-    if (task.kind === "story" && !await takeHostedProviderBudget(task)) {
-      await releaseIngestionTask(task, 300, false);
-      return;
-    }
     if (task.kind === "story") await runStory(task);
     if (task.kind === "suggest") await runCuration(task, signal);
   } catch (error) {
@@ -92,8 +88,8 @@ async function runTask(task: IngestionTask) {
         if (task.kind === "story") await tx.query(`UPDATE memory_story_draft SET state='failed'
           WHERE id=$1 AND state='pending'`, [task.payload && (task.payload as { draft?: string }).draft]);
         if (task.kind === "vision" || task.kind === "embedding") {
-          const photo = z.object({ asset: id, checksum: z.string() }).safeParse(task.payload);
-          if (photo.success) await failHostedAnalysis(tx, photo.data.asset, photo.data.checksum);
+          const photo = z.object({ asset: id, checksum: z.string(), reassess: z.boolean().optional() }).safeParse(task.payload);
+          if (photo.success && !photo.data.reassess) await failHostedAnalysis(tx, photo.data.asset, photo.data.checksum);
         }
         await tx.query(`UPDATE processing_task SET state='failed',error='This work could not finish.',
           lease_token=NULL,lease_until=NULL WHERE id=$1`, [task.id]);

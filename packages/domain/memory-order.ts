@@ -35,12 +35,18 @@ export function summarizeMemory(memory: MemoryPosition, evidence: Evidence[]) {
   const time = dates.flatMap((date) => date.localDate === day && date.localDateTime ? [date.localDateTime] : []).sort()[0] ?? null;
   const places = evidence.flatMap(({ place, label, placeConflict }) => place && !placeConflict ? [{ place, label }] : []);
   const first = places[0]?.place;
-  const inferred = !memory.location_confirmed && first && places.every(({ place }) => distanceKm(first, place) <= 2)
-    ? { latitude: first.latitude, longitude: first.longitude } : null;
+  const center = first ? places.reduce(({ latitude, longitude }, { place }) => ({
+    latitude: latitude + place.latitude / places.length,
+    longitude: longitude + ((place.longitude - first.longitude + 540) % 360 - 180) / places.length,
+  }), { latitude: 0, longitude: first.longitude }) : null;
+  const closest = center ? places.reduce((best, item) =>
+    distanceKm(center, item.place) < distanceKm(center, best.place) ? item : best).place : null;
+  const inferred = !memory.location_confirmed && closest && places.every(({ place }) => distanceKm(closest, place) <= 2) ? closest : null;
+  const nearbyLocation = inferred && places.length >= 2 && places.every(({ place }) => distanceKm(inferred, place) <= .2) ? inferred : null;
   const labels = [...new Set(places.flatMap(({ label }) => label ? [label] : []))];
   const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true) : inferred;
   const location = memory.location_confirmed ? memory.location : inferred && labels.length === 1 ? labels[0] : memory.location;
-  return { day, end, time, place, inferred: Boolean(inferred), location };
+  return { day, end, time, place, inferred: Boolean(inferred), location, nearbyLocation };
 }
 
 export function orderMemories<T extends MemoryPosition>(memories: T[], evidence: Map<string, Evidence[]>, order: MemoryOrder) {

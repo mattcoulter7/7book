@@ -58,7 +58,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
 async function SharedProjects({ viewer }: { viewer: string }) {
   const books = await sharedProjects(viewer);
   return books.length ? <section className="workspace-section"><h2>Shared with you</h2>
-    <ul className="activity-list">{books.map(({ id, title }) => <li key={id}><Link href={`/projects/${id}?view=book`}>{title}</Link></li>)}</ul>
+    <ul className="activity-list">{books.map(({ id, title, role }) => <li key={id}><Link href={`/projects/${id}?view=book`}>{title}</Link>
+      <small>{role === "edit" ? "Can edit" : "Can view"}</small></li>)}</ul>
   </section> : null;
 }
 

@@ -30,8 +30,8 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction }: {
-  initial: Gallery; project?: string; reuse?: boolean; books?: Book[];
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto }: {
+  initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
   assign?: (assets: string[]) => Promise<boolean>;
   onPhotoDrag?: (dragging: { ids: string[]; lead: string } | null) => void;
   consumed?: string[];
@@ -46,8 +46,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [membership, setMembership] = useState("");
   const [person, setPerson] = useState("");
   const [targetBook, setTargetBook] = useState(project ?? "");
-  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | null>(null);
-  const [inspecting, setInspecting] = useState<string | null>(null);
+  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | "reassess" | null>(null);
+  const [inspecting, setInspecting] = useState<string | null>(initialPhoto ?? null);
+  useEffect(() => { setInspecting(initialPhoto ?? null); }, [initialPhoto]);
   const [reviewing, setReviewing] = useState(false);
   const [stackOpen, setStackOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -201,11 +202,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     setSelection(emptySelection());
     setAction(null);
   }
-  function closeInspector() { setInspecting(null); }
+  function closeInspector() {
+    setInspecting(null);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("photo")) return;
+    url.searchParams.delete("photo");
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   async function apply(op: string, extras: Record<string, unknown>, ids = [...allSelected]) {
     if (!ids.length || busy) return;
-    if (op !== "attach" && ids.length > 500) { setActionError("Choose up to 500 photos for one change."); return; }
+    if (op !== "attach" && op !== "reassess" && ids.length > 500) { setActionError("Choose up to 500 photos for one change."); return; }
     setBusy(true);
     setError("");
     setActionError("");
@@ -220,12 +227,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       } else setUndo(null);
       setNotice(op === "attach" ? response.assets?.length ? "Photos added to the book." : "These photos are already in this book."
         : op === "remove" ? "Photos removed from this book."
+        : op === "reassess" ? `${Number(response.queued)} queued for a new assessment.${Number(response.skipped) ? ` ${Number(response.skipped)} unavailable or already waiting.` : ""}`
         : op === "trash" ? "Photos moved out of your library." : "Photo details saved.");
       if (op === "remove" || op === "trash" || reuse) {
         filterButton.current?.focus({ preventScroll: true });
         clear();
       } else clear(true);
       setInspecting(null);
+      if (op === "reassess") window.dispatchEvent(new Event("7book-photo-activity"));
       await refresh();
       if (op === "trash" && removed) await loadRemoved();
     } catch (error) {
@@ -398,6 +407,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" disabled={busy} onClick={(event) => openAction("trash", event)}><Trash2 size={19} /></button>}
       <button className="icon-button" type="button" aria-label="Set date" title="Set date" disabled={busy} onClick={(event) => openAction("date", event)}><CalendarDays size={20} /></button>
       <button className="icon-button" type="button" aria-label="Set place" title="Set place" disabled={busy} onClick={(event) => openAction("place", event)}><MapPin size={20} /></button>
+      {!reuse && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
       {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
     </div>}
     {action && selecting && <div ref={actionPanel} tabIndex={-1} className="panel gallery-action" role="dialog" aria-label="Change selected photos">
@@ -415,6 +425,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       {action === "trash" && <>
         <p>Removing these photos requires them to be clear of books and saved exports. You can restore a removal from Recently removed for 30 days.</p>
         <button disabled={busy} onClick={() => void apply("trash", {})}>Remove selected photos</button>
+      </>}
+      {action === "reassess" && <>
+        <p>7book will assess these photos again. Previous assessments stay visible until the new ones are ready. This uses no photo credits.</p>
+        <button disabled={busy} onClick={() => void apply("reassess", { project })}>Reassess {allSelected.size} {allSelected.size === 1 ? "photo" : "photos"}</button>
       </>}
       {(action === "date" || action === "place") && <p>{allSelected.size} {allSelected.size === 1 ? "photo" : "photos"} {project && !reuse ? "in this book" : "in your library"}</p>}
       {action === "date" && <form className="form-stack" onSubmit={(event) => {
@@ -459,5 +473,6 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           </button>)}</PhotoStrip>
       </div>}
     </PhotoLightbox>}
+    {inspecting === initialPhoto && initialPhoto && !selectedPhoto && <PhotoLightbox asset={initialPhoto} label="Photo" project={project} close={closeInspector} />}
   </section>;
 }

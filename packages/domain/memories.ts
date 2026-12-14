@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
-import { editorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
+import { editorialVersion, previousEditorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
 import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
@@ -12,6 +12,7 @@ import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
 import { layoutMemory } from "@7book/book/layout";
 import type { PhotoFit } from "@7book/book/types";
+import { editableProjectOwner } from "./sharing";
 
 export type Memory = {
   id: string; title: string; description: string; location: string; location_confirmed: boolean;
@@ -21,6 +22,8 @@ export type Memory = {
   context_note: string; context_revision: number;
   note_printable?: boolean;
   automatic_picks: boolean;
+  pick_count: number;
+  title_manual: boolean;
 };
 export type MemoryPhoto = {
   id: string; name: string; stack: string; excluded: boolean; focal_x: number; focal_y: number;
@@ -36,6 +39,7 @@ const unit = z.object({ x: focal, y: focal });
 export const editMemorySchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("story"), fields: memoryInput }),
   z.object({ op: z.literal("selection"), fields: selectionInput }),
+  z.object({ op: z.literal("pickCount"), revision, count: z.number().int().min(1).max(7) }),
   z.object({ op: z.literal("stack"), revision, left: id, right: id, together: z.boolean() }),
   z.object({ op: z.literal("stackGroup"), revision, asset: id, destination: id.nullable() }),
   z.object({ op: z.literal("focal"), revision, asset: id, point: unit }),
@@ -45,12 +49,14 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual`;
 
-export async function lockProject(tx: Tx, owner: string, project: string) {
-  const { rows: [book] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
-    "SELECT revision,memory_order FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+export async function lockProject(tx: Tx, actor: string, project: string, allowEditor = false) {
+  const editorOwner = allowEditor ? await editableProjectOwner(tx, actor, project) : undefined;
+  const { rows: [book] } = await tx.query<{ revision: number; memory_order: MemoryOrder; owner: string }>(
+    "SELECT revision,memory_order,owner FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [project, editorOwner ?? actor]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+  if (book.owner !== actor && !await editableProjectOwner(tx, actor, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   return book;
 }
 
@@ -58,9 +64,11 @@ export async function touchBook(tx: Tx, project: string) {
   await tx.query("UPDATE project SET revision=revision+1,updated_at=now() WHERE id=$1", [project]);
 }
 
-export async function listMemories(owner: string, project: string) {
+export async function listMemories(actor: string, project: string, editor = false) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const owner = editor ? await editableProjectOwner(tx, actor, project) : actor;
+    if (!owner) return { memories: [], exceptions: [], moreExceptions: false };
   const [memories, exceptions] = await Promise.all([
     tx.query<Memory & { photo: string | null; picked: number; total: number; memory_order: MemoryOrder }>(`SELECT ${memoryColumns},p.memory_order,
       coalesce(m.hero,(SELECT asset FROM memory_asset WHERE memory=m.id AND NOT excluded ORDER BY asset LIMIT 1)) AS photo,
@@ -74,27 +82,31 @@ export async function listMemories(owner: string, project: string) {
       ORDER BY a.created_at,a.id LIMIT 501`, [project, owner]),
   ]);
   const ordered = memories.rows.length ? orderMemories(memories.rows, await memoryEvidence(tx, project), memories.rows[0].memory_order)
-    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location })) : [];
+    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location,
+      context_note: editor ? "" : memory.context_note })) : [];
   return { memories: ordered, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
   });
 }
 
-export async function readMemory(owner: string, project: string, memory: string) {
+export async function readMemory(actor: string, project: string, memory: string, editor = false) {
   return transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const owner = editor ? await editableProjectOwner(tx, actor, project) : actor;
+    if (!owner) return null;
     const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null }>(`SELECT ${memoryColumns},p.photo_fit,t.title AS chapter
       FROM memory m JOIN project p ON p.id=m.project LEFT JOIN memory_trip t ON t.id=m.trip
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
     if (!record) return null;
+    if (editor && !record.note_printable) record.context_note = "";
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
     const context = summarizeMemory(record, (await memoryEvidence(tx, project, memory)).get(memory) ?? []);
     const { snapshot } = await curationInput(tx, memory);
-    const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides, await savedCuration(tx, memory, snapshot));
-    const { rows: [draft] } = await tx.query<{
+    const suggestion = suggest(candidates, picks.filter((pick) => pick.pinned), overrides, await savedCuration(tx, memory, snapshot), record.pick_count);
+    const draft = editor ? null : (await tx.query<{
       id: string; revision: number; context: string; state: string; applied_revision: number | null;
       output: { title: string; description: string; uncertainties?: string[] } | null;
     }>(`SELECT id,revision,context,state,output,applied_revision FROM memory_story_draft
-      WHERE memory=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [memory]);
+      WHERE memory=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [memory])).rows[0];
     const geometry = picks.flatMap(({ asset }) => {
       const photo = photos.find((item) => item.id === asset);
       return photo?.width && photo.height ? [{ id: photo.id, alt: photo.name, width: photo.width, height: photo.height,
@@ -125,20 +137,26 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis aa WHERE aa.asset=a.id AND (aa.kind<>$2 OR aa.version<>$3)
       ORDER BY aa.created_at DESC LIMIT 1) previous ON true
     LEFT JOIN processing_task embedding ON embedding.kind='embedding' AND embedding.input_key=a.id || ':' || $4 || ':' || d.checksum
-    LEFT JOIN processing_task vision ON vision.kind='vision' AND vision.input_key=a.id || ':' || $3 || ':' || d.checksum
-    WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`, [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion]);
+    LEFT JOIN LATERAL (SELECT state FROM processing_task WHERE kind='vision' AND input_key IN
+      (a.id || ':' || $3 || ':' || d.checksum,a.id || ':' || $3 || ':' || d.checksum || ':reassess',a.id || ':' || $6 || ':' || d.checksum)
+      ORDER BY (state IN ('pending','running')) DESC,created_at DESC LIMIT 1) vision ON true
+    WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`,
+  [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion, previousEditorialVersion]);
   const { rows: picks } = await tx.query<Pick>("SELECT asset,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory]);
   const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
     FROM stack_override WHERE memory=$1 ORDER BY left_asset,right_asset`, [memory]);
   const overrides = pending ? [...savedOverrides.filter((pair) => pairKey(pair.left, pair.right) !== pairKey(pending.left, pending.right)), pending] : savedOverrides;
   const candidates: Candidate[] = rows.map((row) => {
     const metadata = normalizeMetadata(row.raw ?? {}, row.overrides);
+    const analysis = row.assessment ?? row.legacy;
+    const textList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
     return {
     id: row.id, excluded: row.excluded, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
     at: metadata.instant ? Date.parse(metadata.instant) : null, variantKeys: metadata.variantKeys,
     quality: row.assessment ? row.assessment.score / 100
       : typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
-    type: row.assessment?.shotType,
+    type: typeof analysis?.shotType === "string" ? analysis.shotType : undefined,
+    people: metadata.people, tags: [...textList(analysis?.sceneTags), ...textList(analysis?.objects)],
     };
   });
   // Emerging automatic stacks may never invalidate reviewed picks or pins.
@@ -166,7 +184,7 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
 async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | null, source: string) {
   const automatic = source === "automatic";
   const { candidates, map } = await reviewData(tx, memory.id, undefined, automatic);
-  validateSelection(picks, hero, candidates);
+  validateSelection(picks, hero, candidates, memory.pick_count);
   await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
   for (const [asset, stack] of Object.entries(map)) {
     await tx.query("UPDATE memory_asset SET stack=$3 WHERE memory=$1 AND asset=$2 AND stack<>$3", [memory.id, asset, stack]);
@@ -197,7 +215,7 @@ export async function refreshAutomaticPicks() {
     const input = memory.automatic_picks ? await curationInput(tx, memory.id) : undefined;
     const scores = input ? await savedCuration(tx, memory.id, input.snapshot) : undefined;
     if (input) await queueCuration(tx, memory.id, item.project, input, Boolean(scores));
-    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, scores) : { picks, hero: memory.hero };
+    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, scores, memory.pick_count) : { picks, hero: memory.hero };
     let changed = false;
     if (next.hero === memory.hero && next.picks.length === picks.length && next.picks.every((pick, index) => picks[index].asset === pick.asset)) {
       const selectionChanges = await tx.query(`SELECT 1 FROM selection_item s JOIN jsonb_each_text($2::jsonb) entry ON s.asset=entry.key::uuid
@@ -278,7 +296,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE id=$1`, [target]);
     const { picks, candidates, overrides } = await reviewData(tx, target, undefined, memory.automatic_picks);
     if (memory.automatic_picks) {
-      const next = suggest(candidates, [...picks.filter((pick) => pick.pinned), ...incomingPins], overrides);
+      const next = suggest(candidates, [...picks.filter((pick) => pick.pinned), ...incomingPins], overrides, undefined, memory.pick_count);
       await savePicks(tx, memory, next.picks, next.hero, "automatic");
       await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE id=$1", [target]);
     } else {
@@ -291,7 +309,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
 
 export async function editMemory(owner: string, project: string, memory: string, data: MemoryEdit) {
   return transaction(async (tx) => {
-    const book = await lockProject(tx, owner, project);
+    const book = await lockProject(tx, owner, project, true);
     const { rows: [record] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE m.id=$1 AND m.project=$2`, [memory, project]);
     if (!record) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
     if (record.revision !== ("fields" in data ? data.fields.revision : data.revision)) {
@@ -306,15 +324,32 @@ export async function editMemory(owner: string, project: string, memory: string,
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
         included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,
         refresh_picks_at=CASE WHEN automatic_picks AND included<>$8 THEN now() ELSE refresh_picks_at END,
-        protected=true WHERE id=$1`,
-      [memory, fields.title || record.title, fields.description ?? record.description, fields.location ?? record.location,
+        protected=true,title_manual=title_manual OR $13 WHERE id=$1`,
+      [memory, fields.title || (!record.title_manual && fields.locationConfirmed && fields.location) || record.title,
+        fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
         fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null,
-        fields.startDate !== undefined || fields.endDate !== undefined]);
+        fields.startDate !== undefined || fields.endDate !== undefined, Boolean(fields.title && fields.title !== record.title)]);
       if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
     } else if (data.op === "selection") {
       await savePicks(tx, record, data.fields.picks, data.fields.hero, "reviewed");
+    } else if (data.op === "pickCount") {
+      const { candidates, picks, overrides } = await reviewData(tx, memory, undefined, record.automatic_picks);
+      const pins = picks.filter((pick) => pick.pinned);
+      if (data.count < (record.automatic_picks ? pins.length : picks.length)) {
+        throw new BookError("PICK_COUNT", record.automatic_picks ? "Unpin photos before setting a smaller count."
+          : "Remove picks before setting a smaller count.", 409);
+      }
+      const prior = record.automatic_picks ? await curationInput(tx, memory) : null;
+      await tx.query("UPDATE memory SET pick_count=$2,revision=revision+1 WHERE id=$1", [memory, data.count]);
+      if (prior) {
+        const next = suggest(candidates, pins, overrides, await savedCuration(tx, memory, prior.snapshot), data.count);
+        await savePicks(tx, { ...record, pick_count: data.count }, next.picks, next.hero, "automatic");
+        await tx.query("UPDATE memory SET refresh_picks_at=now() WHERE id=$1", [memory]);
+        await touchBook(tx, project);
+        return { revision: record.revision + 2, change: null };
+      }
     } else if (data.op === "stack") {
       const [left, right] = [data.left, data.right].sort();
       const proposed = await reviewData(tx, memory, { left, right, together: data.together });

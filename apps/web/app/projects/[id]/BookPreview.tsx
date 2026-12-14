@@ -8,8 +8,8 @@ import { useWorkspace } from "./workspace-client";
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
 type PageOption = "include_cover" | "map" | "include_closing";
 
-export function BookPreview({ project, book: data, requested, memory, zoom }: {
-  project: string; book: Book; requested?: string; memory?: string; zoom: boolean;
+export function BookPreview({ project, book: data, requested, memory, zoom, collaborator }: {
+  project: string; book: Book; requested?: string; memory?: string; zoom: boolean; collaborator?: boolean;
 }) {
   const { book, scene, cover, issues, warnings, manual, blocked, exports, previewHash } = data;
   const [review, setReview] = useState("");
@@ -62,7 +62,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
         </label>}
         {error && !exporting && <p role="alert">{error}</p>}
       </section>
-      <section className="workspace-section form-stack" id="export">
+      {!collaborator && <section className="workspace-section form-stack" id="export">
         <h2>Print &amp; export</h2>
         <p>Landscape pages · 10 × 8 inches · 300 PPI target</p>
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
@@ -109,7 +109,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom }: {
             </li>;
           })}</ul>
         </div>}
-      </section>
+      </section>}
     </div>
   </div>;
 }

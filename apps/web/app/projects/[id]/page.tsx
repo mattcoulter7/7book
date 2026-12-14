@@ -4,7 +4,8 @@ import { notFound, redirect } from "next/navigation";
 import { id } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
 import { readBook, readSharedBook } from "@7book/domain/books";
-import { projectRecipients, sharedPhotos } from "@7book/domain/sharing";
+import { editableProjectOwner, projectRecipients, sharedPhotos } from "@7book/domain/sharing";
+import { pool } from "@7book/db";
 import { listMemories, readMemory } from "@7book/domain/memories";
 import { readBoard } from "@7book/domain/board";
 import { readAccountGallery } from "@7book/domain/account-gallery";
@@ -23,7 +24,7 @@ import { WorkspaceRefresh } from "./WorkspaceControls";
 import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
 
 export default async function ProjectPage({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string }>;
 }) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
@@ -31,8 +32,35 @@ export default async function ProjectPage({ params, searchParams }: {
   if (!key.success) notFound();
   const query = await searchParams;
   const view = query.view === "memories" || query.view === "book" ? query.view : "photos";
+  const path = "/projects/" + key.data;
+  const photo = id.safeParse(query.photo);
+  const selection = id.safeParse(query.memory);
+  if (query.memory && !selection.success) notFound();
   const project = await getProject(user.id, key.data);
   if (!project) {
+    const editor = user.onboarded && await editableProjectOwner(pool, user.id, key.data);
+    if (editor) {
+      const [book, collection, memory, board] = await Promise.all([
+        view !== "memories" ? readBook(user.id, key.data, false, true) : null,
+        view === "memories" && selection.success ? listMemories(user.id, key.data, true) : null,
+        view === "memories" && selection.success ? readMemory(user.id, key.data, selection.data, true) : null,
+        view === "memories" && !selection.success ? readBoard(user.id, key.data, true) : null,
+      ]);
+      if (!book && !memory && !board) notFound();
+      return <section className="workspace-content">
+        <Link href="/" className="back-link">← My books</Link>
+        <p>Shared with you · Can edit</p>
+        <nav className="project-tabs" aria-label="Book workspace">
+          <Link href={path + "?view=memories"} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
+          <Link href={path + "?view=book"} aria-current={view !== "memories" ? "page" : undefined}>Book</Link>
+        </nav>
+        <WorkspaceRefresh enabled />
+        {book && <><h1>{book.book.title}</h1><BookPreview project={key.data} book={book} requested={query.page}
+          memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} collaborator /></>}
+        {memory && collection && <MemoryEditor key={memory.memory.id} project={key.data} initial={memory} memories={collection.memories} returnPage={query.page} collaborator />}
+        {board && <MemoryBoard project={key.data} initial={board} collaborator />}
+      </section>;
+    }
     const shared = user.onboarded && await readSharedBook(user.id, key.data);
     if (!shared) notFound();
     const photos = await sharedPhotos(user.id, key.data);
@@ -50,7 +78,6 @@ export default async function ProjectPage({ params, searchParams }: {
       </details>}
     </section>;
   }
-  const path = "/projects/" + project.id;
   const [photos, collection, board, gallery, book, balance, recipients] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
     view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
@@ -60,8 +87,6 @@ export default async function ProjectPage({ params, searchParams }: {
     hosted && view === "photos" ? getCreditBalance(user.id) : null,
     projectRecipients(user.id, project.id),
   ]);
-  const selection = id.safeParse(query.memory);
-  if (query.memory && !selection.success) notFound();
   const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
   if (view === "memories" && query.memory && !selected) notFound();
   const exporting = book?.exports.some((job) => job.state === "pending" || job.state === "running") ?? false;
@@ -84,7 +109,7 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>
     <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
     {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
-      {gallery && <PhotoGallery project={project.id} initial={gallery} />}
+      {gallery && <PhotoGallery project={project.id} initial={gallery} initialPhoto={photo.success && gallery.photos.some(({ id }) => id === photo.data) ? photo.data : undefined} />}
     </BookPhotos>}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}

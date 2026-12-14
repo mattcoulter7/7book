@@ -3,7 +3,7 @@ import { similarity } from "../selection";
 
 export type Grouping = "time" | "place" | "similarity" | "manual" | "uncertain";
 export type TripSource = "time" | "place";
-export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null };
+export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null; subjects?: string[] };
 export type Moment = { photos: MomentPhoto[]; grouping: Grouping };
 export type Trip<T extends Moment = Moment> = { moments: T[]; source: TripSource };
 
@@ -11,6 +11,13 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const dayStamp = (capture: GroupCapture) => Date.parse(capture.day + "T00:00:00Z");
 export const captureTime = (capture: GroupCapture) => capture.clock ?? dayStamp(capture);
+const generic = new Set(["people", "person", "outdoors", "indoors", "group", "tree", "trees", "sky", "building", "water"]);
+
+function sharedSubjects(photo: MomentPhoto, other: MomentPhoto) {
+  const labels = new Set(other.subjects?.map((value) => value.trim().toLowerCase()));
+  return new Set(photo.subjects?.map((value) => value.trim().toLowerCase())
+    .filter((value) => value && !generic.has(value) && labels.has(value))).size;
+}
 
 export function momentFit(photo: MomentPhoto, photos: MomentPhoto[]) {
   if (photo.families.some((key) => photos.some((item) => item.families.includes(key)))) {
@@ -20,6 +27,7 @@ export function momentFit(photo: MomentPhoto, photos: MomentPhoto[]) {
   const nearest = photos.reduce((best, item) =>
     Math.abs(captureTime(item) - captureTime(photo)) < Math.abs(captureTime(best) - captureTime(photo)) ? item : best);
   const visual = photo.vector && nearest.vector ? similarity(photo.vector, nearest.vector) : null;
+  const subjects = sharedSubjects(photo, nearest);
   const distance = photo.place && nearest.place ? distanceKm(photo.place, nearest.place) : null;
   const knownClock = photo.clock !== null && nearest.clock !== null;
   const gap = knownClock ? Math.abs(captureTime(photo) - captureTime(nearest)) : 0;
@@ -28,6 +36,10 @@ export function momentFit(photo: MomentPhoto, photos: MomentPhoto[]) {
   if (span > 3 * hour || (distance ?? 0) > 4) return null;
   if (visual !== null && visual >= .86 && (!knownClock || gap <= 100 * hour / 60)) {
     return { distance: gap / hour - visual, grouping: "similarity" as const };
+  }
+  if (subjects >= 2 && knownClock && gap <= 75 * hour / 60 && (distance ?? 0) <= 1.6 &&
+    (visual !== null && visual >= .72 || distance !== null && distance <= .25)) {
+    return { distance: gap / hour - .25, grouping: "similarity" as const };
   }
   if (knownClock && gap <= 55 * hour / 60 && (distance ?? 0) <= 1.6 && (visual === null || visual >= .60 || gap <= 12 * hour / 60)) {
     return { distance: gap / hour, grouping: distance === null ? "time" as const : "place" as const };

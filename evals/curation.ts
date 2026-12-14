@@ -109,6 +109,13 @@ for (const { asset, storage_key } of picks) {
 let requests = 0;
 const provider = createServer(async (request, response) => {
   try {
+    const route = new URL(request.url!, "http://localhost");
+    if (route.pathname === "/reverse" || route.pathname === "/search") {
+      response.setHeader("Content-Type", "application/json");
+      const location = { lat: "0", lon: "0", display_name: "1 Fixture Walk, Fixture Bay", address: { town: "Fixture Bay" } };
+      response.end(JSON.stringify(route.pathname === "/reverse" ? location : [{ ...location, name: "The dunes", category: "natural", type: "dune" }]));
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString());
@@ -118,10 +125,10 @@ const provider = createServer(async (request, response) => {
     const url: string = images[0].image_url.url;
     assert.match(url, /^data:image\/jpeg;base64,\/9j\//u);
     assert.equal(Buffer.from(url.split(",")[1], "base64").readUInt16BE(0), 0xffd8);
-    assert.match(input.messages[0].content[0].text, /2026-09-22/u);
+    assert.match(input.messages[0].content[0].text, /Fixture Bay/u);
     requests++;
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ activity: "The dunes" }) } }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ venue: "The dunes" }) } }] }));
   } catch (error) {
     console.error(error);
     response.writeHead(500).end();
@@ -132,6 +139,7 @@ const address = provider.address();
 assert.ok(address && typeof address !== "string");
 process.env.LITELLM_URL = `http://127.0.0.1:${address.port}`;
 process.env.LITELLM_KEY = "curation-fixture";
+process.env.MAP_REVERSE_GEOCODER_URL = `http://127.0.0.1:${address.port}/reverse`;
 
 async function finishStory() {
   const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=gen_random_uuid(),lease_until=now()+interval '1 minute'
