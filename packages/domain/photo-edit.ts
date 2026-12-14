@@ -3,7 +3,7 @@ import { z } from "zod";
 import { lock } from "@7book/ai";
 import { BookError } from "@7book/contracts";
 import { composePhotoEdit, fullCrop, type photoEdit, type PhotoTransform } from "@7book/contracts/photo-edit";
-import { pool, transaction } from "@7book/db";
+import { pool, transaction, type Tx } from "@7book/db";
 import { purgePrivateObject } from "@7book/storage";
 import { queueAnalysis } from "./analysis-queue";
 import { hosted } from "./credits";
@@ -13,13 +13,15 @@ const file = z.object({ key: z.string(), width: z.number().int().positive(), hei
 const processed = z.object({ width: z.number().int().positive(), height: z.number().int().positive(),
   derivatives: z.object({ thumb: file, preview: file, analysis: file }) });
 
-export async function editPhoto(owner: string, asset: string, input: z.infer<typeof photoEdit>) {
+export async function editPhoto(owner: string, asset: string, input: z.infer<typeof photoEdit> | {
+  op: "restoreTransform"; revision: number; transform: PhotoTransform | null;
+}, onEdit?: (tx: Tx, previous: PhotoTransform | null) => Promise<void>) {
   const { rows: [source] } = await pool.query<{ original_key: string; visual_revision: number; visual_transform: PhotoTransform | null }>(
     "SELECT original_key,visual_revision,visual_transform FROM asset WHERE id=$1 AND owner=$2 AND deleted_at IS NULL AND state='ready'",
     [asset, owner]);
   if (!source) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   if (source.visual_revision !== input.revision) throw new BookError("PHOTO_CHANGED", "The photo changed. Reopen it before editing.", 409);
-  const transform = input.op === "restore" ? null
+  const transform = input.op === "restoreTransform" ? input.transform : input.op === "restore" ? null
     : composePhotoEdit(source.visual_transform ?? { turn: 0, crop: fullCrop }, input.crop, input.turn);
   const prefix = `derivatives/${owner}/${asset}/v${lock.preprocessingVersion}/edit-${randomUUID()}`;
   const prepared = ["thumb", "preview", "analysis"].map((purpose) => prefix + "/" + purpose + ".jpg");
@@ -54,6 +56,7 @@ export async function editPhoto(owner: string, asset: string, input: z.infer<typ
         await queueAnalysis(tx, asset, result.derivatives.analysis.checksum, "vision", true);
         await queueAnalysis(tx, asset, result.derivatives.analysis.checksum, "embedding", true);
       }
+      await onEdit?.(tx, source.visual_transform);
       return old.map(({ storage_key }) => storage_key);
     });
   } catch (error) {

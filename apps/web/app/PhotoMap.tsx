@@ -13,21 +13,34 @@ export function PhotoMap({ project, memory, assets, openPhoto }: {
   const [open, setOpen] = useState(false);
   const id = useId();
   const [data, setData] = useState<MapData>();
+  const [located, setLocated] = useState<{ points: MapData["points"]; unavailable: number }>();
   const [chosen, setChosen] = useState<string[]>([]);
   const [issue, setIssue] = useState("");
+  const [revision, setRevision] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const key = assets?.join(",");
-  const points = useMemo(() => {
+  const visibleData = useMemo(() => {
+    if (!data) return;
     const visible = key === undefined ? null : new Set(key.split(","));
-    return data?.points.filter(({ id }) => !visible || visible.has(id));
+    const includes = ({ id }: { id: string }) => !visible || visible.has(id);
+    return { points: data.points.filter(includes), venues: data.venues.filter(includes) };
   }, [data, key]);
+  const points = located?.points;
+
+  useEffect(() => {
+    if (!open) return;
+    const refresh = () => setRevision((previous) => previous + 1);
+    window.addEventListener("7book-photo-activity", refresh);
+    return () => window.removeEventListener("7book-photo-activity", refresh);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ ...(project ? { project } : {}), ...(memory ? { memory } : {}) });
     setData(undefined);
+    setLocated(undefined);
     setChosen([]);
     setIssue("");
     void fetch(`/api/photos/map?${query}`, { signal: abort.signal }).then(async (response) => {
@@ -36,7 +49,22 @@ export function PhotoMap({ project, memory, assets, openPhoto }: {
       if (!abort.signal.aborted) setData(map);
     }).catch(() => { if (!abort.signal.aborted) setIssue("Could not load the photo locations."); });
     return () => abort.abort();
-  }, [open, project, memory]);
+  }, [open, project, memory, revision]);
+
+  useEffect(() => {
+    setLocated(undefined);
+    if (!open || !visibleData || !data?.googleMapsBrowserKey) return;
+    const { points, venues } = visibleData;
+    if (!venues.length) { setLocated({ points, unavailable: 0 }); return; }
+    const abort = new AbortController();
+    const signal = AbortSignal.any([AbortSignal.timeout(12_000), abort.signal]);
+    const key = data.googleMapsBrowserKey;
+    void import("./google-place-map").then(({ googlePhotoPoints }) => googlePhotoPoints(key, venues, signal))
+      .catch(() => []).then((resolved) => {
+        if (!abort.signal.aborted) setLocated({ points: [...points, ...resolved], unavailable: venues.length - resolved.length });
+      });
+    return () => abort.abort();
+  }, [open, data, visibleData]);
 
   useEffect(() => {
     if (!open || !points?.length || !data?.googleMapsBrowserKey || !root.current) return;
@@ -61,9 +89,11 @@ export function PhotoMap({ project, memory, assets, openPhoto }: {
     {open && <section id={id} aria-label="Photos on Google Maps" onKeyDown={(event) => {
       if (event.key === "Escape") { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
     }}>
-      {!data && !issue && <p role="status">Loading photo locations…</p>}
+      {(!data || data.googleMapsBrowserKey && !located) && !issue && <p role="status">Loading photo locations…</p>}
       {issue ? <p role="status">{issue}</p> : data && !data.googleMapsBrowserKey ? <p>Google Maps is unavailable.</p>
-        : data && !points?.length ? <p>These photos have no confirmed map locations.</p> : null}
+        : located && !points?.length && !located.unavailable ? <p>These photos have no confirmed map locations.</p> : null}
+      {!issue && !!located?.unavailable && <p role="status">{located.unavailable === 1 ? "One saved place couldn’t be shown."
+        : `${located.unavailable} photo locations couldn’t be shown.`}</p>}
       {data?.googleMapsBrowserKey && !!points?.length && <>
         <div ref={root} className="interactive-map photo-geography" aria-label="Map with photo pins" hidden={!!issue} />
         <small>{points.length} {points.length === 1 ? "photo" : "photos"} with a location{data.limited ? " in this view" : ""} · Google Maps</small>

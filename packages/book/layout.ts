@@ -97,92 +97,101 @@ function frame(asset: AssetGeometry, bounds: Rect, fit: "fill" | "fit" = "fill")
 const aspect = (photo: AssetGeometry) => photo.width / photo.height;
 const grade = (photo: AssetGeometry) => Math.max(0, Math.min(100, photo.score ?? 65));
 const prominence = (photo: AssetGeometry) => .65 + grade(photo) * .01;
+const collageRetention = .88;
 
-function singleFrame(photo: AssetGeometry, bounds: Rect) {
+function singleFrame(photo: AssetGeometry, bounds: Rect, retention = collageRetention) {
   const photoRatio = aspect(photo);
-  const ratio = Math.max(photoRatio * .8, Math.min(photoRatio / .8, bounds.w / bounds.h));
+  const ratio = Math.max(photoRatio * retention, Math.min(photoRatio / retention, bounds.w / bounds.h));
   const w = Math.min(bounds.w, bounds.h * ratio);
   const h = Math.min(bounds.h, bounds.w / ratio);
   return { x: bounds.x + (bounds.w - w) / 2, y: bounds.y + (bounds.h - h) / 2, w, h };
 }
 
-function collage(photos: AssetGeometry[], bounds: Rect) {
-  if (photos.length === 1) return [singleFrame(photos[0], bounds)];
+function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) {
   const gap = Math.max(4, Math.min(9, Math.min(bounds.w, bounds.h) * .016));
+  const area = bounds.w * bounds.h;
   const priorities = photos.flatMap((photo, index) => photos.flatMap((other, lower) =>
-    grade(photo) - grade(other) >= 24 ? [[index, lower] as const] : []));
-  let best: Rect[] = [];
+    grade(photo) - grade(other) >= 20 ? [[index, lower] as const] : []));
+  let best: { frames: ReturnType<typeof frame>[]; usable: boolean } | undefined;
   let highest = -Infinity;
   for (const rows of [true, false]) {
-    for (let cuts = 0; cuts < 1 << (photos.length - 1); cuts++) for (const useAspect of priorities.length ? [true, false] : [true]) {
+    const crossSize = rows ? bounds.w : bounds.h;
+    const mainSize = rows ? bounds.h : bounds.w;
+    for (let cuts = 0; cuts < 1 << (photos.length - 1); cuts++) for (const emphasis of [0, .5, 1, 1.5]) {
       const strips: AssetGeometry[][] = [[]];
       for (const [index, photo] of photos.entries()) {
         strips.at(-1)!.push(photo);
         if (cuts & (1 << index)) strips.push([]);
       }
-      const weights = strips.map((strip) => strip.map((photo) => prominence(photo) *
-        (useAspect ? Math.min(2.6, Math.max(.38, rows ? aspect(photo) : 1 / aspect(photo))) : 1)));
+      const weights = strips.map((strip) => strip.map((photo) =>
+        (rows ? aspect(photo) : 1 / aspect(photo)) * prominence(photo) ** emphasis));
       const totals = weights.map((strip) => strip.reduce((sum, value) => sum + value, 0));
-      const available = (rows ? bounds.h : bounds.w) - gap * (strips.length - 1);
-      const natural = totals.map((total, index) => {
-        if (!useAspect) return total;
+      const crossScale = totals.map((total, index) => (crossSize - gap * (strips[index].length - 1)) / total);
+      const stripSize = crossScale.map((scale, index) => {
         const strip = strips[index];
-        const expected = strip.reduce((sum, photo) => sum + prominence(photo), 0) / strip.length;
-        return Math.max(.25, expected ** 2 / total);
+        const average = strip.reduce((sum, photo) => sum + prominence(photo) ** emphasis, 0) / strip.length;
+        return scale * average ** 2;
       });
-      const totalSize = natural.reduce((sum, value) => sum + value, 0);
+      const squeeze = Math.min(1, (mainSize - gap * (strips.length - 1)) / stripSize.reduce((sum, value) => sum + value, 0));
       let offset = rows ? bounds.y : bounds.x;
       const frames = weights.flatMap((strip, index) => {
-        const size = available * natural[index] / totalSize;
-        let cross = rows ? bounds.x : bounds.y;
-        const space = (rows ? bounds.w : bounds.h) - gap * (strip.length - 1);
-        const result = strip.map((weight) => {
-          const width = space * weight / totals[index];
-          const rect = rows ? { x: cross, y: offset, w: width, h: size } : { x: offset, y: cross, w: size, h: width };
+        const size = squeeze * stripSize[index];
+        let cross = (rows ? bounds.x : bounds.y);
+        const result = strip.map((weight, position) => {
+          const width = weight * crossScale[index];
+          const cell = rows ? { x: cross, y: offset, w: width, h: size } : { x: offset, y: cross, w: size, h: width };
           cross += width + gap;
-          return rect;
+          const photo = strips[index][position];
+          return frame(photo, singleFrame(photo, cell, fit === "fit" ? 1 : collageRetention), fit);
         });
         offset += size + gap;
         return result;
       });
-      const retention = frames.map((rect, index) => Math.min(rect.w / rect.h / aspect(photos[index]), aspect(photos[index]) * rect.h / rect.w));
-      const areas = frames.map((rect) => rect.w * rect.h);
-      const balance = Math.min(...areas) / (bounds.w * bounds.h / photos.length);
+      const used = frames.map((image) => image.w * image.h);
+      const balance = Math.min(...used) / (area / photos.length);
       const weightTotal = photos.reduce((sum, photo) => sum + prominence(photo), 0);
-      const areaTotal = areas.reduce((sum, area) => sum + area, 0);
-      const mismatch = areas.reduce((sum, area, index) =>
-        sum + Math.abs(area / areaTotal - prominence(photos[index]) / weightTotal), 0);
-      const inversions = priorities.filter(([high, low]) => areas[high] < areas[low]).length;
-      const score = retention.reduce((sum, value) => sum + value, 0) / photos.length + .22 * Math.min(...retention) + .18 * balance - .65 * mismatch - 2 * inversions;
-      if (score > highest) { best = frames; highest = score; }
+      const areaTotal = used.reduce((sum, value) => sum + value, 0);
+      const mismatch = used.reduce((sum, value, index) =>
+        sum + Math.abs(value / areaTotal - prominence(photos[index]) / weightTotal), 0);
+      const inversions = priorities.filter(([high, low]) => used[high] <= used[low]).length;
+      const crop = frames.reduce((sum, image, index) => sum + 1 - retained(image, photos[index]), 0) / photos.length;
+      const usable = areaTotal / area >= .56 && balance >= .26 &&
+        frames.every(({ w, h }) => Math.min(w, h) >= Math.min(bounds.w, bounds.h) * .1);
+      const score = areaTotal / area + .18 * balance - .4 * crop - .5 * mismatch - .18 * inversions;
+      if (!best || usable && !best.usable || usable === best.usable && score > highest) {
+        best = { frames, usable };
+        highest = score;
+      }
     }
   }
-  return best;
+  return best!;
 }
 
-function featuredFrame(photo: AssetGeometry, dimensions: BookDimensions) {
-  if (grade(photo) < 88) return;
-  const full = frame(photo, { x: 0, y: 0, w: dimensions.width, h: dimensions.height });
-  if (full.ppi >= 240 && full.crop.w * full.crop.h / (photo.width * photo.height) >= .78) return full;
+function retained(image: ReturnType<typeof frame>, photo: AssetGeometry) {
+  return image.crop.w * image.crop.h / (photo.width * photo.height);
 }
 
-function photoGroups(photos: AssetGeometry[], dimensions: BookDimensions) {
-  const groups: AssetGeometry[][] = [];
-  let group: AssetGeometry[] = [];
-  let weight = 0;
-  const limit = Math.min(dimensions.width, dimensions.height) < 425 ? 3 : 4;
-  for (const photo of photos) {
-    const featured = featuredFrame(photo, dimensions);
-    if (group.length && (featured || group.length >= limit || weight + prominence(photo) > 4.5)) {
-      groups.push(group);
-      group = [];
-      weight = 0;
-    }
-    if (featured) groups.push([photo]);
-    else { group.push(photo); weight += prominence(photo); }
-  }
-  if (group.length) groups.push(group);
-  return groups;
+function featuredFrame(photo: AssetGeometry, dimensions: BookDimensions, spread = false) {
+  if (grade(photo) < (spread ? 94 : 85)) return;
+  const full = frame(photo, { x: 0, y: 0, w: dimensions.width * (spread ? 2 : 1), h: dimensions.height });
+  if (full.ppi >= 240 && retained(full, photo) >= (spread ? .85 : .82)) return full;
+}
+
+function photoArea(page: Page, dimensions: BookDimensions, caption?: Rect, note?: number) {
+  const { x, w, edge } = pageMargins(dimensions, page.side);
+  const top = caption ? caption.y + caption.h + edge * .5 : edge;
+  const bottom = note === undefined ? dimensions.height - edge : note - edge * .5;
+  return { x, y: top, w, h: bottom - top };
+}
+
+function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
+  const left = Math.min(...frames.map(({ x }) => x));
+  const top = Math.min(...frames.map(({ y }) => y));
+  const right = Math.max(...frames.map(({ x, w }) => x + w));
+  const bottom = Math.max(...frames.map(({ y, h }) => y + h));
+  return frames.map((item) => ({
+    ...item, x: item.x + area.x + (area.w - right - left) / 2, y: item.y + area.y + (area.h - bottom - top) / 2,
+  }));
 }
 
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
@@ -211,33 +220,75 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   if (count > 7 || new Set(story.photos.map((photo) => photo.id)).size !== count) {
     throw new BookError("INVALID_GEOMETRY", "This memory has an invalid photo selection.", 409);
   }
-  return photoGroups(story.photos, dimensions).map((photos, index) => {
-    const page = blank(number + index, story.title, albumPaper);
-    page.side = index % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
+  const pages: Page[] = [];
+  const remaining = story.photos.slice();
+  const limit = Math.min(dimensions.width, dimensions.height) < 425 ? 3 : 4;
+  const featured = (photo: AssetGeometry, spread = false) =>
+    story.photoFit === "fit" || photo.note?.trim() ? undefined : featuredFrame(photo, dimensions, spread);
+  function newPage(): Page {
+    const page = blank(number + pages.length, story.title, albumPaper);
+    page.side = pages.length % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
     page.memory = story.id;
-    const note = printNote(story, page, photos, index === 0, dimensions);
-    const [first] = photos;
-    const full = photos.length === 1 && story.photoFit !== "fit" && note === undefined && featuredFrame(first, dimensions);
+    return page;
+  }
+  function fullCaption(page: Page, first: boolean) {
+    const caption = memoryCaption(story, page, first, dimensions, true);
+    if (caption) page.overlays = [{ x: caption.x - 5, y: caption.y - 2, w: caption.w + 10, h: caption.h + 4, fill: albumPaper }];
+  }
+  while (remaining.length) {
+    const page = newPage();
+    const opening = pages.length === 0;
+    const openingNote = opening && story.note?.trim();
+    // Use one companion photo on a right-hand page to reach the next facing pair.
+    // Leave a lone panorama inset if a spread would otherwise require a blank leaf.
+    if (!openingNote && page.side === "right" && remaining.length > 1 && featured(remaining[0], true) && !featured(remaining[1], true)) {
+      remaining.unshift(...remaining.splice(1, 1));
+    }
+    const first = remaining[0];
+    const panorama = !openingNote && page.side === "left" && featured(first, true);
+    const full = !openingNote && featured(first);
+    if (panorama) {
+      const half = panorama.crop.w / 2;
+      page.frames = [{ ...panorama, w: dimensions.width, crop: { ...panorama.crop, w: half } }];
+      fullCaption(page, opening);
+      pages.push(page);
+      const facing = newPage();
+      facing.frames = [{ ...page.frames[0], crop: { ...page.frames[0].crop, x: panorama.crop.x + half } }];
+      pages.push(facing);
+      remaining.shift();
+      continue;
+    }
     if (full) {
       page.frames = [full];
-      const caption = memoryCaption(story, page, index === 0, dimensions, true);
-      if (caption) page.overlays = [{ x: caption.x - 6, y: caption.y - 3, w: caption.w + 12, h: caption.h + 6, fill: albumPaper }];
-      return page;
+      fullCaption(page, opening);
+      pages.push(page);
+      remaining.shift();
+      continue;
     }
-    const caption = memoryCaption(story, page, index === 0, dimensions);
-    const { x, w, edge } = pageMargins(dimensions, page.side);
-    const top = caption ? caption.y + caption.h + edge * .5 : edge;
-    const bottom = note === undefined ? dimensions.height - edge : note - edge * .5;
-    const area = { x, y: top, w, h: bottom - top };
-    if (photos.length === 1) {
-      const ratio = Math.min(1, .58 + grade(first) / 200);
+    const caption = memoryCaption(story, page, opening, dimensions);
+    const nextFeature = remaining.findIndex((photo, index) => index > 0 && (featured(photo) || featured(photo, true)));
+    const maximum = Math.min(limit, remaining.length, nextFeature < 0 ? limit : nextFeature);
+    const captionLines = page.text.length;
+    let used = 1;
+    for (let count = maximum; count >= 1; count--) {
+      page.text.length = captionLines;
+      const note = printNote(story, page, remaining.slice(0, count), opening, dimensions);
+      const area = photoArea(page, dimensions, caption, note);
+      if (count > 1) {
+        const candidate = collage(remaining.slice(0, count), area, story.photoFit);
+        if (!candidate.usable) continue;
+        page.frames = centreCollage(candidate.frames, area);
+        used = count;
+        break;
+      }
+      const ratio = Math.min(1, .62 + grade(first) / 200);
       const bounds = { x: area.x + area.w * (1 - ratio) / 2, y: area.y + area.h * (1 - ratio) / 2, w: area.w * ratio, h: area.h * ratio };
-      page.frames = [frame(first, singleFrame(first, bounds), story.photoFit)];
-    } else {
-      page.frames = collage(photos, area).map((rect, position) => frame(photos[position], rect, story.photoFit));
+      page.frames = [frame(first, singleFrame(first, bounds, story.photoFit === "fit" ? 1 : collageRetention), story.photoFit)];
     }
-    return page;
-  });
+    remaining.splice(0, used);
+    pages.push(page);
+  }
+  return pages;
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimensions, firstSide: Page["side"]): Page[] {

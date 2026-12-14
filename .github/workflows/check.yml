@@ -78,6 +78,7 @@ jobs:
           node --import tsx evals/v050-search.ts
           node --import tsx evals/v060-sharing.ts
           node --import tsx evals/assessment-provider-switch.ts
+          node --import tsx evals/review-and-spreads.ts
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
           test -s .local/wave31-evidence/board-interactions.webm
@@ -100,6 +101,7 @@ jobs:
             .local/ux-hardening/evidence/
             .local/upload-batch-evidence/
             .local/v050-evidence/
+            .local/review-and-spreads-evidence/
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png
           include-hidden-files: true

@@ -41,6 +41,12 @@ class Marker {
   setPosition() {}
 }
 class Place {
+  constructor({ id }) { this.id = id; }
+  async fetchFields() {
+    if (this.id !== 'fixture-cafe') throw new Error('Unknown fixture place');
+    window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
+    return { place: { id: this.id, displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot } };
+  }
   static async searchByText(input) {
     window.googlePlaceQuery = input;
     return { places: [{ id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot, attributions: [] }] };

@@ -40,6 +40,33 @@ export async function googlePlaceLabel(key: string, position?: Point, placeId?: 
   return results[0]?.formatted_address ?? "";
 }
 
+export async function googleVenue(key: string, placeId: string) {
+  configure(key);
+  const { Place } = await importLibrary("places");
+  const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["displayName", "formattedAddress", "location"] });
+  return { label: place.displayName || place.formattedAddress || "", point: place.location ? point(place.location) : null };
+}
+
+export async function googlePhotoPoints(key: string, venues: { id: string; placeId: string; label: string }[], signal: AbortSignal) {
+  const groups = [...globalThis.Map.groupBy(venues, ({ placeId }) => placeId)];
+  let next = 0;
+  const points: (Point & { id: string; label: string })[] = [];
+  let stop: () => void;
+  const timeout = new Promise<void>((resolve) => { stop = resolve; });
+  signal.addEventListener("abort", stop!, { once: true });
+  const workers = Array.from({ length: Math.min(groups.length, 6) }, async () => {
+    while (next < groups.length && !signal.aborted) {
+      const [placeId, photos] = groups[next++];
+      const venue = await googleVenue(key, placeId).catch(() => null);
+      if (signal.aborted) break;
+      if (venue?.point) for (const photo of photos) points.push({ ...venue.point, id: photo.id, label: photo.label || venue.label });
+    }
+  });
+  await Promise.race([Promise.all(workers), timeout]);
+  signal.removeEventListener("abort", stop!);
+  return points;
+}
+
 export async function openGooglePlaceMap(key: string, container: HTMLElement, center: Point, zoom: number,
   pin: (point: Point) => void, failure: () => void, signal: AbortSignal) {
   configure(key);

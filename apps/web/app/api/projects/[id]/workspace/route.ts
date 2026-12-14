@@ -11,7 +11,7 @@ import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
-import { decidePhotoReview, photoReview, reviewDecision } from "@7book/domain/photo-review";
+import { decidePhotoReview, photoReview, reviewDecision, reviewKey } from "@7book/domain/photo-review";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -54,7 +54,8 @@ export async function GET(request: Request, { params }: Context) {
     if (query.has("review")) {
       const after = id.optional().parse(query.get("after") ?? undefined);
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
-      return Response.json(await photoReview(user.id, project, after, prefer), { headers: { "cache-control": "private, no-store" } });
+      const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
+      return Response.json(await photoReview(user.id, project, after, prefer, preferKey), { headers: { "cache-control": "private, no-store" } });
     }
     const memory = query.get("memory");
     if (memory) {
@@ -96,8 +97,7 @@ export async function POST(request: Request, { params }: Context) {
       return Response.json({ saved: true });
     }
     if (data.type === "review") {
-      await decidePhotoReview(user.id, project, data.input);
-      return Response.json({ saved: true });
+      return Response.json(await decidePhotoReview(user.id, project, data.input));
     }
     if (data.type === "sharing") return Response.json(await editSharing(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));

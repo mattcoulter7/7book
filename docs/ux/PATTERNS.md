@@ -23,7 +23,7 @@ Use sortable layout and collision detection with a visible drag overlay matching
 
 ## Activity and notifications
 
-Book review presents one photo or memory decision at a time, starting with suggestions the user can accept. Show one ranked candidate and its supporting clue, then move to another candidate after rejection. Missing details and print-resolution problems have a direct correction or replacement route. A warning uses the affected thumbnail and opens the memory with that photo in view. A photo moved into a memory can receive a place suggestion from its new neighbours.
+Book review presents one photo or memory decision at a time, starting with suggestions the user can accept. Show one ranked candidate with its supporting clues and openable reference photos, then move to another candidate after rejection. Undo restores the previous edit and brings the suggestion back for review when its evidence is still current. Missing details and print-resolution problems have a direct correction or replacement route. A warning uses the affected thumbnail and opens the memory with that photo in view. A photo moved into a memory can receive a place suggestion from its new neighbours.
 
 Each printed photo page belongs to one memory. Use ratings to size the photos and allow edge-to-edge images when the crop and resolution hold up. Keep placement and pagination in the shared preview and export layout. Use small location and trip captions. Memory titles identify the editable content in the workspace.
 

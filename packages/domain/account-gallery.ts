@@ -118,7 +118,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;
   const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
-  const nearby = project && !metadata.place && !metadata.label && metadata.placeSource !== "Your correction"
+  const nearby = project && !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction"
     ? await transaction(async (tx) => {
       const { rows: [memory] } = await tx.query<MemoryPosition>(`SELECT m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,
         m.location,m.location_confirmed,m.latitude,m.longitude FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
@@ -141,7 +141,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("attach"), project: id, assets: attachIds }),
   z.object({ op: z.literal("remove"), project: id, assets: ids }),
   z.object({ op: z.literal("undoAttach"), project: id, assets: attachIds, revision: z.number().int().positive() }),
-  z.object({ op: z.literal("undoCorrection"), change: id }),
+  z.object({ op: z.literal("undoCorrection"), change: id, project: id.optional() }),
   z.object({ op: z.literal("trash"), assets: ids }),
   z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
@@ -222,7 +222,8 @@ export async function updateGallery(owner: string, raw: unknown) {
   if (data.op === "undoCorrection") {
     return transaction(async (tx) => {
       const { rows: [record] } = await tx.query<{ project: string | null; photos: PhotoChange[] }>(`SELECT project,photos
-        FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL FOR UPDATE`, [data.change, owner]);
+        FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL AND ($3::uuid IS NULL OR project=$3) FOR UPDATE`,
+      [data.change, owner, data.project ?? null]);
       if (!record) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
       const current = await lockPhotoCorrections(tx, owner, record.photos.map(({ asset }) => asset), record.project);
       const values = new Map(current.map(({ asset, value }) => [asset, value]));

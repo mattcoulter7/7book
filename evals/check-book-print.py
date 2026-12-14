@@ -53,3 +53,12 @@ for index in range(1, count + 1):
                 assert all(abs(actual - expected) < 3 for actual, expected in zip(pixel, (132, 55, 93))), (x, y, pixel)
 
 print("verified physical PDF size, page order, PNG resolution and edge coverage")
+
+if "SEVEN_TEST_PANORAMA" in os.environ:
+    left = int(os.environ["SEVEN_TEST_PANORAMA"])
+    with Image.open(folder / f"page-{left}.png") as a, Image.open(folder / f"page-{left + 1}.png") as b:
+        for y in [0, a.height // 2, a.height - 1]:
+            assert max(abs(l - r) for l, r in zip(a.getpixel((0, y)), (23, 79, 178))) <= 5
+            assert max(abs(l - r) for l, r in zip(b.getpixel((b.width - 1, y)), (226, 88, 49))) <= 5
+            assert max(abs(l - r) for l, r in zip(a.getpixel((a.width - 1, y)), b.getpixel((0, y)))) <= 5
+    print("verified panorama colours at the page edges and across the facing seam")

@@ -8,12 +8,11 @@ type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; g
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
-export function PlacePicker({ initial, centre, purpose, save, useArea }: {
-  initial?: PlaceValue; centre?: Point;
+export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea }: {
+  initial?: PlaceValue; centre?: Point; savedVenue?: { point: Point | null; label: string };
 } & ({ purpose?: "distance"; save: (value: PlaceValue) => void; useArea?: never }
   | { purpose: "area"; useArea: (label: string, area: SearchArea) => void; save?: never })) {
-  const [chosen, setChosen] = useState<Point | null>(initial?.latitude === undefined || initial.longitude === undefined
-    ? null : { latitude: initial.latitude, longitude: initial.longitude });
+  const [chosen, setChosen] = useState<Point | null>(savedVenue?.point ?? existingPoint(initial));
   const [label, setLabel] = useState(initial?.placeLabel ?? "");
   const [placePoint, setPlacePoint] = useState<Point | null>(existingPoint(initial));
   const [address, setAddress] = useState("");
@@ -69,7 +68,15 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
         const data = await response.json();
         const target = container.current;
         if (!data.googleMapsBrowserKey || !target) throw new Error();
-        const { openGooglePlaceMap } = await import("./google-place-map");
+        const { googleVenue, openGooglePlaceMap } = await import("./google-place-map");
+        const venue = savedVenue ?? (initial?.googlePlaceId
+          ? await googleVenue(data.googleMapsBrowserKey, initial.googlePlaceId).catch(() => null) : null);
+        signal.throwIfAborted();
+        if (venue?.point) {
+          start.current = venue.point;
+          existingPin.current = venue.point;
+          setChosen(venue.point);
+        }
         const [longitude, latitude] = data.centre;
         const handle = await openGooglePlaceMap(data.googleMapsBrowserKey, target, start.current ?? { latitude, longitude },
           start.current ? 15 : 9, (position) => {
@@ -82,7 +89,8 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
         map.current = handle;
         map.current.mark(existingPin.current);
         setReady(true);
-        if (existingPin.current) void namePin(existingPin.current);
+        if (initial?.googlePlaceId) setAddress(venue?.label || initial.placeLabel);
+        else if (existingPin.current) void namePin(existingPin.current);
       } catch {
         if (!abort.signal.aborted) unavailable();
       }
@@ -112,7 +120,7 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
     setLabel(query.trim() === item.name ? query.trim() : "");
     const position = { latitude: item.location.lat(), longitude: item.location.lng() };
     setChosen(position);
-    setPlacePoint(existingPoint(initial));
+    setPlacePoint(null);
     setBoundary(undefined);
     map.current?.show(item);
     setQuery("");
@@ -122,7 +130,8 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
     setLookingUp(true);
     void fetch("/api/map?" + params, { signal: AbortSignal.timeout(6000) }).then(async (response) => {
       const matches: (Point & { placeLabel: string; boundary?: SearchBoundary })[] = response.ok ? await response.json() : [];
-      const [match] = matches.filter(({ placeLabel }) => placeLabel.toLocaleLowerCase() === item.name.toLocaleLowerCase());
+      const match = matches.find(({ placeLabel, latitude, longitude }) => placeLabel.toLocaleLowerCase() === item.name.toLocaleLowerCase()
+        && (purpose || Math.hypot(latitude - position.latitude, longitude - position.longitude) < .003));
       if (coordinates.current !== current || !match) return;
       setPlacePoint({ latitude: match.latitude, longitude: match.longitude });
       setBoundary(match.boundary);
@@ -215,7 +224,7 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
     </div> : <div className="photo-actions">
       <button type="button" disabled={lookingUp || (purpose ? !placePoint : !placePoint && !placeId && !label.trim())}
         onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId })}>{purpose ? "Sort by distance" : "Use this place"}</button>
-      {!purpose && initial?.placeLabel && <button type="button" className="quiet"
+      {!purpose && (initial?.placeLabel || initial?.googlePlaceId || existingPoint(initial)) && <button type="button" className="quiet"
         onClick={() => save({ placeLabel: "", latitude: undefined, longitude: undefined, googlePlaceId: null })}>Clear place</button>}
     </div>}
   </div>;

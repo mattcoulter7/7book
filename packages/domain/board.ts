@@ -114,8 +114,20 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     if (action.op === "undo") {
       const { rows: [change] } = await tx.query<{ before_state: BoardBefore; after_revision: number; undone: boolean }>(
         "SELECT before_state,after_revision,undone FROM board_change WHERE id=$1 AND owner=$2 AND project=$3 FOR UPDATE", [action.change, owner, project]);
-      if (!change || change.undone || current.revision !== change.after_revision) throw new BookError("UNDO_STALE", "The book has newer changes. Those edits have been kept.", 409);
+      const stale = () => new BookError("UNDO_STALE", "The book has newer changes. Those edits have been kept.", 409);
+      if (!change || change.undone) throw stale();
       const before = change.before_state;
+      if (before.reviewMove) {
+        const { asset, target, revisions } = before.reviewMove;
+        const { rows: [{ unchanged }] } = await tx.query<{ unchanged: boolean }>(`SELECT
+          (SELECT count(*) FROM memory m JOIN jsonb_to_recordset($2::jsonb) AS prior(id uuid,revision int)
+            ON prior.id=m.id AND prior.revision=m.revision WHERE m.project=$1)=jsonb_array_length($2)
+          AND EXISTS (SELECT 1 FROM memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset
+            JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL
+            WHERE ma.project=$1 AND ma.asset=$3 AND ma.memory=$4 AND pa.included) AS unchanged`,
+        [project, JSON.stringify(revisions), asset, target]);
+        if (!unchanged) throw stale();
+      } else if (current.revision !== change.after_revision) throw stale();
       const affected = [...before.memories.map((item) => item.id), ...(before.created ? [before.created] : [])];
       await tx.query("UPDATE memory SET hero=NULL WHERE id=ANY($1::uuid[])", [affected]);
       await tx.query("DELETE FROM memory_asset WHERE memory=ANY($1::uuid[])", [affected]);
@@ -132,10 +144,10 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         const newAssets = before.attachments.filter(({ imported_at }) => !imported_at).map(({ asset }) => asset);
         await tx.query("DELETE FROM project_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, newAssets]);
       }
-      for (const memory of before.memories) await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=$4,
+      for (const memory of before.memories) await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,protected=$4,included=coalesce($6,included),
         automatic_picks=coalesce($5,automatic_picks),refresh_picks_at=CASE WHEN coalesce($5,automatic_picks) THEN now() ELSE NULL END,
         revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,stack_revision=stack_revision+1
-        WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected, memory.automatic_picks ?? null]);
+        WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected, memory.automatic_picks ?? null, memory.included ?? null]);
       await tx.query(`UPDATE memory m SET position=p.position,revision=revision+1 FROM jsonb_to_recordset($2::jsonb) p(id uuid,position integer)
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
       if (before.parent) await tx.query("UPDATE memory SET trip=$3,trip_confirmed=$4,revision=revision+1 WHERE id=$1 AND project=$2",

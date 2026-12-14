@@ -15,18 +15,25 @@ async function verifyFormats() {
   const photo = { id: "scene-1", width: 4032, height: 3024, focalX: .5, focalY: .5, score: 95, alt: "Coast photograph fixture" };
   const memory = { id: "coast", title: "Coast walk", accent: 0, hero: photo.id, description: "", location: "Port Phillip",
     dates: "", coordinates: { longitude: 144.94, latitude: -37.86 }, photos: [photo] };
+  const gradient = "data:image/svg+xml," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="768" height="384"><defs><linearGradient id="coast"><stop stop-color="#174fb2"/><stop offset="1" stop-color="#e25831"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#coast)"/></svg>');
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     for (const size of Object.keys(bookFormats) as BookSize[]) {
       const folder = `${output}/${size}`;
       await mkdir(folder, { recursive: true });
-      const scene = layoutBook("À la mer", 1, [memory], false, true, photo, undefined, { cover: true, closing: true, size });
+      const { width, height } = bookFormats[size];
+      const wide = { ...photo, id: "wide", width: 2 * width * 5, height: height * 5, score: 97 };
+      const album = { ...memory, location: "", photos: [wide] };
+      const scene = layoutBook("À la mer", 1, [album], false, true, photo, undefined, { cover: true, closing: true, size });
       // A saturated empty closing sheet makes a one-pixel white edge detectable.
       scene.pages.at(-1)!.background = "#84375d";
+      const panorama = scene.pages.filter(({ memory, frames }) => memory && frames.some(({ asset }) => asset === wide.id));
+      assert.deepEqual(panorama.map(({ side }) => side), ["left", "right"]);
       const chunks: string[] = [];
       for (const pages of [scene.pages.slice(0, 2), scene.pages.slice(2)]) {
-        await page.setContent(printDocument({ ...scene, pages }, () => image), { waitUntil: "load" });
+        await page.setContent(printDocument({ ...scene, pages }, (asset) => asset === wide.id ? gradient : image), { waitUntil: "load" });
         await page.evaluate(() => document.fonts.ready);
         const chunk = `${folder}/batch-${chunks.length}.pdf`;
         await page.pdf({ path: chunk, printBackground: true, preferCSSPageSize: true });
@@ -35,6 +42,7 @@ async function verifyFormats() {
       const sheet = chromiumSheet(scene);
       const binary = process.env.PYTHON_BIN ?? "python";
       const args = { env: { ...process.env, SEVEN_PDF_FIRST_SIDE: "right", SEVEN_PDF_PAGES: String(scene.pages.length),
+        SEVEN_TEST_PANORAMA: String(panorama[0].number),
         SEVEN_PDF_WIDTH: String(scene.width), SEVEN_PDF_HEIGHT: String(scene.height),
         SEVEN_PDF_SHEET_WIDTH: String(sheet.width), SEVEN_PDF_SHEET_HEIGHT: String(sheet.height) } };
       await python(binary, ["apps/renderer/pages.py", folder, ...chunks], args);

@@ -16,6 +16,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   project: string; book: Book; requested?: string; memory?: string; zoom: boolean; collaborator?: boolean;
 }) {
   const { book, scene, cover, issues, warnings, manual, blocked, exports, previewHash } = data;
+  const warnedPhotos = new Set(warnings.map(({ asset }) => asset)).size;
   const [review, setReview] = useState("");
   const reviewNeeded = Boolean(issues.length || warnings.length || manual);
   const reviewKey = JSON.stringify([previewHash, book.revision, cover?.id, issues, warnings, manual]);
@@ -117,7 +118,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         </details>}
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
-          <summary>{warnings.length} {warnings.length === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
+          <summary>{warnedPhotos} {warnedPhotos === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
           <ul className="print-warning-photos">{warnings.map((warning) => {
             const photo = data.photos.find((item) => item.id === warning.asset);
             const story = data.stories.find((item) => item.id === photo?.memory);

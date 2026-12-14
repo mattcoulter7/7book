@@ -47,7 +47,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [issue, setIssue] = useState("");
   const [version, setVersion] = useState(0);
   const [imageEdit, setImageEdit] = useState<{ asset: string; suggested?: 90 | 180 | 270 }>();
-  const [googlePlace, setGooglePlace] = useState<{ asset: string; value: string }>();
+  const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Awaited<ReturnType<typeof import("./google-place-map").googleVenue>> }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;
@@ -62,10 +62,13 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const day = metadata?.localDate ?? date;
   const when = day ? dateLabel(day) : metadata?.dateRange
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
-  const livePlace = googlePlace?.asset === asset ? googlePlace.value : "";
+  const venue = googlePlace?.asset === asset ? googlePlace.value : undefined;
+  const livePlace = venue?.label;
+  const position = metadata?.googlePlaceId ? venue?.point : metadata?.place;
   const where = metadata
     ? livePlace || metadata.label || (metadata.place ? "Camera location available"
-      : calendar ? "Place suggested from Calendar" : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
+      : metadata.googlePlaceId ? "Saved place" : calendar ? "Place suggested from Calendar"
+        : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
 
   function navigate(action: () => void) {
@@ -103,8 +106,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       if (!response.ok) return;
       const { googleMapsBrowserKey } = await response.json();
       if (!googleMapsBrowserKey || abort.signal.aborted) return;
-      const { googlePlaceLabel } = await import("./google-place-map");
-      const value = await googlePlaceLabel(googleMapsBrowserKey, undefined, metadata.googlePlaceId ?? undefined);
+      const { googleVenue } = await import("./google-place-map");
+      const value = await googleVenue(googleMapsBrowserKey, metadata.googlePlaceId!);
       if (value && !abort.signal.aborted) setGooglePlace({ asset, value });
     })().catch(() => {});
     return () => abort.abort();
@@ -208,7 +211,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <h3>{detail.name}</h3>
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
-          {metadata?.place && <p>{metadata.place.latitude.toFixed(4)}, {metadata.place.longitude.toFixed(4)}</p>}
+          {position && <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}
           {metadata?.people?.length ? <p>People · {metadata.people.join(", ")}</p> : null}
           {tags.length > 0 && <p>Tags · {tags.join(", ")}</p>}
           {metadata?.sourceUrl && <a href={metadata.sourceUrl} target="_blank" rel="noreferrer">Open in Google Photos</a>}
@@ -251,7 +254,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
               latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
           </div>}
           {detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
+          <PlacePicker savedVenue={venue}
+            initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
           save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null,
             longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null })} /></fieldset>}
       </aside>}

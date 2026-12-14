@@ -19,10 +19,14 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready' AND ($2::uuid IS NULL OR p.id IS NOT NULL)
       AND ($3::uuid IS NULL OR ma.memory=$3)
     ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, galleryPhotoLimit + 1]);
-  return { points: rows.slice(0, galleryPhotoLimit).flatMap(({ id, raw, overrides }) => {
-    const { place, placeConflict, label } = normalizeMetadata(raw, overrides ?? {});
-    return place && !placeConflict ? [{ id, latitude: place.latitude, longitude: place.longitude, label: label ?? "" }] : [];
-  }), limited: rows.length > galleryPhotoLimit };
+  const points: { id: string; latitude: number; longitude: number; label: string }[] = [];
+  const venues: { id: string; placeId: string; label: string }[] = [];
+  for (const { id, raw, overrides } of rows.slice(0, galleryPhotoLimit)) {
+    const { place, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
+    if (googlePlaceId) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
+    else if (place && !placeConflict) points.push({ id, ...place, label: label ?? "" });
+  }
+  return { points, venues, limited: rows.length > galleryPhotoLimit };
 }
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {

@@ -428,6 +428,10 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .review-choice { padding: clamp(12px, 3vw, 27px); display: grid; align-content: center; gap: 10px; min-width: 0; }
 .review-choice :is(h3,p) { margin: 0; }
 .review-evidence { width: 90px; height: 62px; object-fit: cover; border-radius: 8px; }
+.review-references { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-references > button { padding: 0; overflow: hidden; }
+.review-references .review-evidence { display: block; }
+.review-feedback { margin-block: 0 12px; }
 .review-replacement > :not(summary) { margin-top: 6px; }
 .review-replacement > input { display: block; width: 100%; min-width: 0; }
 @media (max-width: 650px) { .photo-review article { grid-template-columns: 1fr; } .review-picture img { max-height: 43dvh; } }
