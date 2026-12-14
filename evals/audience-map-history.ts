@@ -67,6 +67,10 @@ async function main() {
     await capture(page, "audience-cover-1440");
     const selected = await readBook(owner, project);
     assert.ok(selected?.scene.pages.some(({ label, frames }) => label === "Memory map" && frames.length));
+    const mapPage = selected!.scene.pages.find(({ label }) => label === "Memory map")!;
+    await page.goto(path + "?view=book&page=" + mapPage.number + "#book-pages");
+    await page.getByRole("button", { name: "Explore on Google Maps" }).waitFor();
+    await capture(page, "print-map-1440");
     const job = await editBook(owner, project, { op: "export", revision: selected!.book.revision, request: randomUUID(),
       acceptResolution: true, manualReview: true, expectedCover: cover, expectedPreview: selected!.previewHash });
     assert.equal((await pool.query(`SELECT 1 FROM snapshot_asset sa JOIN export_job e ON e.snapshot=sa.snapshot
@@ -77,12 +81,14 @@ async function main() {
     await score.press("End");
     await page.getByText("No unassigned photos rated 100 or above.", { exact: true }).waitFor();
     await score.press("Home");
+    await page.locator(".standout-photos img").first().evaluate((image: HTMLImageElement) => image.decode());
     await capture(page, "standout-score-1440");
 
     await page.goto(path + "?photo=" + subject);
     const viewer = page.getByRole("dialog", { name: "Photo viewer" });
     const suggestions = viewer.getByRole("link", { name: /suggestion/ });
     await suggestions.waitFor();
+    await viewer.locator(".lightbox-frame img").first().evaluate((image: HTMLImageElement) => image.decode());
     await capture(page, "photo-suggestions-1440");
     await suggestions.click();
     await page.getByRole("heading", { name: "Fixture Google Café", exact: true }).waitFor();
@@ -92,6 +98,7 @@ async function main() {
     await viewer.getByRole("button", { name: "Photo information" }).click();
     await viewer.getByText(/Edit history/).click();
     await viewer.getByText(/Capture place corrected/).waitFor();
+    await viewer.locator(".lightbox-frame img").first().evaluate((image: HTMLImageElement) => image.decode());
     await capture(page, "history-1440");
     await viewer.getByRole("button", { name: "Undo capture place corrected", exact: true }).click();
     await viewer.getByText("Change undone.", { exact: true }).waitFor();
@@ -117,7 +124,7 @@ async function main() {
       await capture(page, "map-viewport-390");
     }
     await page.goto(path + "?photo=" + cover);
-    await viewer.getByRole("link", { name: /June 2025/ }).click();
+    await viewer.getByRole("link", { name: "30 May 2025", exact: true }).click();
     await page.waitForURL(/\/photos\?day=/u);
     await page.getByRole("button", { name: /Remove date/ }).waitFor();
   } finally { await browser.close(); }

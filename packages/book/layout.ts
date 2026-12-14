@@ -301,16 +301,16 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const headingY = mapMargin.edge + 16;
   const panel = { x: mapMargin.x, y: headingY + 17, w: mapMargin.w, h: height - headingY - mapMargin.edge - 28 };
   const mapped = stories.flatMap((story, index) => story.places?.length ? story.places.map((place) => ({
-    ...place, index: index + 1, label: place.name || story.location || story.chapter || story.title,
+    ...place, index: index + 1, label: place.name || story.location || story.chapter || "",
     photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
     key: `${place.name ?? story.id}:${place.latitude.toFixed(2)}:${place.longitude.toFixed(2)}`,
   })) : story.coordinates ? [{ ...story.coordinates, index: index + 1, photos: 1,
-    label: story.location || story.chapter || story.title, photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
+    label: story.location || story.chapter || "", photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
     key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, panel, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "body", text: ellipsiseIfNeeded(mapTitle, panel.w, 15) });
-  right.text.push({ x: listMargin.x, y: headingY, size: 15, font: "body", text: "Memory map" });
+  right.text.push({ x: listMargin.x, y: headingY, size: 15, font: "body", text: "Places in this book" });
   if (!map) return [left, right];
   left.rectangles.push({ ...panel, fill: "#a3d3e7" });
   left.mapSource = { version: map.source, bounds: map.bounds };
@@ -350,11 +350,24 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   }
   const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
   const countPhotos = (group: (typeof mapped)) => group.reduce((sum, item) => sum + item.photos, 0);
+  groups.sort((a, b) => countPhotos(b) - countPhotos(a));
+  if (groups.length === 1 && groups[0][0].photo) {
+    const group = groups[0];
+    const photo = group[0].photo!;
+    const box = { x: listMargin.x, y: panel.y, w: listMargin.w, h: panel.h * .78 };
+    const picture = frame(photo, singleFrame(photo, box));
+    right.frames.push(picture);
+    const y = picture.y + picture.h + 17;
+    const label = ellipsiseIfNeeded(group[0].label, listMargin.w, 12);
+    if (label) right.text.push({ x: picture.x, y, size: 12, font: "body", text: label });
+    const count = countPhotos(group);
+    right.text.push({ x: picture.x, y: y + (label ? 15 : 0), size: 9, font: "body", text: `${count} ${count === 1 ? "photo" : "photos"}` });
+  }
   const columns = width >= 520 ? 2 : 1;
   const rowHeight = Math.max(43, Math.min(76, height * .123));
   const rows = Math.min(6, Math.floor(panel.h / rowHeight));
   const columnWidth = listMargin.w / columns;
-  const entries = groups.sort((a, b) => countPhotos(b) - countPhotos(a)).slice(0, rows * columns);
+  const entries = right.frames.length ? [] : groups.slice(0, rows * columns);
   for (const [index, group] of entries.entries()) {
     const label = group[0].label;
     const x = listMargin.x + Math.floor(index / rows) * columnWidth;
@@ -364,7 +377,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
     if (image) right.frames.push(frame(image, { x, y, w: thumbnail, h: thumbnail }));
     const textX = image ? x + thumbnail + 9 : x;
     const textWidth = columnWidth - (textX - x) - 12;
-    const wrapped = lines(label, textWidth, 11, "body").slice(0, 2);
+    const wrapped = label ? lines(label, textWidth, 11, "body").slice(0, 2) : [];
     wrapped.forEach((line, lineIndex) => right.text.push({ x: textX, y: y + 15 + lineIndex * 13, size: 11, font: "body",
       text: ellipsiseIfNeeded(line, textWidth, 11) }));
     const count = countPhotos(group);
@@ -373,7 +386,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const missing = stories.length - new Set(mapped.map((item) => item.index)).size;
   const footer = height - listMargin.edge;
   right.text.push({ x: listMargin.x, y: footer, size: 10, font: "body", text: missing + " memories without map coordinates" });
-  if (groups.length > entries.length) {
+  if (entries.length && groups.length > entries.length) {
     right.text.push({ x: listMargin.x, y: footer - 15, size: 10, font: "body", text: (groups.length - entries.length) + " additional locations plotted" });
   }
   const insets = regions.map((region) => ({ region, nearby: mapped.filter((item) => withinRegion(item, region)) }));

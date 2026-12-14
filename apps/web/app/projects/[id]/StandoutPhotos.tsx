@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import Link from "next/link";
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 import type { readBook } from "@7book/domain/books";
@@ -16,6 +16,7 @@ export function StandoutPhotos({ project, photos, data }: {
   const [replacement, setReplacement] = useState<string>();
   const [notice, setNotice] = useState("");
   const [minimum, setMinimum] = useState(80);
+  const minimumControl = useId();
   const { busy, error, mutate } = useWorkspace(project);
   const visible = photos.filter(({ score }) => score != null && score >= minimum);
   const next = visible.find(({ id }) => id === selected);
@@ -24,9 +25,11 @@ export function StandoutPhotos({ project, photos, data }: {
   return <section className="workspace-content">
     <Link href={`/projects/${project}?view=review`}>← Action required</Link>
     <h2>Standouts without a memory</h2>
-    <label className="standouts-score">Minimum score <output>{minimum}</output>
-      <input type="range" min={0} max={100} value={minimum} onChange={(event) => setMinimum(event.currentTarget.valueAsNumber)} />
-    </label>
+    <div className="standouts-score">
+      <label htmlFor={minimumControl}>Minimum score</label>
+      <output htmlFor={minimumControl}>{minimum}</output>
+      <input id={minimumControl} type="range" min={0} max={100} value={minimum} onChange={(event) => setMinimum(event.currentTarget.valueAsNumber)} />
+    </div>
     {!visible.length && <p>No unassigned photos rated {minimum} or above.</p>}
     {visible.length > 0 && <div className="standout-photos">
       {visible.map((photo) => <button type="button" key={photo.id} className="suggestion-photo cover-option"

@@ -68,7 +68,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [issue, setIssue] = useState("");
   const [version, setVersion] = useState(0);
   const [activity, setActivity] = useState(0);
-  const [suggestions, setSuggestions] = useState<{ asset: string; count: number }>();
+  const [suggestions, setSuggestions] = useState<{ asset: string; project: string; count: number }>();
   const [historyStatus, setHistoryStatus] = useState("");
   const [imageEdit, setImageEdit] = useState<{ asset: string; suggested?: 90 | 180 | 270 }>();
   const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Awaited<ReturnType<typeof import("./google-place-map").googleVenue>> }>();
@@ -94,7 +94,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       : metadata.googlePlaceId ? "Saved place" : calendar ? "Place suggested from Calendar"
         : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
-  const reviewProject = project ?? detail?.projects[0]?.id;
+  const reviewBooks = project ?? detail?.projects.map(({ id }) => id).join(",");
+  const reviewProject = suggestions?.asset === asset ? suggestions.project : undefined;
   const suggestionCount = suggestions?.asset === asset ? suggestions.count : 0;
   const mapLink = metadata?.place || metadata?.label || metadata?.googlePlaceId
     ? "/photos?" + new URLSearchParams({ location: asset, ...(project ? { book: project } : {}) }) : null;
@@ -138,17 +139,21 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     return () => controller.abort();
   }, [asset, project, version, activity, collaborator]);
   useEffect(() => {
-    if (!reviewProject || collaborator || reviewing || frameContent) return;
+    if (!reviewBooks || collaborator || reviewing || frameContent) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ review: "1", count: "1", focus: asset });
-    void fetch(`/api/projects/${reviewProject}/workspace?${query}`, { cache: "no-store", signal: abort.signal }).then(async (response) => {
-      if (response.ok) {
+    void (async () => {
+      for (const book of reviewBooks.split(",")) {
+        const response = await fetch(`/api/projects/${book}/workspace?${query}`, { cache: "no-store", signal: abort.signal });
+        if (!response.ok) continue;
         const { suggestions: count } = await response.json();
-        if (!abort.signal.aborted) setSuggestions({ asset, count });
+        if (abort.signal.aborted) return;
+        if (count > 0) { setSuggestions({ asset, project: book, count }); return; }
       }
-    }).catch(() => {});
+      if (!abort.signal.aborted) setSuggestions(undefined);
+    })().catch(() => {});
     return () => abort.abort();
-  }, [asset, reviewProject, version, detail?.visual_revision, collaborator, frameContent, reviewing]);
+  }, [asset, reviewBooks, version, detail?.visual_revision, collaborator, frameContent, reviewing]);
   useEffect(() => {
     setGooglePlace(undefined);
     if (collaborator || !metadata?.googlePlaceId) return;
