@@ -174,6 +174,19 @@ async function main() {
     await touch.reload();
     assert.equal(await touch.locator("[data-gallery-photo]").count(), 5);
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/projects/${project}?view=memories`);
+    await page.getByRole("button", { name: "Search photos", exact: true }).click();
+    await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");
+    await page.getByText("2 matching photos", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("Matching photos", { exact: true }).getByRole("button", { name: /^Open / }).count(), 2);
+    await geometry(page);
+    await page.screenshot({ path: `${evidence}/photo-search-board-390.png` });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search photos");
+
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/projects/${project}?view=memories&memory=${groups[0]}`);
     await page.getByRole("button", { name: "Search photos", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");

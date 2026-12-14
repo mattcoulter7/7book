@@ -19,9 +19,9 @@ function keepSearchFocusVisible(target: HTMLElement) {
   }
 }
 
-export function PhotoSearch({ project, memory, reuse, details, shared, ready, version, visibleCount, onChange }: {
+export function PhotoSearch({ project, memory, reuse, details, shared, ready, version, visibleCount, compact, onChange }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
-  visibleCount?: number;
+  visibleCount?: number; compact?: boolean;
   onChange: (matches: PhotoMatches | null) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -114,15 +114,17 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
     input.current?.focus({ preventScroll: true });
   }
 
-  return <div ref={control} className="photo-search" onFocusCapture={(event) => keepSearchFocusVisible(event.target)} onKeyDown={(event) => {
+  return <div ref={control} className={compact ? "photo-search photo-search-compact" : "photo-search"}
+    onFocusCapture={(event) => keepSearchFocusVisible(event.target)} onKeyDown={(event) => {
     if (event.defaultPrevented || event.key !== "Escape" || !open) return;
     event.stopPropagation();
     if (showMap) { setShowMap(false); mapTrigger.current?.focus({ preventScroll: true }); }
     else if (active) { clear(); input.current?.focus({ preventScroll: true }); }
     else close();
   }}>
-    <button ref={trigger} className="quiet photo-search-trigger" type="button" aria-controls={panel} aria-expanded={open}
-      onClick={() => open ? close() : setOpen(true)}><Search size={17} aria-hidden="true" />Search photos</button>
+    <button ref={trigger} className={compact ? "icon-button" : "quiet photo-search-trigger"} type="button" aria-controls={panel} aria-expanded={open}
+      aria-label={compact ? "Search photos" : undefined} title={compact ? "Search photos" : undefined}
+      onClick={() => open ? close() : setOpen(true)}><Search size={compact ? 21 : 17} aria-hidden="true" />{!compact && "Search photos"}</button>
     <div hidden={!open} id={panel}>
       {open && <div className="photo-search-panel">
         <div className="photo-search-entry">

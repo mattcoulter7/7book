@@ -561,6 +561,8 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
           {!collaborator && <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
             onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>}
+          {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} compact version={data.revision}
+            visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
         </div></div>
         {regroup && <RegroupPanel state={regroup} revision={data.revision} busy={busy} applying={applyingRegroup}
           refresh={() => void previewRegroup()} apply={(revision) => void applyRegroup(revision)} close={closeRegroup} />}
@@ -593,8 +595,6 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
               if (latitude !== undefined && longitude !== undefined) void setOrder({ kind: "distance", origin: { latitude, longitude, label: placeLabel } });
             }} />}
         </div>}
-        {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} version={data.revision}
-          visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
         {!!matched.length && <div aria-label="Matching photos"><PhotoStrip>{matched.map(({ id, name }) =>
           <button type="button" className="suggestion-photo" key={id} aria-label={"Open " + name} onClick={() => {
             setViewStack(null); setViewingMatch(true); setViewing(id);

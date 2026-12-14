@@ -1,5 +1,7 @@
 .photo-search { display: grid; justify-items: start; gap: 8px; width: 100%; margin-block: 8px; }
 .photo-search > [id] { width: min(100%, 40rem); }
+.photo-search-compact { display: contents; }
+.photo-search-compact > [id] { flex-basis: 100%; }
 .photo-search-trigger, .photo-search-chips button, .photo-search-actions button { display: inline-flex; align-items: center; gap: 6px; }
 .photo-search-panel { display: grid; gap: 8px; min-width: 0; }
 .photo-search-entry { display: flex; align-items: center; gap: 6px; }
