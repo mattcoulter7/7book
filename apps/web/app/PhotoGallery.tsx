@@ -173,13 +173,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [searchPhotos, matches, day, membership, filter, allSelected]);
   const hasUploads = (!project || reuse) && gallery.photos.some((photo) => photo.upload);
   const grouping = matches?.visual ? "matches" : hasUploads ? groupBy ?? (project ? "date" : "upload") : "date";
-  const similarityAssets = useMemo(() => filtered.map((photo) => photo.id), [filtered]);
+  const geographic = useMemo(() => {
+    if (!visibleOnMap) return filtered;
+    const mapped = new Set(visibleOnMap);
+    return filtered.filter(({ id }) => mapped.has(id));
+  }, [filtered, visibleOnMap]);
+  const similarityAssets = useMemo(() => geographic.map((photo) => photo.id), [geographic]);
   const visible = useMemo(() => {
-    if (!similarPhotos && !visibleOnMap) return filtered;
-    const nearby = similarPhotos ? new Set(similarPhotos) : null;
-    const mapped = visibleOnMap ? new Set(visibleOnMap) : null;
-    return filtered.filter(({ id }) => (!nearby || nearby.has(id)) && (!mapped || mapped.has(id)));
-  }, [filtered, similarPhotos, visibleOnMap]);
+    if (!similarPhotos) return geographic;
+    const nearby = new Set(similarPhotos);
+    return geographic.filter(({ id }) => nearby.has(id));
+  }, [geographic, similarPhotos]);
   const groups = useMemo(() => layoutGallery(visible, width, grouping), [visible, width, grouping]);
   const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
@@ -329,7 +333,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       {!reuse && <PhotoMap project={project} assets={filtered.map(({ id }) => id)}
         target={mapTarget} onVisible={setVisibleOnMap}
         openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />}
-      <SimilarityView assets={similarityAssets} photos={filtered} inBook={Boolean(project && !reuse)}
+      <SimilarityView assets={similarityAssets} photos={geographic} areaFiltered={Boolean(visibleOnMap)} inBook={Boolean(project && !reuse)}
         onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     </div>
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}

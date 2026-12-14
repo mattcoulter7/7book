@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 import { pool } from "@7book/db";
 import { authenticate, origin, seed } from "./wave31-fixture";
-import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
+import { googleMapsFixture, googleMapsScript, waitForPhotoImage } from "./google-maps-fixture";
 
 async function main() {
   const fixture = await seed();
@@ -65,7 +65,7 @@ async function main() {
     const photoMap = page.getByRole("region", { name: "Photos on Google Maps", exact: true });
     await photoMap.getByRole("button", { name: "Photo pin", exact: true }).tap();
     await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).waitFor();
-    await photoMap.locator(".board-strip img").first().evaluate((img: HTMLImageElement) => img.decode());
+    await waitForPhotoImage(page, ".photo-location-map .board-strip img");
     await photoMap.scrollIntoViewIfNeeded();
     await page.screenshot({ path: ".local/v050-evidence/google-photo-map-390.png", style: "nextjs-portal { display:none }" });
     await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).tap();

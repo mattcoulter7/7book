@@ -57,7 +57,7 @@ export async function GET(request: Request, { params }: Context) {
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
       const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
       const focus = id.optional().parse(query.get("focus") ?? undefined);
-      const result = await photoReview(user.id, project, after, prefer, preferKey, focus);
+      const result = await photoReview(user.id, project, after, prefer, preferKey, focus, query.has("onlyPicked"), query.has("placeFirst"));
       return Response.json(query.has("count") ? { suggestions: result.suggestions } : result, { headers: { "cache-control": "private, no-store" } });
     }
     const memory = query.get("memory");

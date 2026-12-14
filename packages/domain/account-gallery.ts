@@ -124,7 +124,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
         m.location,m.location_confirmed,m.latitude,m.longitude FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
         JOIN project p ON p.id=m.project WHERE m.project=$2 AND p.owner=$3 AND p.archived_at IS NULL`, [asset, project, owner]);
       if (!memory) return null;
-      const context = summarizeMemory(memory, (await memoryEvidence(tx, project, memory.id)).get(memory.id) ?? []);
+      const context = summarizeMemory(memory, (await memoryEvidence(tx, project, memory.id, undefined, true)).get(memory.id) ?? []);
       const place = memory.location_confirmed ? context.place : context.nearbyLocation;
       return place ? { ...place, placeLabel: context.location } : null;
     }) : null;

@@ -83,7 +83,8 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
   const photos = stories.flatMap((story) => story.photos);
-  const coverPhotos = book.audience.length ? await audienceCoverPhotos(tx, book.owner, project, book.audience) : photos;
+  const coverPhotos = book.audience.length ? await audienceCoverPhotos(tx, book.owner, project, book.audience)
+    : [...photos].sort((left, right) => (right.score ?? -1) - (left.score ?? -1));
   const suggested = suggestCover(coverPhotos, stories.map((memory) => memory.hero), book.size);
   const override = coverPhotos.find((photo) => photo.id === book.cover_asset);
   const cover = book.include_cover ? (override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y } : suggested) : undefined;
@@ -122,6 +123,16 @@ export async function readBook(owner: string, project: string, coverOnly = false
       s.scene->>'format' AS size,(e.artifact->>'pageImages')::boolean AS "pageImages" FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot
       WHERE e.project=$1 AND e.owner=$2 AND e.expires_at>now() ORDER BY e.created_at DESC LIMIT 15`, [project, owner]);
   return { ...data, ...preflight, exports, audienceOptions: await bookAudienceOptions(tx, owner, project) };
+  });
+}
+
+export async function readReviewWarnings(owner: string, project: string) {
+  return transaction(async (tx) => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const data = await loadBook(tx, owner, project);
+    if (!data) return [];
+    const memories = new Map(data.photos.map(({ id, memory }) => [id, memory]));
+    return resolutionWarnings(await sceneForBook(data, false)).map((warning) => ({ ...warning, memory: memories.get(warning.asset) ?? null }));
   });
 }
 

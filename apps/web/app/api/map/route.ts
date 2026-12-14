@@ -8,6 +8,9 @@ export async function GET(request: Request) {
   if (!await requireAccount(request.headers).catch(() => null)) return new Response(null, { status: 401 });
   const url = new URL(request.url);
   const headers = { "cache-control": "private, no-store" };
+  if (url.searchParams.has("config")) {
+    return Response.json({ googleMapsBrowserKey: process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null }, { headers });
+  }
   if (url.searchParams.has("tiles")) {
     const source = process.env.MAP_PMTILES_URL;
     if (!source || request.headers.get("range")?.match(/^bytes=\d+-\d+$/u) === null) return new Response(null, { status: 404 });

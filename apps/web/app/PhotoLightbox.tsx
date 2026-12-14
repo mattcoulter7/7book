@@ -46,15 +46,16 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 }
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
-  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent, collaborator, reviewing }: {
+  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent, collaborator, reviewing, manualPlace }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
   onCorrection?: (change: string) => void; progress?: ReactNode;
-  initialPanel?: "info";
+  initialPanel?: "info" | "place";
   frameContent?: ReactNode;
   collaborator?: boolean;
   reviewing?: boolean;
+  manualPlace?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
@@ -88,11 +89,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const venue = googlePlace?.asset === asset ? googlePlace.value : undefined;
   const livePlace = venue?.label;
-  const position = metadata?.googlePlaceId ? venue?.point : metadata?.place;
+  const position = metadata?.place ?? venue?.point;
   const where = metadata
     ? livePlace || metadata.label || (metadata.place ? "Camera location available"
-      : metadata.googlePlaceId ? "Saved place" : calendar ? "Place suggested from Calendar"
-        : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
+      : metadata.googlePlaceId ? "Saved place" : !manualPlace && calendar ? "Place suggested from Calendar"
+        : !manualPlace && detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
   const reviewBooks = project ?? detail?.projects.map(({ id }) => id).join(",");
   const reviewProject = suggestions?.asset === asset ? suggestions.project : undefined;
@@ -156,16 +157,15 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   }, [asset, reviewBooks, version, detail?.visual_revision, collaborator, frameContent, reviewing]);
   useEffect(() => {
     setGooglePlace(undefined);
-    if (collaborator || !metadata?.googlePlaceId) return;
+    if (collaborator || !metadata || !metadata.googlePlaceId && (!metadata.place || metadata.label || metadata.placeConflict)) return;
     const abort = new AbortController();
     void (async () => {
-      const response = await fetch("/api/map", { signal: abort.signal });
-      if (!response.ok) return;
-      const { googleMapsBrowserKey } = await response.json();
-      if (!googleMapsBrowserKey || abort.signal.aborted) return;
-      const { googleVenue } = await import("./google-place-map");
-      const value = await googleVenue(googleMapsBrowserKey, metadata.googlePlaceId!);
-      if (value && !abort.signal.aborted) setGooglePlace({ asset, value });
+      const { googleMapsKey, googleVenue, googlePlaceLabel } = await import("./google-place-map");
+      const key = await googleMapsKey();
+      if (!key || abort.signal.aborted) return;
+      const value = metadata.googlePlaceId ? await googleVenue(key, metadata.googlePlaceId)
+        : { label: await googlePlaceLabel(key, metadata.place!), point: metadata.place };
+      if (!abort.signal.aborted) setGooglePlace({ asset, value });
     })().catch(() => {});
     return () => abort.abort();
   }, [asset, metadata, collaborator]);
@@ -337,15 +337,15 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>
           <button disabled={saving}>Save date</button>
         </form>}
-        {panel === "place" && <fieldset disabled={saving}>
-          {calendar && <div className="photo-actions">
+        {panel === "place" && metadata && <fieldset disabled={saving}>
+          {!manualPlace && calendar && <div className="photo-actions">
             <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
             <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name, googlePlaceId: null,
               latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
           </div>}
-          {detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker savedVenue={venue}
-            initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
+          {!manualPlace && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
+          <PlacePicker savedVenue={venue} focusSearch={manualPlace}
+            initial={(!manualPlace ? detail?.nearby : undefined) ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
           save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null,
             longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null })} /></fieldset>}
       </aside>}

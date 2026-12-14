@@ -8,8 +8,8 @@ type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; g
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
-export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea }: {
-  initial?: PlaceValue; centre?: Point; savedVenue?: { point: Point | null; label: string };
+export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea, focusSearch }: {
+  initial?: PlaceValue; centre?: Point; focusSearch?: boolean; savedVenue?: { point: Point | null; label: string };
 } & ({ purpose?: "distance"; save: (value: PlaceValue) => void; useArea?: never }
   | { purpose: "area"; useArea: (label: string, area: SearchArea) => void; save?: never })) {
   const [chosen, setChosen] = useState<Point | null>(savedVenue?.point ?? existingPoint(initial));
@@ -28,6 +28,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const [boundary, setBoundary] = useState<SearchBoundary>();
   const [radius, setRadius] = useState(5);
   const container = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const map = useRef<MapHandle>(null);
   const start = useRef(chosen ?? centre);
   const existingPin = useRef(chosen);
@@ -106,6 +107,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }, []);
 
   useEffect(() => { if (ready) map.current?.mark(chosen); }, [chosen, ready]);
+  useEffect(() => { if (ready && focusSearch) searchInput.current?.focus({ preventScroll: true }); }, [ready, focusSearch]);
 
   function select(item: GooglePlace) {
     ++search.current;
@@ -170,7 +172,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   return <div className="place-picker">
     <small>Google Maps receives the places and map locations you look up here.</small>
     <div className="place-combobox">
-      <label>Find a place<input type="search" role="combobox" aria-autocomplete="list"
+      <label>Find a place<input ref={searchInput} type="search" role="combobox" aria-autocomplete="list"
         aria-expanded={!!results.length} aria-controls={results.length ? list : undefined}
         aria-activedescendant={highlight >= 0 && results.length ? list + "-" + highlight : undefined}
         value={query} disabled={!ready} maxLength={120} placeholder="Venue, landmark or address"
