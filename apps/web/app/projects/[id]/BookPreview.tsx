@@ -97,7 +97,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
           }} /> {label}</label>)}
         {!collaborator && <details className="book-audience">
           <summary>Audience {audience.length > 0 && <small>· {options.filter(({ key }) => audience.includes(key)).map(({ label }) => label).join(", ")}</small>}</summary>
-          <p>The cover photo should include everyone selected here.</p>
+          <p>Everyone selected here should appear on the cover.</p>
           {options.length > 7 && <input type="search" value={audienceQuery} aria-label="Find audience members" placeholder="Find a person"
             onChange={(event) => setAudienceQuery(event.currentTarget.value)} />}
           <div className="photo-search-people">{options.filter(({ label }) => label.toLocaleLowerCase().includes(audienceQuery.toLocaleLowerCase())).map(({ key, label, kind }) =>

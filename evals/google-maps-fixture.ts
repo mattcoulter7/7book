@@ -3,6 +3,7 @@ export function googleMapsFixture({
   place = "Fixture Google Café",
   latitude = -37.83,
   longitude = 144.98,
+  overlays = false,
 } = {}) {
   return `(() => {
 const maps = window.google.maps;
@@ -52,6 +53,25 @@ class Map {
 }
 class Size { constructor(width,height) { this.width=width;this.height=height; } }
 class LatLngBounds { points = []; extend(point) { this.points.push(point); } }
+class LatLng {
+  constructor(position) { this.position = position; }
+}
+class OverlayView {
+  setMap(map) {
+    this.map = map;
+    if (map) { this.onAdd(); this.draw(); } else this.onRemove();
+  }
+  getPanes() { return { overlayMouseTarget: this.map.element }; }
+  getProjection() {
+    return { fromLatLngToDivPixel: point => {
+      const bounds = this.map.getBounds(), sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+      const {lat,lng} = point.position;
+      const element = this.map.element.getBoundingClientRect();
+      return { x: (lng-sw.lng())/(ne.lng()-sw.lng())*element.width, y: (ne.lat()-lat)/(ne.lat()-sw.lat())*element.height };
+    } };
+  }
+  static preventMapHitsAndGesturesFrom() {}
+}
 class Marker {
   constructor(options) {
     if (!options.map) return;
@@ -83,7 +103,8 @@ class Geocoder {
     return { results: [{ formatted_address: '24 Fixture Walk, Fixture Bay' }] };
   }
 }
-maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder, LatLngBounds, Size });
+maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder, LatLngBounds, Size,
+  OverlayView: ${overlays} ? OverlayView : undefined, LatLng: ${overlays} ? LatLng : undefined });
 resolve();
 })();`;
 }

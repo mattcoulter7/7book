@@ -45,7 +45,7 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     await authenticate(context, token);
-    await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body: googleMapsFixture({ place: "Melbourne" }) }));
+    await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body: googleMapsFixture({ place: "Melbourne", overlays: true }) }));
     const page = await context.newPage();
     await page.goto(path + "?view=book");
     await page.getByRole("button", { name: /^Edit book title/ }).click();
@@ -57,7 +57,7 @@ async function main() {
     await page.getByText("Audience", { exact: true }).click();
     await page.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
     await page.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
-    await page.getByText("Cover photo", { exact: false }).first().click();
+    await page.locator(".cover-picker > summary").click();
     const candidates = page.locator(".cover-option img");
     await candidates.first().waitFor();
     assert.equal(await candidates.count(), 1);
@@ -107,6 +107,7 @@ async function main() {
       await place.press("Enter");
       await page.getByText("1 photo in this map area", { exact: true }).waitFor();
       await page.locator(`[data-gallery-photo="${cover}"]`).waitFor();
+      await map.locator(`.map-photo-pin img[src="/api/photos/${cover}/thumbnail"]`).evaluate((image: HTMLImageElement) => image.decode());
       assert.equal(await page.locator(`[data-gallery-photo="${northern}"]`).count(), 0);
       await map.getByRole("button", { name: "Pan map north" }).click();
       await page.locator(`[data-gallery-photo="${northern}"]`).waitFor();
