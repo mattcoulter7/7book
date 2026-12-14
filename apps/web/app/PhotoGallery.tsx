@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, MapPin, Minus, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { emptySelection, extendGroupSelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
+import { PhotoScore } from "./PhotoScore";
 import { PhotoSearch, type PhotoMatches } from "./PhotoSearch";
 import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
@@ -273,7 +274,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           onChange={(event) => setGroupBy(event.target.value === "upload" ? "upload" : "date")}>
           <option value="upload">Upload batch</option><option value="date">Capture date</option>
         </select>}
-        <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><SlidersHorizontal size={18} /></button>
+        <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><ListFilter size={18} /></button>
         {headerAction}
       </div>
     </div>
@@ -301,7 +302,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       }
       catch (error) { setError(error instanceof Error ? error.message : "The book changed."); }
       finally { setBusy(false); }
-    }}>Undo</button>}</p>}
+    }}>{undo.op === "undoTrash" ? "Restore to library" : "Undo"}</button>}</p>}
     {error && <p role="alert">{error}</p>}
     <SimilarityView assets={similarityAssets} photos={filtered} inBook={Boolean(project && !reuse)}
       onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
@@ -391,6 +392,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                   {status && <span className="tile-progress tile-badge" role="img" aria-label={status.label + " · " + stageText[status.state]}
                     title={status.label + " · " + stageText[status.state]}><CircleDashed size={16} /></span>}
                 </button>
+                <PhotoScore score={photo.score} />
                 <button className="check-circle tile-select" type="button" aria-label={selected ? "Deselect photo" : "Select photo"} aria-pressed={selected}
                   title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, event.shiftKey)}><Check size={16} /></button>
                 {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
@@ -424,11 +426,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <button disabled={busy || !targetBook} onClick={() => void apply("attach", { project: targetBook })}>Add {allSelected.size} {allSelected.size === 1 ? "photo" : "photos"}</button>
       </>}
       {action === "remove" && <>
-        <p>These photos will leave this book and its memories. You can still find them in All photos.</p>
+        <p>These photos will leave this book, including any spreads and the cover that use them. Empty memories will be deleted. The photos stay in All photos.</p>
         <button disabled={busy} onClick={() => void apply("remove", { project })}>Remove {allSelected.size} {allSelected.size === 1 ? "photo" : "photos"} from this book</button>
       </>}
       {action === "trash" && <>
-        <p>Removing these photos requires them to be clear of books and saved exports. You can restore a removal from Recently removed for 30 days.</p>
+        <p>These photos will be removed from your library and books. Empty memories will be deleted. For 30 days you can restore the photos to your library from Recently removed.</p>
         <button disabled={busy} onClick={() => void apply("trash", {})}>Remove selected photos</button>
       </>}
       {action === "reassess" && <>
@@ -447,7 +449,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <label>End day (optional)<input name="end" type="date" /></label>
         <button disabled={busy}>Save dates</button></form>}
       {action === "place" && <PlacePicker save={(value) => void apply("correct", { fields: {
-        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null,
+        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null,
       } })} />}
       {actionError && <p role="alert">{actionError}</p>}
       <button className="quiet" disabled={busy} onClick={closeAction}>Cancel</button>

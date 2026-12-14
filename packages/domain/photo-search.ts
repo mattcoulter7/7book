@@ -7,13 +7,11 @@ import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/clustering/metadata";
 import { pool } from "@7book/db";
 import { readAccountGallery } from "./account-gallery";
-import { calendarApplies } from "./memory-order";
 
 type SearchRow = {
   id: string | null; owner_access: boolean; name: string; note: string; width: number | null; height: number | null;
   title: string | null; raw: RawMetadata | null; overrides: RawMetadata | null; result: Record<string, unknown> | null;
   memory_place: string | null; memory_latitude: number | null; memory_longitude: number | null;
-  calendar_name: string | null; latitude: number | null; longitude: number | null; regions: string[] | null;
 };
 
 const key = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim();
@@ -48,14 +46,13 @@ export function insidePhotoSearchArea(place: Place, area: SearchArea) {
 function searchData(row: SearchRow) {
   const raw = row.raw ?? {}, overrides = row.overrides ?? {};
   const meta = row.owner_access ? normalizeMetadata(raw, overrides) : null;
-  const calendar = row.calendar_name && meta && calendarApplies(raw, overrides, meta);
-  const place = meta && !meta.placeConflict ? meta.place ?? (calendar ? point(row.latitude, row.longitude, true) : null) : null;
+  const place = meta && !meta.placeConflict ? meta.place : null;
   const memoryPin = point(row.memory_latitude, row.memory_longitude, true);
   const memoryPlace = place && memoryPin && distanceKm(place, memoryPin) <= .2 ? row.memory_place : null;
   const date = meta?.localDate && new Date(meta.localDate + "T12:00:00Z");
   const fields: Record<SearchFacet["kind"], string[]> = {
     tag: photoTags(row.result), person: meta?.people ?? [],
-    place: [meta?.label, memoryPlace, calendar ? row.calendar_name : null, ...(calendar ? row.regions ?? [] : [])]
+    place: [meta?.label, memoryPlace]
       .filter((label): label is string => Boolean(label)),
     date: date ? [month.format(date), longDate.format(date), meta.localDate!] : [],
   };
@@ -99,14 +96,11 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   const { rows } = await pool.query<SearchRow & { scope_owner: string }>(`${access}
     SELECT scope.owner AS scope_owner,scope.owner_access,g.* FROM scope LEFT JOIN LATERAL (
       SELECT a.id,a.name,a.context_note AS note,a.width,a.height,md.raw,pa.overrides,m.title,editorial.result,
-        m.location AS memory_place,m.latitude AS memory_latitude,m.longitude AS memory_longitude,
-        calendar.name AS calendar_name,calendar.latitude,calendar.longitude,calendar.regions
+        m.location AS memory_place,m.latitude AS memory_latitude,m.longitude AS memory_longitude
       FROM asset a LEFT JOIN project_asset pa ON pa.project=$2 AND pa.asset=a.id AND pa.owner=scope.owner AND pa.included
       LEFT JOIN asset_metadata md ON md.asset=a.id AND scope.owner_access
       LEFT JOIN memory_asset ma ON ma.project=$2 AND ma.asset=a.id
       LEFT JOIN memory m ON m.id=ma.memory
-      LEFT JOIN google_calendar_photo_place calendar ON calendar.asset=a.id AND calendar.owner=scope.owner
-        AND calendar.state='matched' AND scope.owner_access
       LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id AND result ? 'score'
         ORDER BY created_at DESC LIMIT 1) editorial ON true
       WHERE a.owner=scope.owner AND a.deleted_at IS NULL AND (scope.owner_access AND NOT $5 OR a.state='ready')
@@ -115,14 +109,18 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   if (!rows.length) throw new BookError("PHOTO_SEARCH_SCOPE", "These photos are unavailable.", 404);
   const needle = key(text), terms = needle.split(/[\s,]+/u).filter(Boolean);
   const suggestions = new Map<string, SearchFacet & { count: number }>();
+  const knownPeople = new Map<string, string>();
+  const selectedPeople = new Set(facets.filter(({ kind }) => kind === "person").map(({ label }) => key(label)));
   const matching: string[] = [];
   for (const [index, row] of rows.entries()) {
     if (index > 0 && index % 256 === 0) await yieldSearch();
     if (signal.aborted) return { ids: [], suggestions: [] };
     if (!row.id) continue;
     const photo = searchData(row);
+    for (const name of photo.fields.person) knownPeople.set(key(name), name);
     if (area && (!photo.place || !insidePhotoSearchArea(photo.place, area))) continue;
     if (!facets.every(({ kind, label }) => photo.fields[kind].some((value) => key(value) === key(label)))) continue;
+    if (input.peopleMode === "only" && selectedPeople.size && new Set(photo.fields.person.map(key)).size !== selectedPeople.size) continue;
     if (!visual) for (const [kind, values] of Object.entries(photo.fields) as [SearchFacet["kind"], string[]][]) {
       if (kind === "date" && !needle) continue;
       for (const label of new Set(values)) {
@@ -154,5 +152,5 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   const limited = Boolean(visual && ids.length > 120);
   if (limited) ids = ids.slice(0, 120);
   const gallery = details && ownerAccess ? await readAccountGallery(viewer, project, reuse, ids) : undefined;
-  return { ids, suggestions: recommended, gallery, limited };
+  return { ids, suggestions: recommended, gallery, limited, people: [...knownPeople.values()].sort((a, b) => a.localeCompare(b)) };
 }

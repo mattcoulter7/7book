@@ -1,0 +1,56 @@
+﻿"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import type { GalleryPhoto } from "@7book/domain/account-gallery";
+import type { readBook } from "@7book/domain/books";
+import { PhotoScore } from "../../PhotoScore";
+import { PhotoStrip } from "./PhotoStrip";
+import { useWorkspace } from "./workspace-client";
+
+export function StandoutPhotos({ project, photos, data }: {
+  project: string; photos: GalleryPhoto[]; data: NonNullable<Awaited<ReturnType<typeof readBook>>>;
+}) {
+  const [selected, setSelected] = useState<string>();
+  const [memory, setMemory] = useState("");
+  const [replacement, setReplacement] = useState<string>();
+  const [notice, setNotice] = useState("");
+  const { busy, error, mutate } = useWorkspace(project);
+  const next = photos.find(({ id }) => id === selected);
+  const stories = data.stories.filter((story) => story.photos.length > 0);
+
+  return <section className="workspace-content">
+    <Link href={`/projects/${project}?view=review`}>← Action required</Link>
+    <h2>Standouts without a memory</h2>
+    {!photos.length && <p>No unassigned photos rated 80 or above.</p>}
+    {photos.length > 0 && <div className="standout-photos">
+      {photos.map((photo) => <button type="button" key={photo.id} className="suggestion-photo cover-option"
+        aria-label={`Select standout rated ${photo.score} out of 100`} aria-pressed={selected === photo.id} onClick={() => {
+          setSelected(photo.id); setReplacement(undefined); setNotice("");
+        }}>
+        <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" /><PhotoScore score={photo.score} />
+      </button>)}
+    </div>}
+    {next && <div className="workspace-section form-stack">
+      <h3>Replace a photo in the book</h3>
+      {stories.length ? <>
+        <label>Memory<select value={memory} onChange={(event) => { setMemory(event.target.value); setReplacement(undefined); }}>
+          <option value="">Choose a memory</option>
+          {stories.map((story) => <option key={story.id} value={story.id}>{story.title}</option>)}
+        </select></label>
+        {memory && <PhotoStrip>{data.photos.filter((photo) => photo.memory === memory).map((photo, index) => <button type="button"
+          key={photo.id} className="suggestion-photo cover-option" aria-label={`Replace photo ${index + 1}`} aria-pressed={replacement === photo.id}
+          onClick={() => setReplacement(photo.id)}><img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" />
+          <PhotoScore score={photo.score} />
+        </button>)}</PhotoStrip>}
+        {replacement && <button type="button" disabled={busy} onClick={() => void mutate({ type: "standout", input: {
+          revision: data.book.revision, asset: next.id, memory, replace: replacement,
+        } }, () => { setSelected(undefined); setReplacement(undefined); setNotice("Photo swapped. The previous photo stays in the memory."); })}>
+          Replace selected photo
+        </button>}
+      </> : <p>Photos you choose for spreads will appear here.</p>}
+    </div>}
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}

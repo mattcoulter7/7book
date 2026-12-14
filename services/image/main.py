@@ -14,7 +14,8 @@ from threading import BoundedSemaphore, Lock
 from typing import Literal
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from PIL import ExifTags, Image, ImageCms, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
@@ -35,10 +36,23 @@ encoder_lock = Lock()
 text_encoding_slot = BoundedSemaphore(1)
 
 
+class CropRectangle(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    width: float = Field(gt=0, le=1)
+    height: float = Field(gt=0, le=1)
+
+
+class PhotoTransform(BaseModel):
+    turn: Literal[0, 90, 180, 270]
+    crop: CropRectangle
+
+
 class ImageRequest(BaseModel):
     original: str
     prefix: str
-    operation: Literal["prepare", "print", "embedding", "metadata"]
+    operation: Literal["prepare", "print", "embedding", "metadata", "edit"]
+    transform: PhotoTransform | None = None
 
 
 class ContactCardRequest(BaseModel):
@@ -278,6 +292,17 @@ def process(request: ImageRequest):
             mime = FORMATS[raw.format]
             metadata = extract_metadata(original, raw) if request.operation == "prepare" else {}
             image = upright_rgb(raw)
+        if request.transform:
+            crop = request.transform.crop
+            left, top = round(image.width * crop.x), round(image.height * crop.y)
+            right = min(image.width, round(image.width * (crop.x + crop.width)))
+            bottom = min(image.height, round(image.height * (crop.y + crop.height)))
+            if right - left < 2 or bottom - top < 2:
+                raise ValueError("Crop is too small")
+            if (left, top, right, bottom) != (0, 0, image.width, image.height):
+                image = image.crop((left, top, right, bottom))
+            if request.transform.turn:
+                image = image.rotate(-request.transform.turn, expand=True)
         if request.operation == "embedding":
             result = {"vector": embed(image), "elapsedMs": round((time.perf_counter() - start) * 1000)}
             if os.name != "nt":
@@ -299,3 +324,26 @@ def process(request: ImageRequest):
         code = 503 if request.operation == "embedding" or storage_error else 422
         info = str(error) if isinstance(error, ValueError) else "The photo or required local model could not be opened"
         raise HTTPException(code, info[:180]) from error
+
+
+def avatar_jpeg(data: bytearray):
+    try:
+        with Image.open(io.BytesIO(data)) as raw:
+            if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1 or raw.width * raw.height > 25_000_000:
+                raise ValueError()
+            photo = ImageOps.fit(upright_rgb(raw), (256, 256), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            photo.save(output, "JPEG", quality=88, optimize=True)
+            return Response(output.getvalue(), media_type="image/jpeg")
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(422, "Choose a supported still photo") from error
+
+
+@app.post("/avatar")
+async def avatar(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) + len(data) > 5_000_000:
+            raise HTTPException(413, "Choose a photo under 5 MB")
+        data.extend(chunk)
+    return await run_in_threadpool(avatar_jpeg, data)

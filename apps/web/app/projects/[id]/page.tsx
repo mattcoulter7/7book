@@ -23,16 +23,19 @@ import { ShareProject } from "./ShareProject";
 import { SharedPhotos } from "./SharedPhotos";
 import { WorkspaceRefresh } from "./WorkspaceControls";
 import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
+import { photoReview } from "@7book/domain/photo-review";
+import { PhotoReview } from "./PhotoReview";
+import { StandoutPhotos } from "./StandoutPhotos";
 
 export default async function ProjectPage({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string; section?: string }>;
 }) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
   const key = id.safeParse((await params).id);
   if (!key.success) notFound();
   const query = await searchParams;
-  const view = query.view === "memories" || query.view === "book" ? query.view : "photos";
+  const view = query.view === "memories" || query.view === "book" || query.view === "review" ? query.view : "photos";
   const path = "/projects/" + key.data;
   const photo = id.safeParse(query.photo);
   const selection = id.safeParse(query.memory);
@@ -58,7 +61,8 @@ export default async function ProjectPage({ params, searchParams }: {
         <WorkspaceRefresh enabled />
         {book && <><h1>{book.book.title}</h1><BookPreview project={key.data} book={book} requested={query.page}
           memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} collaborator /></>}
-        {memory && collection && <MemoryEditor key={memory.memory.id} project={key.data} initial={memory} memories={collection.memories} returnPage={query.page} collaborator />}
+        {memory && collection && <MemoryEditor key={memory.memory.id} project={key.data} initial={memory} memories={collection.memories}
+          initialPhoto={photo.success ? photo.data : undefined} returnPage={query.page} collaborator />}
         {board && <MemoryBoard project={key.data} initial={board} collaborator />}
       </section>;
     }
@@ -73,14 +77,16 @@ export default async function ProjectPage({ params, searchParams }: {
       <SharedPhotos project={key.data} photos={photos} />
     </section>;
   }
-  const [photos, collection, board, gallery, book, balance, recipients] = await Promise.all([
+  const standouts = view === "review" && query.section === "standouts";
+  const [photos, collection, board, gallery, book, balance, recipients, review] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
     view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
     view === "memories" && !query.memory ? readBoard(user.id, project.id) : null,
-    view === "photos" ? readAccountGallery(user.id, project.id) : null,
-    view === "book" ? readBook(user.id, project.id) : null,
+    view === "photos" || standouts ? readAccountGallery(user.id, project.id) : null,
+    view === "book" || standouts ? readBook(user.id, project.id) : null,
     hosted && view === "photos" ? getCreditBalance(user.id) : null,
     projectRecipients(user.id, project.id),
+    view === "review" && !standouts ? photoReview(user.id, project.id) : null,
   ]);
   const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
   if (view === "memories" && query.memory && !selected) notFound();
@@ -97,18 +103,23 @@ export default async function ProjectPage({ params, searchParams }: {
         {view !== "photos" && <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>}
       </div>
       <nav className="project-tabs" aria-label="Book workspace">
-        {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
+        {(["photos", "memories", "book", "review"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
           aria-current={view === tab ? "page" : undefined}>
-          {tab === "photos" ? <ProjectPhotoCount tab /> : tab === "memories" ? `Memories · ${project.memories}` : "Book"}</Link>)}
+          {tab === "photos" ? <ProjectPhotoCount tab /> : tab === "memories" ? `Memories · ${project.memories}` : tab === "review" ? "Action required" : "Book"}</Link>)}
       </nav>
     </section>
-    <WorkspaceRefresh enabled={view !== "photos" || project.processing > 0 || exporting} />
+    <WorkspaceRefresh enabled={view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} />
     {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
       {gallery && <PhotoGallery project={project.id} initial={gallery} initialPhoto={photo.success && gallery.photos.some(({ id }) => id === photo.data) ? photo.data : undefined} />}
     </BookPhotos>}
-    {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected} memories={collection.memories} returnPage={query.page} />}
+    {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected}
+      memories={collection.memories} initialPhoto={photo.success ? photo.data : undefined} returnPage={query.page} />}
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
       memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} />}
+    {review && <PhotoReview project={project.id} initial={review} />}
+    {standouts && gallery && book && <StandoutPhotos project={project.id} data={book}
+      photos={gallery.photos.filter(({ member, score, thumbnail }) => !member && thumbnail && (score ?? 0) >= 80)
+        .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))} />}
   </ProjectPhotoCounts>;
 }

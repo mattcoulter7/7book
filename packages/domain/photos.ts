@@ -4,6 +4,7 @@ import { editorialVersion, rubric } from "@7book/ai/editorial";
 import { photoPageSize, uploadLifetimeMs, type BookPhotos, type PhotoFilter } from "@7book/contracts/photos";
 import { pool, transaction, type Tx } from "@7book/db";
 import { z } from "zod";
+import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
@@ -110,16 +111,17 @@ async function generateFullPhoto(owner: string, asset: string) {
   else fullPhotoSlots++;
   try {
     return await transaction(async (tx) => {
-      const { rows: [photo] } = await tx.query<{ original_key: string; width: number; height: number }>(`SELECT original_key,width,height FROM asset
+      const { rows: [photo] } = await tx.query<{ original_key: string; width: number; height: number; visual_revision: number; visual_transform: PhotoTransform | null }>(`SELECT original_key,width,height,visual_revision,visual_transform FROM asset
         WHERE id=$1 AND owner=$2 AND state='ready' AND deleted_at IS NULL FOR NO KEY UPDATE`, [asset, owner]);
       if (!photo) return;
       const { rows: [existing] } = await tx.query<{ storage_key: string }>(`SELECT storage_key FROM asset_derivative
         WHERE asset=$1 AND purpose='print' AND preprocess_version=$2`, [asset, lock.preprocessingVersion]);
       if (existing) return existing.storage_key;
-      const prefix = `derivatives/${owner}/${asset}/v${lock.preprocessingVersion}`;
+      const base = `derivatives/${owner}/${asset}/v${lock.preprocessingVersion}`;
+      const prefix = photo.visual_transform ? base + "/visual-" + photo.visual_revision : base;
       const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ original: photo.original_key, prefix, operation: "print" }),
+        body: JSON.stringify({ original: photo.original_key, prefix, operation: "print", transform: photo.visual_transform }),
         signal: AbortSignal.timeout(90_000),
       });
       if (!response.ok) throw new Error("Full-size image unavailable");

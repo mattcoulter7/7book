@@ -2,6 +2,7 @@ import { importLibrary, setOptions } from "@googlemaps/js-api-loader";
 
 type Point = { latitude: number; longitude: number };
 export type GooglePlace = {
+  id?: string;
   name: string; address: string | null; location: google.maps.LatLng; viewport: google.maps.LatLngBounds | null;
   attributions: google.maps.places.Attribution[];
 };
@@ -11,8 +12,7 @@ const listeners = new Set<() => void>();
 let setup = false;
 let rejected = false;
 
-export async function openGooglePlaceMap(key: string, container: HTMLElement, center: Point, zoom: number,
-  pin: (point: Point) => void, failure: () => void, signal: AbortSignal) {
+function configure(key: string) {
   if (rejected) throw new Error("Google map unavailable");
   if (!setup) {
     setup = true;
@@ -25,12 +25,30 @@ export async function openGooglePlaceMap(key: string, container: HTMLElement, ce
     };
     setOptions({ key, v: "quarterly", authReferrerPolicy: "origin" });
   }
+}
+
+export async function googlePlaceLabel(key: string, position?: Point, placeId?: string) {
+  configure(key);
+  if (placeId) {
+    const { Place } = await importLibrary("places");
+    const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["displayName", "formattedAddress"] });
+    return place.displayName || place.formattedAddress || "";
+  }
+  if (!position) return "";
+  const { Geocoder } = await importLibrary("geocoding");
+  const { results } = await new Geocoder().geocode({ location: coordinate(position), fulfillOnZeroResults: true });
+  return results[0]?.formatted_address ?? "";
+}
+
+export async function openGooglePlaceMap(key: string, container: HTMLElement, center: Point, zoom: number,
+  pin: (point: Point) => void, failure: () => void, signal: AbortSignal) {
+  configure(key);
   const { Map } = await importLibrary("maps");
   const { Marker } = await importLibrary("marker");
   signal.throwIfAborted();
   if (rejected) throw new Error("Google map unavailable");
   const map = new Map(container, { center: coordinate(center), zoom, streetViewControl: false, mapTypeControl: false,
-    fullscreenControl: false, gestureHandling: "cooperative", clickableIcons: false });
+    fullscreenControl: false, gestureHandling: "cooperative", clickableIcons: false, draggableCursor: "crosshair" });
   const marker = new Marker({ draggable: true, title: "Photo location" });
   const mapClick = map.addListener("click", (event: google.maps.MapMouseEvent) => { if (event.latLng) pin(point(event.latLng)); });
   const moved = marker.addListener("dragend", () => {
@@ -46,9 +64,9 @@ export async function openGooglePlaceMap(key: string, container: HTMLElement, ce
     async find(text: string, near?: Point): Promise<GooglePlace[]> {
       const { Place } = await importLibrary("places");
       const { places } = await Place.searchByText({ textQuery: text, maxResultCount: 6,
-        fields: ["displayName", "formattedAddress", "location", "viewport", "attributions"],
+        fields: ["id", "displayName", "formattedAddress", "location", "viewport", "attributions"],
         locationBias: near ? { center: coordinate(near), radius: 10_000 } : undefined });
-      return places.flatMap((place) => place.displayName && place.location ? [{ name: place.displayName,
+      return places.flatMap((place) => place.displayName && place.location ? [{ id: place.id, name: place.displayName,
         address: place.formattedAddress ?? null, location: place.location, viewport: place.viewport ?? null, attributions: place.attributions ?? [] }] : []);
     },
     show(place: GooglePlace) {
@@ -56,9 +74,14 @@ export async function openGooglePlaceMap(key: string, container: HTMLElement, ce
       else { map.setCenter(place.location); map.setZoom(15); }
     },
     async address(position: Point) {
-      const { Geocoder } = await importLibrary("geocoding");
-      const { results } = await new Geocoder().geocode({ location: coordinate(position), fulfillOnZeroResults: true });
-      return results[0]?.formatted_address ?? null;
+      return googlePlaceLabel(key, position);
+    },
+    area() {
+      const center = map.getCenter();
+      const bounds = map.getBounds();
+      if (!center || !bounds) return null;
+      const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+      return { center: point(center), bounds: [sw.lat(), ne.lat(), sw.lng(), ne.lng()] as [number, number, number, number] };
     },
     destroy() {
       listeners.delete(failure);

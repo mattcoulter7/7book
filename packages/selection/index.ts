@@ -6,6 +6,7 @@ export type Candidate = {
   hash?: string | null; vector?: number[] | null; quality?: number | null; type?: string;
   variantKeys?: string[];
   people?: string[]; tags?: string[];
+  stackPriority?: number;
 };
 export type Override = { left: string; right: string; together: boolean };
 export type Pick = { asset: string; pinned: boolean };
@@ -116,8 +117,16 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     tags: new Set(photo.tags?.map((term) => term.trim().normalize("NFC").toLowerCase()).filter(Boolean)),
   }]));
   const explanations = new Map<string, string>();
+  const calculations = new Map<string, { total: number; comparison: number; assessment: number; variety: number;
+    shot: number; time: number; round: number; included: boolean }>();
   for (const item of selected) explanations.set(item.id, "Pinned by you");
   const stackOf = (photo: Candidate) => photo.stack ?? photo.id;
+  const preferred = new Map<string, Candidate>();
+  for (const photo of photos) {
+    if (photo.excluded || !photo.stackPriority) continue;
+    const existing = preferred.get(stackOf(photo));
+    if (!existing || (existing.stackPriority ?? 0) < photo.stackPriority) preferred.set(stackOf(photo), photo);
+  }
   const used = new Set(selected.map(stackOf));
   const relevance = (photo: Candidate) => curation?.size
     ? weights.comparison * (curation.get(photo.id) ?? 0.32) + weights.assessedPhoto * (photo.quality ?? 0.5)
@@ -132,6 +141,7 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     const tagsSeen = new Set(selected.flatMap(({ id }) => [...subjects.get(id)!.tags]));
     const ranked = photos.flatMap((photo) => {
       if (photo.excluded || used.has(stackOf(photo))) return [];
+      if (preferred.has(stackOf(photo)) && preferred.get(stackOf(photo)) !== photo) return [];
       if (selected.some((item) => !apart.has(pairKey(item.id, photo.id)) && duplicate(item, photo))) return [];
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
@@ -142,12 +152,21 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
       const window = timeWindow(photo);
       const timeCoverage = window !== null && !selected.some((item) => timeWindow(item) === window);
-      const value = weights.relevance * relevance(photo) + weights.diversity * diversity + weights.shotType * coverage
-        + weights.captureTime * Number(timeCoverage);
-      return [{ photo, value, coverage }];
+      const comparison = curation?.size ? weights.relevance * weights.comparison * (curation.get(photo.id) ?? .32) : 0;
+      const assessment = weights.relevance * (curation?.size ? weights.assessedPhoto : 1) * (photo.quality ?? .5);
+      const variety = weights.diversity * diversity;
+      const shot = weights.shotType * coverage;
+      const time = weights.captureTime * Number(timeCoverage);
+      const value = weights.relevance * relevance(photo) + variety + shot + time;
+      return [{ photo, value, coverage, calculation: { total: value, comparison, assessment, variety, shot, time,
+        round: selected.length + 1, included: false } }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];
     if (!next) break;
+    for (const { photo, calculation } of ranked) {
+      if (!calculations.has(photo.id)) calculations.set(photo.id, calculation);
+    }
+    calculations.set(next.photo.id, { ...next.calculation, included: true });
     selected.push(next.photo);
     used.add(stackOf(next.photo));
     const alternatives = photos.filter((photo) => stackOf(photo) === stackOf(next.photo)).length;
@@ -160,6 +179,6 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
   return {
     picks: selected.sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.id.localeCompare(b.id))
       .map((photo) => ({ asset: photo.id, pinned: pins.some((pin) => pin.asset === photo.id) })),
-    hero: hero?.id ?? null, explanations: Object.fromEntries(explanations),
+    hero: hero?.id ?? null, explanations: Object.fromEntries(explanations), calculations: Object.fromEntries(calculations),
   };
 }

@@ -1,63 +1,122 @@
-"use client";
+﻿"use client";
 
-import { Share2, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Share2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Recipient, ShareRole } from "@7book/domain/sharing";
 import { workspaceRequest } from "./workspace-client";
+
+type Person = Omit<Recipient, "role">;
 
 export function ShareProject({ project, initial }: { project: string; initial: Recipient[] }) {
   const [open, setOpen] = useState(false);
   const [recipients, setRecipients] = useState(initial);
-  const [candidate, setCandidate] = useState<{ person: Omit<Recipient, "role">; email: string } | null>(null);
-  const [email, setEmail] = useState("");
+  const [person, setPerson] = useState<Person | null>(null);
+  const [query, setQuery] = useState("");
+  const [matches, setMatches] = useState<Person[]>([]);
+  const [highlight, setHighlight] = useState(-1);
+  const [role, setRole] = useState<ShareRole>("view");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
-  function close() { sequence.current++; setBusy(false); setOpen(false); setCandidate(null); setMessage(""); trigger.current?.focus(); }
+  const input = useRef<HTMLInputElement>(null);
+  const panel = useId();
+  const results = useId();
 
-  async function send(input: { op: "find"; email: string } | { op: "grant"; email: string; viewer: string; role: ShareRole }
-    | { op: "role"; viewer: string; role: ShareRole } | { op: "revoke"; viewer: string }) {
+  function close() {
+    sequence.current++;
+    setOpen(false); setPerson(null); setMatches([]); setMessage(""); setQuery("");
+    trigger.current?.focus();
+  }
+
+  async function find() {
+    const value = query.trim();
+    if (value.length < 3 || person) return;
     const request = ++sequence.current;
+    setMessage("");
+    try {
+      const data = await workspaceRequest(project, { type: "sharing", input: { op: "search", query: value } });
+      if (request !== sequence.current) return;
+      setMatches(data.matches);
+      setHighlight(-1);
+      if (!data.matches.length) setMessage("No unique match. Try their sign-in email.");
+    } catch (error) {
+      if (request === sequence.current) setMessage(error instanceof Error ? error.message : "Could not search for accounts.");
+    }
+  }
+
+  useEffect(() => {
+    if (!open || person || query.trim().length < 3) return;
+    const timer = window.setTimeout(() => void find(), 500);
+    return () => window.clearTimeout(timer);
+  }, [open, person, query]);
+  useEffect(() => { if (open) input.current?.focus(); }, [open]);
+
+  function choose(match: Person) {
+    setPerson(match); setMatches([]); setHighlight(-1); setRole("view"); setMessage("");
+  }
+
+  async function send(action: { op: "grantMatch"; query: string; viewer: string; role: ShareRole }
+    | { op: "role"; viewer: string; role: ShareRole } | { op: "revoke"; viewer: string }) {
+    if (busy) return;
     setBusy(true);
     setMessage("");
     try {
-      const result = await workspaceRequest(project, { type: "sharing", input });
-      if (result.recipients) setRecipients(result.recipients);
-      if (request !== sequence.current) return;
-      if (input.op === "find") {
-        setCandidate(result.candidate && { person: result.candidate, email: input.email });
-        if (!result.candidate) setMessage("No matching account. Check the email address they used to sign in.");
-      } else {
-        setCandidate(null);
-        setMessage(input.op === "revoke" ? "Access removed." : input.op === "role" ? "Access updated." : result.candidate
-          ? `This person can now ${input.role} the book.` : "Search for the person again.");
+      const result = await workspaceRequest(project, { type: "sharing", input: action });
+      setRecipients(result.recipients);
+      if (action.op === "grantMatch") {
+        setQuery(""); setPerson(null); input.current?.focus();
       }
-    } catch (error) { if (request === sequence.current) setMessage(error instanceof Error ? error.message : "Could not update sharing."); }
-    finally { if (request === sequence.current) setBusy(false); }
+      setMessage(action.op === "revoke" ? "Access removed." : "Access updated.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not update sharing.");
+    } finally { setBusy(false); }
   }
 
-  return <div className="project-share" onKeyDown={(event) => { if (event.key === "Escape" && open) { event.stopPropagation(); close(); } }}>
-    <button ref={trigger} type="button" className="quiet" aria-expanded={open} aria-controls={open ? "project-sharing" : undefined}
+  return <div className="project-share" onKeyDown={(event) => {
+    if (event.key === "Escape" && open) { event.stopPropagation(); close(); }
+  }}>
+    <button ref={trigger} type="button" className="quiet" aria-expanded={open} aria-controls={open ? panel : undefined}
       onClick={() => open ? close() : setOpen(true)}><Share2 size={17} aria-hidden="true" /> Share</button>
-    {open && <section id="project-sharing" className="panel project-share-panel" aria-label="Share this book">
-      <p>Viewers can see this book and its photos. Editors can also change memories, picks and the book layout.</p>
-      <form onSubmit={(event) => { event.preventDefault(); setCandidate(null); void send({ op: "find", email }); }}>
-        <label>Find by sign-in email<input type="email" maxLength={254} value={email} required disabled={busy}
-          onChange={(event) => { setEmail(event.target.value); setCandidate(null); setMessage(""); }} /></label>
-        <button type="submit" disabled={busy}>Find person</button>
+    {open && <section id={panel} className="panel project-share-panel" aria-label="Share this book">
+      <form className="place-combobox share-search" onSubmit={(event) => {
+        event.preventDefault();
+        if (matches.length) choose(matches[Math.max(highlight, 0)]);
+        else void find();
+      }}>
+        <label>Find someone<input ref={input} role="combobox" aria-autocomplete="list" aria-expanded={!!matches.length}
+          aria-controls={matches.length ? results : undefined} aria-activedescendant={highlight >= 0 && matches.length ? results + "-" + highlight : undefined}
+          type="search" placeholder="Name or sign-in email" maxLength={254} value={person?.name ?? query}
+          onChange={(event) => {
+            sequence.current++; setPerson(null); setQuery(event.target.value); setMatches([]); setHighlight(-1); setMessage("");
+          }} onKeyDown={(event) => {
+            if (!matches.length || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+            event.preventDefault();
+            setHighlight((index) => (index + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+          }} /></label>
+        {matches.length > 0 && <div className="place-options"><ul id={results} role="listbox" aria-label="Matching profiles">
+          {matches.map((match, index) => <li key={match.id} id={results + "-" + index} role="option" aria-selected={index === highlight}
+            onPointerDown={(event) => event.preventDefault()} onClick={() => choose(match)}>{match.name}</li>)}
+        </ul></div>}
       </form>
-      {candidate && <div className="photo-actions"><span>{candidate.person.name}</span>
-        {recipients.some(({ id }) => id === candidate.person.id) ? <span>Already has access</span>
-          : (["view", "edit"] as const).map((role) => <button key={role} type="button" className="quiet" disabled={busy}
-            onClick={() => void send({ op: "grant", email: candidate.email, viewer: candidate.person.id, role })}>Give {role} access</button>)}</div>}
-      {!!recipients.length && <ul className="activity-list">{recipients.map((person) => <li key={person.id}><span>{person.name}</span>
-        <select value={person.role} aria-label={`Access for ${person.name}`} disabled={busy}
-          onChange={(event) => void send({ op: "role", viewer: person.id, role: event.target.value === "edit" ? "edit" : "view" })}>
-          <option value="view">Can view</option><option value="edit">Can edit</option>
+      {person && (recipients.some(({ id }) => id === person.id) ? <p>{person.name} already has access.</p> :
+        <div className="photo-actions">
+          <select aria-label={`Access for ${person.name}`} value={role} disabled={busy}
+            onChange={(event) => setRole(event.target.value === "edit" ? "edit" : "view")}>
+            <option value="view">Can view</option><option value="edit">Can edit</option>
+          </select>
+          <button type="button" disabled={busy} onClick={() => void send({ op: "grantMatch", query, viewer: person.id, role })}>Share book</button>
+        </div>)}
+      {!!recipients.length && <ul className="activity-list share-recipients">{recipients.map((recipient) => <li key={recipient.id}>
+        <span>{recipient.name}</span>
+        <select value={recipient.role} aria-label={`Access for ${recipient.name}`} disabled={busy} onChange={(event) => {
+          const value = event.target.value;
+          void send(value === "remove" ? { op: "revoke", viewer: recipient.id }
+            : { op: "role", viewer: recipient.id, role: value === "edit" ? "edit" : "view" });
+        }}>
+          <option value="view">Can view</option><option value="edit">Can edit</option><option value="remove">Remove access</option>
         </select>
-        <button type="button" className="icon-button" disabled={busy} aria-label={`Remove access for ${person.name}`} title="Remove access"
-          onClick={() => { trigger.current?.focus({ preventScroll: true }); void send({ op: "revoke", viewer: person.id }); }}><X size={18} /></button></li>)}</ul>}
+      </li>)}</ul>}
       {message && <p role="status">{message}</p>}
     </section>}
   </div>;

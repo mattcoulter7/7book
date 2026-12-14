@@ -19,6 +19,6 @@ export type SearchFacet = z.infer<typeof searchFacet>;
 export const photoSearch = z.object({
   project: id.optional(), memory: id.optional(), reuse: z.boolean().optional(), details: z.boolean().optional(), ready: z.boolean().optional(),
   text: z.string().trim().max(160), visual: z.boolean().optional(),
-  facets: z.array(searchFacet).max(12), area: searchArea.optional(),
+  facets: z.array(searchFacet).max(12), area: searchArea.optional(), peopleMode: z.enum(["include", "only"]).optional(),
 }).refine((input) => (!input.memory || input.project) && (!input.reuse || input.project && !input.memory));
 export type PhotoSearch = z.infer<typeof photoSearch>;

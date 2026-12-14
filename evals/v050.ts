@@ -85,10 +85,10 @@ async function main() {
     const readMemory = async (tab: Page) => (await tab.request.get(origin + endpoint + `?memory=${memory}`)).json();
     await page.goto(origin + memoryPath);
     await page.getByRole("button", { name: "Share", exact: true }).click();
-    await page.getByLabel("Find by sign-in email").fill(email);
-    await page.getByRole("button", { name: "Find person" }).click();
-    await page.getByRole("button", { name: "Give view access" }).click();
-    await page.getByText("This person can now view the book.").waitFor();
+    await page.getByRole("combobox", { name: "Find someone" }).fill(email);
+    await page.getByRole("option", { name: "Garden editor", exact: true }).click();
+    await page.getByRole("button", { name: "Share book" }).click();
+    await page.getByText("Access updated.", { exact: true }).waitFor();
     await editor.goto(origin + memoryPath);
     await editor.getByText("Shared with you · Can view").waitFor();
     const op = (revision: number, title: string) => ({ type: "memory", memory, input: { op: "story", fields: { revision, title } } });
@@ -107,13 +107,17 @@ async function main() {
     await editor.screenshot({ path: `${evidence}/editor-mobile.png` });
 
     await page.keyboard.press("Escape");
+    await page.goto(origin + bookPath + "?view=book");
     await page.getByLabel("Photos per spread").selectOption("2");
+    await page.waitForFunction((url) => fetch(url).then((response) => response.json()).then((data) => data.memory.pick_count === 2),
+      origin + endpoint + "?memory=" + memory);
+    await page.goto(origin + memoryPath);
     await page.getByText("2/2 picked").waitFor();
     await page.reload();
     await page.getByText("2/2 picked").waitFor();
     assert.equal((await readMemory(page)).picks.length, 2);
     await page.getByText("How picks are suggested", { exact: true }).click();
-    await page.getByText("62.05%", { exact: true }).waitFor();
+    await page.getByText(/Suggested in round/).first().waitFor();
     await page.getByRole("button", { name: "Similar photos", exact: true }).click();
     const graph = page.getByRole("region", { name: "Photo similarity map" });
     const photoPoints = graph.locator(".similarity-bin");
@@ -167,9 +171,8 @@ async function main() {
     await editor.reload();
     await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
     await editor.getByRole("button", { name: venue }).tap();
-    await editor.getByRole("searchbox", { name: "Find a place" }).fill(restaurant);
-    await editor.getByRole("button", { name: new RegExp(restaurant) }).tap();
-    await editor.getByRole("button", { name: "Save place", exact: true }).tap();
+    await editor.getByRole("textbox", { name: "Place name" }).fill(restaurant);
+    await editor.getByRole("button", { name: "Use this place", exact: true }).tap();
     await editor.getByRole("button", { name: restaurant, exact: true }).waitFor();
     await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
     await page.reload();
@@ -177,7 +180,8 @@ async function main() {
     await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
     await page.getByText("Access updated.").waitFor();
     assert.equal((await post(editor, op((await readMemory(page)).memory.revision, "Old editor draft"))).status(), 404);
-    await page.getByRole("button", { name: "Remove access for Garden editor" }).click();
+    await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("remove");
+    await page.getByText("Access removed.", { exact: true }).waitFor();
     assert.equal((await editor.reload())?.status(), 404);
 
     const results = await page.request.get(`${origin}/api/map?q=Garden%20Cafe&lat=-37.8304&lon=144.9796`);

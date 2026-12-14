@@ -37,22 +37,15 @@ export function placeEvidence(photo: PlaceEvidence) {
 }
 
 export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string) {
-  const { rows } = await tx.query<{ memory: string; raw: RawMetadata | null; overrides: RawMetadata; name: string | null;
-    latitude: number | null; longitude: number | null; regions: string[] | null }>(`SELECT ma.memory,md.raw,pa.overrides,calendar.name,
-    calendar.latitude,calendar.longitude,calendar.regions
+  const { rows } = await tx.query<{ memory: string; raw: RawMetadata | null; overrides: RawMetadata }>(`SELECT ma.memory,md.raw,pa.overrides
     FROM memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
     JOIN memory assigned ON assigned.id=ma.memory
     JOIN asset a ON a.id=ma.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN asset_metadata md ON md.asset=a.id
-    LEFT JOIN google_calendar_photo_place calendar ON calendar.asset=a.id AND calendar.owner=a.owner AND calendar.state='matched'
     WHERE ma.project=$1 AND NOT ma.excluded AND ($2::uuid IS NULL OR ma.memory=$2)
       AND ($3::uuid IS NULL OR assigned.trip=$3) ORDER BY ma.asset`, [project, memory ?? null, trip ?? null]);
-  return Map.groupBy(rows.map(({ memory, raw, overrides, name, latitude, longitude, regions }) => {
-    const metadata = normalizeMetadata(raw ?? {}, overrides);
-    const calendarPlace = name && calendarApplies(raw ?? {}, overrides, metadata)
-      ? { name, point: point(latitude, longitude, true), regions: regions ?? [] } : undefined;
-    return { memory, ...metadata, calendarPlace };
-  }), (row) => row.memory);
+  return Map.groupBy(rows.map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
+    ({ memory, ...normalizeMetadata(raw ?? {}, overrides) })), (row) => row.memory);
 }
 
 export function rankMemoryPlaces(evidence: PlaceEvidence[]) {

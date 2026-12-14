@@ -1,8 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import type { readBook } from "@7book/domain/books";
+import { PhotoScore } from "../../PhotoScore";
 import { BookPages } from "./BookPages";
+import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace } from "./workspace-client";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
@@ -20,16 +23,32 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   const [downloadPage, setDownloadPage] = useState("1");
   const [pageEdit, setPageEdit] = useState<{ op: PageOption; enabled: boolean; revision: number }
     | { op: "photo_fit"; fit: "fill" | "fit"; revision: number }
+    | { op: "pick_count"; count: number; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
   const pending = pageEdit?.revision === book.revision ? pageEdit : null;
+  const coverChoice = pending?.op === "cover" ? pending.asset : data.invalidCover ? null : book.cover_asset;
+
+  async function chooseCover(photo?: Book["photos"][number]) {
+    const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
+    setExporting(false);
+    setPageEdit(input);
+    if (!await mutate({ type: "book", input: { ...input, x: photo?.focalX, y: photo?.focalY } })) setPageEdit(null);
+  }
 
   return <div className="workspace-content">
     <BookPages pages={scene.pages} requested={requested} memory={memory} project={project} zoom={zoom} />
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
+        <label>Photos per spread <select value={pending?.op === "pick_count" ? pending.count : book.pick_count} disabled={busy || !!pending}
+          onChange={async (event) => {
+            const input = { op: "pick_count" as const, count: Number(event.target.value), revision: book.revision };
+            setExporting(false);
+            setPageEdit(input);
+            if (!await mutate({ type: "book", input })) setPageEdit(null);
+          }}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1}>{index + 1}</option>)}</select></label>
         <label>Photo framing <select value={pending?.op === "photo_fit" ? pending.fit : book.photo_fit} disabled={busy || !!pending}
           onChange={async (event) => {
             const input = { op: "photo_fit" as const, fit: event.target.value === "fit" ? "fit" as const : "fill" as const, revision: book.revision };
@@ -46,20 +65,21 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             setPageEdit(input);
             if (!await mutate({ type: "book", input })) setPageEdit(null);
           }} /> {label}</label>)}
-        {book.include_cover && data.photos.length > 0 && <label>Cover photo
-          <select value={pending?.op === "cover" ? pending.asset ?? (data.invalidCover ? "automatic" : "")
-            : data.invalidCover ? "" : book.cover_asset ?? ""} disabled={busy || !!pending} onChange={async (event) => {
-            const photo = data.photos.find((item) => item.id === event.target.value);
-            const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
-            setExporting(false);
-            setPageEdit(input);
-            if (!await mutate({ type: "book", input: { ...input, x: photo?.focalX, y: photo?.focalY } })) setPageEdit(null);
-          }}>
-              {data.invalidCover && <option value="" disabled>Saved photo unavailable</option>}
-              <option value={data.invalidCover ? "automatic" : ""}>Automatic · highest-rated book photo</option>
-              {data.photos.map((photo) => <option key={photo.id} value={photo.id}>{photo.alt}{photo.score !== null ? ` · ${photo.score}/100` : ""}</option>)}
-          </select>
-        </label>}
+        {book.include_cover && data.photos.length > 0 && <details className="cover-picker">
+          <summary>{cover && <img src={"/api/photos/" + cover.id + "/thumbnail"} alt="" />}
+            Cover photo <small>{coverChoice ? "Selected" : "Automatic"}</small>
+          </summary>
+          <PhotoStrip compact>
+            <button className="quiet" type="button" aria-pressed={!coverChoice} disabled={busy || !!pending} onClick={() => void chooseCover()}>
+              Automatic
+            </button>
+            {data.photos.map((photo) => <button key={photo.id} type="button" className="suggestion-photo cover-option"
+              aria-label={"Use " + (data.stories.find((story) => story.id === photo.memory)?.title ?? "book") + " photo " + (data.photos.indexOf(photo) + 1)}
+              aria-pressed={coverChoice === photo.id} disabled={busy || !!pending} onClick={() => void chooseCover(photo)}>
+              <img src={"/api/photos/" + photo.id + "/thumbnail"} alt="" loading="lazy" /><PhotoScore score={photo.score} />
+            </button>)}
+          </PhotoStrip>
+        </details>}
         {error && !exporting && <p role="alert">{error}</p>}
       </section>
       {!collaborator && <section className="workspace-section form-stack" id="export">
@@ -68,9 +88,16 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
           <summary>{warnings.length} images below 300 PPI after cropping</summary>
-          <ul>{warnings.map((warning) => <li key={warning.page + warning.asset}>
-            Page {warning.page} · {data.photos.find((photo) => photo.id === warning.asset)?.alt} · {warning.ppi} PPI
-          </li>)}</ul>
+          <ul className="print-warning-photos">{warnings.map((warning) => {
+            const photo = data.photos.find((item) => item.id === warning.asset);
+            const story = data.stories.find((item) => item.id === photo?.memory);
+            return <li key={warning.page + warning.asset}>
+              <Link href={`/projects/${project}?${photo ? "view=memories&memory=" + photo.memory + "&" : ""}photo=${warning.asset}`}>
+                <img src={"/api/photos/" + warning.asset + "/thumbnail"} alt="" loading="lazy" />
+                <span>{story?.title ?? "Review photo"} <small>{warning.ppi} PPI</small></span>
+              </Link>
+            </li>;
+          })}</ul>
         </details>}
         {manual && <p>Some selected photos are still waiting for a rating or similarity check.</p>}
         {blocked && <p>Include at least one page to export.</p>}

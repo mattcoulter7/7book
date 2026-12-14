@@ -1,6 +1,6 @@
 "use client";
 
-import { MapPin, Search, X } from "lucide-react";
+import { MapPin, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { SearchArea, SearchFacet } from "@7book/contracts/photo-search";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
@@ -24,13 +24,15 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
   visibleCount?: number; compact?: boolean;
   onChange: (matches: PhotoMatches | null) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [description, setDescription] = useState<string>();
   const [facets, setFacets] = useState<SearchFacet[]>([]);
   const [area, setArea] = useState<{ label: string; value: SearchArea }>();
   const [showMap, setShowMap] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
+  const [people, setPeople] = useState<string[]>([]);
+  const [peopleMode, setPeopleMode] = useState<"include" | "only">("include");
+  const [personQuery, setPersonQuery] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(true);
   const [feedback, setFeedback] = useState("");
   const [limited, setLimited] = useState(false);
@@ -38,27 +40,24 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
   const [activity, setActivity] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const suggestionList = useRef<HTMLDivElement>(null);
-  const mapTrigger = useRef<HTMLButtonElement>(null);
+  const suggestionList = useRef<HTMLSelectElement>(null);
+  const filters = useRef<HTMLDetailsElement>(null);
   const panel = useId();
   const active = Boolean(text.trim() || facets.length || area);
   const publish = useRef(onChange);
   publish.current = onChange;
 
   useEffect(() => {
-    if (!open) return;
-    input.current?.focus();
     const reveal = () => {
       const active = document.activeElement;
       if (active instanceof HTMLElement && control.current?.contains(active)) keepSearchFocusVisible(active);
     };
     window.addEventListener("resize", reveal);
     return () => window.removeEventListener("resize", reveal);
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (!open || shared || description) return;
+    if (shared || description) return;
     let timer: number | undefined;
     const refresh = () => {
       if (timer === undefined && !document.hidden) timer = window.setTimeout(() => {
@@ -68,10 +67,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
     };
     window.addEventListener("7book-photo-activity", refresh);
     return () => { window.clearTimeout(timer); window.removeEventListener("7book-photo-activity", refresh); };
-  }, [description, open, shared]);
+  }, [description, shared]);
 
   useEffect(() => {
-    if (!open) return;
     const abort = new AbortController();
     if (!active) publish.current(null);
     setFeedback("");
@@ -81,12 +79,13 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
       try {
         const response = await fetch("/api/photo-search", { method: "POST", signal: abort.signal,
           headers: { "content-type": "application/json" }, body: JSON.stringify({ project, memory, reuse, ready,
-            details: active && details, text: description ?? text, visual: Boolean(description), facets, area: area?.value }),
+            details: active && details, text: description ?? text, visual: Boolean(description), facets, peopleMode, area: area?.value }),
         });
         const result = await response.json();
         if (abort.signal.aborted) return;
         if (!response.ok) throw new Error(result.message);
         setSuggestions(result.suggestions);
+        setPeople(result.people ?? []);
         setLimited(result.limited);
         if (active) {
           publish.current({ ids: result.ids, visual: Boolean(description), gallery: result.gallery });
@@ -97,16 +96,15 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
       } finally { if (!abort.signal.aborted) setPending(false); }
     }, description ? 0 : 260);
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [active, activity, area, description, details, facets, memory, open, project, ready, reuse, text, version]);
+  }, [active, activity, area, description, details, facets, memory, peopleMode, project, ready, reuse, text, version]);
 
   function clear() {
     setText(""); setFacets([]); setArea(undefined); setDescription(undefined); setSuggestions([]); setShowMap(false);
-    setShowSuggestions(true); publish.current(null);
+    setPeopleMode("include"); setShowSuggestions(true); publish.current(null);
   }
 
-  function close() {
-    clear(); setOpen(false); trigger.current?.focus({ preventScroll: true });
-  }
+  const pickedPeople = facets.filter(({ kind }) => kind === "person");
+  const suggestionsToShow = suggestions.filter(({ kind }) => kind !== "person" || text.trim());
 
   function add(facet: SearchFacet) {
     if (facets.length >= 12) return;
@@ -116,28 +114,48 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
 
   return <div ref={control} className={compact ? "photo-search photo-search-compact" : "photo-search"}
     onFocusCapture={(event) => keepSearchFocusVisible(event.target)} onKeyDown={(event) => {
-    if (event.defaultPrevented || event.key !== "Escape" || !open) return;
+    if (event.defaultPrevented || event.key !== "Escape") return;
+    if (!active && !showMap && !filters.current?.open) return;
     event.stopPropagation();
-    if (showMap) { setShowMap(false); mapTrigger.current?.focus({ preventScroll: true }); }
+    if (showMap) { setShowMap(false); input.current?.focus({ preventScroll: true }); }
+    else if (filters.current?.open) { filters.current.open = false; filters.current.querySelector("summary")?.focus(); }
     else if (active) { clear(); input.current?.focus({ preventScroll: true }); }
-    else close();
   }}>
-    <button ref={trigger} className={compact ? "icon-button" : "quiet photo-search-trigger"} type="button" aria-controls={panel} aria-expanded={open}
-      aria-label={compact ? "Search photos" : undefined} title={compact ? "Search photos" : undefined}
-      onClick={() => open ? close() : setOpen(true)}><Search size={compact ? 21 : 17} aria-hidden="true" />{!compact && "Search photos"}</button>
-    <div hidden={!open} id={panel}>
-      {open && <div className="photo-search-panel">
+    <div id={panel} className="photo-search-panel">
         <div className="photo-search-entry">
+          <Search size={17} aria-hidden="true" />
           <input ref={input} type="search" autoComplete="off" aria-label="Search photos" maxLength={160} value={text}
             placeholder={shared ? "Tags or a description" : "People, tags, places, dates…"}
             onChange={(event) => { setText(event.target.value); setDescription(undefined); setSuggestions([]); setShowSuggestions(true); }}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown" && showSuggestions && suggestions.length) {
-                event.preventDefault(); suggestionList.current?.querySelector("button")?.focus();
+              if (event.key === "ArrowDown" && showSuggestions && suggestionsToShow.length) {
+                event.preventDefault(); suggestionList.current?.focus();
               } else if (event.key === "Enter") { event.preventDefault(); setShowSuggestions(false); }
             }} onFocus={() => setShowSuggestions(true)} />
           {active && <button type="button" className="icon-button" aria-label="Clear photo search" title="Clear photo search"
             onClick={() => { clear(); input.current?.focus({ preventScroll: true }); }}><X size={18} /></button>}
+          <details ref={filters} className="photo-search-filters"><summary aria-label="Photo search filters" title="Photo search filters">
+            <SlidersHorizontal size={18} aria-hidden="true" />{pickedPeople.length > 0 && <span>{pickedPeople.length}</span>}
+          </summary><div className="photo-search-filter-panel">
+            {!shared && <><label>People <select aria-label="People" value={peopleMode} onChange={(event) => setPeopleMode(event.currentTarget.value === "only" ? "only" : "include")}>
+              <option value="include">Include these people</option><option value="only">Only these people</option>
+            </select></label>
+              {people.length > 0 ? <>{people.length > 8 && <input type="search" aria-label="Find a person" placeholder="Find a person" value={personQuery}
+                onChange={(event) => setPersonQuery(event.currentTarget.value)} />}
+                <div className="photo-search-people">{people.filter((name) => name.toLocaleLowerCase().includes(personQuery.toLocaleLowerCase())).map((name) => {
+                  const selected = pickedPeople.some(({ label }) => label.toLocaleLowerCase() === name.toLocaleLowerCase());
+                  return <label key={name}><input type="checkbox" checked={selected} disabled={!selected && facets.length >= 12} onChange={() => {
+                    setFacets((current) => selected ? current.filter(({ kind, label }) => kind !== "person" || label.toLocaleLowerCase() !== name.toLocaleLowerCase())
+                      : [...current, { kind: "person", label: name }]);
+                  }} /> {name}</label>;
+                })}</div></> : <small>People appear when your photos include names.</small>}
+              <button type="button" className="quiet" aria-expanded={showMap}
+                onClick={() => { if (filters.current) filters.current.open = false; setShowMap(!showMap); input.current?.focus({ preventScroll: true }); }}><MapPin size={17} aria-hidden="true" />{showMap ? "Close map" : "Search an area"}</button></>}
+            <label>Search by <select aria-label="Search by" value={description ? "visual" : "text"} onChange={(event) => {
+              setDescription(event.currentTarget.value === "visual" ? text.trim() || undefined : undefined);
+              if (filters.current) filters.current.open = false;
+            }}><option value="text">Photo details</option><option value="visual" disabled={!text.trim()}>Description</option></select></label>
+          </div></details>
         </div>
         {(facets.length > 0 || area) && <div className="photo-search-chips" aria-label="Applied photo filters">
           {facets.map((facet) => <button type="button" className="quiet" key={`${facet.kind}:${facet.label}`}
@@ -148,26 +166,19 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
             setArea(undefined); input.current?.focus({ preventScroll: true });
           }}>{area.label}<X size={14} aria-hidden="true" /></button>}
         </div>}
-        {showSuggestions && suggestions.length > 0 && !showMap && <div className="photo-search-chips" ref={suggestionList} aria-label="Search suggestions">
-          {suggestions.map((facet) => <button type="button" className="quiet" key={`${facet.kind}:${facet.label}`}
-            aria-label={`${names[facet.kind]} ${facet.label}`} disabled={facets.length >= 12} onClick={() => add(facet)}>
-            <small>{names[facet.kind]}</small>{facet.label}
-          </button>)}
-        </div>}
-        <div className="photo-actions photo-search-actions">
-          {!shared && <button ref={mapTrigger} type="button" className="quiet" aria-expanded={showMap}
-            onClick={() => setShowMap(!showMap)}><MapPin size={17} aria-hidden="true" />{showMap ? "Close map" : "Search an area"}</button>}
-          {text.trim() && <button type="button" className="quiet" aria-pressed={Boolean(description)} onClick={() => {
-            setDescription(description ? undefined : text.trim()); setShowSuggestions(false);
-          }}>{description ? "Search photo details" : "Find by description"}</button>}
-        </div>
+        {showSuggestions && text.trim() && suggestionsToShow.length > 0 && !showMap && <select ref={suggestionList} aria-label="Search suggestions" value=""
+          onChange={(event) => { const facet = suggestionsToShow[Number(event.currentTarget.value)]; if (facet) add(facet); }}>
+          <option value="" disabled>Suggestions</option>
+          {suggestionsToShow.map((facet, index) => <option key={`${facet.kind}:${facet.label}`} value={index} disabled={facets.length >= 12}>
+            {names[facet.kind]} · {facet.label}
+          </option>)}
+        </select>}
         {showMap && <PlacePicker purpose="area" centre={area?.value} useArea={(label, value) => {
-          setArea({ label, value }); setShowMap(false); mapTrigger.current?.focus({ preventScroll: true });
+          setArea({ label, value }); setShowMap(false); input.current?.focus({ preventScroll: true });
         }} />}
         {(active || feedback) && <p role="status">{pending ? "Searching photos…" : feedback || (visibleCount !== undefined &&
           (limited && visibleCount === 120 ? "Showing the 120 closest visual matches" :
             `${visibleCount.toLocaleString("en-AU")} ${visibleCount === 1 ? "matching photo" : "matching photos"}`))}</p>}
-      </div>}
     </div>
   </div>;
 }

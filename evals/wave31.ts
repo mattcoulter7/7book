@@ -240,24 +240,13 @@ async function verifyBoard(page: Page, fixture: Awaited<ReturnType<typeof seed>>
   await page.setViewportSize(widths(1440));
   await visit(page, url);
   await first.waitFor();
-  await page.locator('[data-board-view="compact"]').waitFor();
+  await page.locator('[data-board-view="expanded"]').waitFor();
   assert.deepEqual(await order(), fixture.memories);
   for (const width of process.argv.includes("--motion-only") ? [] : matrix) {
     await page.setViewportSize(widths(width));
     await first.locator("img").first().evaluate((image: HTMLImageElement) => image.decode());
     await noOverflow(page);
-    await shot(page, "compact-board-" + width);
-  }
-  await page.setViewportSize(widths(1440));
-  const expand = page.getByRole("button", { name: "Expand memory strips" });
-  await expand.click();
-  await page.locator(".board-rows").waitFor();
-  const collapse = page.getByRole("button", { name: "Show compact memory cards" });
-  assert.equal(await collapse.getAttribute("aria-pressed"), "true");
-  for (const width of process.argv.includes("--motion-only") ? [] : matrix) {
-    await page.setViewportSize(widths(width));
-    await noOverflow(page);
-    await shot(page, "expanded-board-" + width);
+    await shot(page, "memory-list-" + width);
   }
   await page.setViewportSize(widths(1440));
   await firstStrip.hover();
@@ -767,7 +756,7 @@ async function verifyTouch(browser: Awaited<ReturnType<typeof chromium.launch>>,
     assert.ok(await tile.evaluate((node) => node === document.activeElement));
 
     await visit(page, "/projects/" + fixture.project + "?view=memories");
-    await page.locator('[data-board-view="compact"]').waitFor();
+    await page.locator('[data-board-view="expanded"]').waitFor();
     const first = memory(page, fixture.memories[0]);
     const second = memory(page, fixture.memories[1]);
     await second.evaluate((node) => node.scrollIntoView({ block: "center" }));

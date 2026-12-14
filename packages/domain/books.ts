@@ -3,23 +3,25 @@ import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
+import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { distanceKm } from "@7book/clustering";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
 import { fontHashes } from "../../packages/book/fonts";
 import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
-import { lockProject, touchBook } from "./memories";
+import { lockProject, setBookPickTarget, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 
 type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder;
-  photo_fit: "fill" | "fit";
+  photo_fit: "fill" | "fit"; pick_count: number;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
 const focal = z.number().min(0).max(1);
 export const bookAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("photo_fit"), revision, fit: z.enum(["fill", "fit"]) }),
+  z.object({ op: z.literal("pick_count"), revision, count: z.number().int().min(1).max(7) }),
   z.object({ op: z.literal("map"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_cover"), revision, enabled: z.boolean() }),
   z.object({ op: z.literal("include_closing"), revision, enabled: z.boolean() }),
@@ -37,7 +39,7 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
 }
 
 async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count
     FROM project p WHERE id=$1 AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND p.archived_at IS NULL
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
@@ -150,6 +152,11 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       await touchBook(tx, project);
       return;
     }
+    if (data.op === "pick_count") {
+      await setBookPickTarget(tx, project, data.count);
+      await touchBook(tx, project);
+      return;
+    }
     if (data.op === "map" || data.op === "include_cover" || data.op === "include_closing") {
       await tx.query(`UPDATE project SET ${data.op}=$2 WHERE id=$1`, [project, data.enabled]);
       await touchBook(tx, project);
@@ -178,7 +185,11 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
-    const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion };
+    const { rows: transforms } = await tx.query<{ id: string; visual_transform: PhotoTransform }>(
+      "SELECT id,visual_transform FROM asset WHERE id=ANY($1::uuid[]) AND owner=$2 AND visual_transform IS NOT NULL",
+      [content.photos.map((photo) => photo.id), owner]);
+    const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion,
+      photoTransforms: Object.fromEntries(transforms.map(({ id, visual_transform }) => [id, visual_transform])) };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");
     const { rows: [snapshot] } = await tx.query<{ id: string }>(`INSERT INTO book_snapshot(project,owner,revision,content_hash,scene)
       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (project,content_hash) DO UPDATE SET content_hash=excluded.content_hash RETURNING id`,

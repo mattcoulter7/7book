@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -13,7 +14,8 @@ import { fontHashes } from "../../packages/book/fonts";
 import type { Scene } from "../../packages/book/types";
 
 type Job = { id: string; owner: string; snapshot: string; lease_token: string; attempt: number };
-type FrozenScene = Scene & { fontHashes: Record<string, string>; preprocessVersion: number };
+type FrozenScene = Scene & { fontHashes: Record<string, string>; preprocessVersion: number;
+  photoTransforms?: Record<string, import("@7book/contracts/photo-edit").PhotoTransform> };
 const stop = new AbortController();
 process.once("SIGINT", () => stop.abort());
 process.once("SIGTERM", () => stop.abort());
@@ -52,12 +54,15 @@ async function render(job: Job) {
     async function source(id: string) {
       const original = byId.get(id);
       if (!original) throw new Error("Snapshot image missing");
-      const prefix = `derivatives/${job.owner}/${id}/v${scene.preprocessVersion}`;
+      const transform = scene.photoTransforms?.[id];
+      const base = `derivatives/${job.owner}/${id}/v${scene.preprocessVersion}`;
+      const prefix = transform ? `${base}/snapshot-${createHash("sha256").update(JSON.stringify(transform)).digest("hex")}` : base;
       const key = prefix + "/print.jpg";
+      if (transform) await pool.query("INSERT INTO generated_print_photo(asset,storage_key) VALUES ($1,$2) ON CONFLICT DO NOTHING", [id, key]);
       if (!await headBlob(key)) {
         const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ original, prefix, operation: "print" }), signal: AbortSignal.timeout(120_000),
+          body: JSON.stringify({ original, prefix, operation: "print", transform }), signal: AbortSignal.timeout(120_000),
         });
         if (!response.ok || (await response.json()).key !== key) throw new Error("Print image preparation failed");
       }

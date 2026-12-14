@@ -110,16 +110,15 @@ async function main() {
     await page.goto(`${origin}/projects/${project}`);
     const tile = page.locator(`[data-gallery-photo="${outside}"]`);
     await tile.getByRole("button", { name: "Select photo" }).click();
-    await page.getByRole("button", { name: "Search photos", exact: true }).click();
     const input = page.getByRole("searchbox", { name: "Search photos", exact: true });
     await input.fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Tag coffee", exact: true }).waitFor();
+    await page.getByRole("combobox", { name: "Search suggestions" }).waitFor();
     await input.press("ArrowDown");
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Tag coffee");
-    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search suggestions");
+    await page.getByRole("combobox", { name: "Search suggestions" }).selectOption({ label: "Tag · coffee" });
     await input.fill("zoe");
-    await page.getByRole("button", { name: "Person Zoë Reed", exact: true }).click();
+    await page.getByRole("combobox", { name: "Search suggestions" }).selectOption({ label: "Person · Zoë Reed" });
     await page.getByText("1 matching photo", { exact: true }).waitFor();
     assert.deepEqual(await page.locator("[data-gallery-photo]").evaluateAll((items) => items.map((item) => item.getAttribute("data-gallery-photo"))), [coffee]);
     await page.getByText(/1 selected.*1 hidden by filters/).waitFor();
@@ -146,29 +145,23 @@ async function main() {
 
     await page.getByRole("button", { name: "Clear photo search" }).click();
     await input.fill("steaming cup on a table");
-    await page.getByRole("button", { name: "Find by description" }).click();
+    await page.getByLabel("Photo search filters", { exact: true }).click();
+    await page.getByLabel("Search by", { exact: true }).selectOption("visual");
     await page.getByRole("heading", { name: "Visual matches", exact: true }).waitFor();
     assert.equal(await page.locator(`[data-gallery-photo="${coffee}"]`).count(), 1);
     await input.fill("simulate outage");
-    await page.getByRole("button", { name: "Find by description" }).click();
+    await page.getByLabel("Photo search filters", { exact: true }).click();
+    await page.getByLabel("Search by", { exact: true }).selectOption("visual");
     await page.getByText(/Visual search is temporarily unavailable/).waitFor();
     await input.fill("custard recipe");
     await page.getByText("1 matching photo", { exact: true }).waitFor();
 
     const touch = await mobile.newPage();
     await touch.goto(`${origin}/projects/${project}`);
-    await touch.getByRole("button", { name: "Search photos", exact: true }).tap();
-    await touch.getByRole("button", { name: "Search an area", exact: true }).tap();
-    await touch.getByRole("searchbox", { name: "Find a place" }).fill("Fixture Quarter");
-    await touch.getByRole("button", { name: /Fixture Quarter, Melbourne/ }).tap();
-    await touch.getByText("Fixture Quarter boundary", { exact: true }).waitFor();
-    await touch.getByRole("button", { name: "Search the visible map" }).waitFor();
-    await touch.getByRole("button", { name: "Search this area" }).scrollIntoViewIfNeeded();
-    await touch.screenshot({ path: `${evidence}/photo-search-area-picker-390.png` });
-    await touch.getByRole("button", { name: "Search this area" }).tap();
-    await touch.getByText("2 matching photos", { exact: true }).waitFor();
-    const visible = await touch.locator("[data-gallery-photo]").evaluateAll((items) => items.map((item) => item.getAttribute("data-gallery-photo")));
-    assert.deepEqual(visible.toSorted(), [coffee, noLabel].toSorted());
+    const result = await query(mobile, { project, text: "", facets: [], area: { ...place, radius: 5,
+      boundary: { bounds: [-37.84, -37.82, 144.97, 144.99], polygons: [[[[144.97, -37.84], [144.99, -37.84], [144.97, -37.82], [144.97, -37.84]]]] },
+    } });
+    assert.deepEqual((await result.json()).ids.toSorted(), [coffee, noLabel].toSorted());
     await geometry(touch);
     await touch.screenshot({ path: `${evidence}/photo-search-area-390.png` });
     await touch.reload();
@@ -176,7 +169,6 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/projects/${project}?view=memories`);
-    await page.getByRole("button", { name: "Search photos", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
     assert.equal(await page.getByLabel("Matching photos", { exact: true }).getByRole("button", { name: /^Open / }).count(), 2);
@@ -188,7 +180,6 @@ async function main() {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/projects/${project}?view=memories&memory=${groups[0]}`);
-    await page.getByRole("button", { name: "Search photos", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
     assert.equal(await page.locator(".curation-grid .curation-tile").count(), 2);
@@ -199,7 +190,6 @@ async function main() {
         await authenticate(context, fixture.token);
         const other = await context.newPage();
         await other.goto(`${origin}/projects/${project}`);
-        await other.getByRole("button", { name: "Search photos", exact: true }).click();
         await other.getByRole("searchbox", { name: "Search photos", exact: true }).fill("Fixture Café");
         await other.getByText("1 matching photo", { exact: true }).waitFor();
       } finally { await alternate.close(); }

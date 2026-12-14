@@ -2,13 +2,17 @@ import { z } from "zod";
 import { BookError, id } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
+import { hosted } from "./credits";
 
 const email = z.string().trim().max(254).email().transform((value) => value.toLowerCase());
 const role = z.enum(["view", "edit"]);
+const query = z.string().trim().min(3).max(254);
 export type ShareRole = z.infer<typeof role>;
 export const sharingAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("find"), email }),
+  z.object({ op: z.literal("search"), query }),
   z.object({ op: z.literal("grant"), email, viewer: id, role: role.default("view") }),
+  z.object({ op: z.literal("grantMatch"), query, viewer: id, role }),
   z.object({ op: z.literal("role"), viewer: id, role }),
   z.object({ op: z.literal("revoke"), viewer: id }),
 ]);
@@ -39,6 +43,22 @@ export async function editSharing(owner: string, project: string, input: z.infer
     const quota = await tx.query(`INSERT INTO project_share_lookup(owner,day,count) VALUES ($1,(now() AT TIME ZONE 'UTC')::date,1)
       ON CONFLICT(owner,day) DO UPDATE SET count=project_share_lookup.count+1 WHERE project_share_lookup.count<60 RETURNING count`, [owner]);
     if (!quota.rowCount) throw new BookError("SHARE_LIMIT", "You’ve reached today’s search limit. Try again tomorrow.", 429);
+    if (input.op === "search" || input.op === "grantMatch") {
+      const { rows: matches } = await tx.query<Omit<Recipient, "role">>(`SELECT a.id,a.display_name AS name FROM app_profile a
+        WHERE a.id<>$1 AND a.enabled AND a.onboarded AND a.verified_email IS NOT NULL
+          AND ($3::uuid IS NULL OR a.id=$3)
+          AND (lower(a.verified_email)=lower($2) OR (NOT $4 AND position(lower($2) IN lower(a.display_name))>0
+            AND NOT EXISTS (SELECT 1 FROM app_profile other WHERE other.id<>a.id AND other.enabled AND other.onboarded
+              AND lower(other.display_name)=lower(a.display_name))))
+        ORDER BY (lower(a.verified_email)=lower($2)) DESC,a.display_name,a.id LIMIT 8`,
+      [owner, input.query, input.op === "grantMatch" ? input.viewer : null, hosted]);
+      if (input.op === "search") return { matches };
+      const [candidate] = matches;
+      if (!candidate) throw new BookError("SHARE_NOT_FOUND", "This account is no longer available. Search again.", 404);
+      await tx.query("INSERT INTO project_share(project,viewer,role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+        [project, candidate.id, input.role]);
+      return { candidate, recipients: (await members(tx, owner, project)).rows };
+    }
     const { rows } = await tx.query<Omit<Recipient, "role">>(`SELECT id,display_name AS name FROM app_profile
       WHERE enabled AND verified_email IS NOT NULL AND lower(verified_email)=$1 LIMIT 2`, [input.email]);
     const candidate = rows.length === 1 && rows[0].id !== owner ? rows[0] : null;

@@ -10,7 +10,9 @@ import { SignOut } from "./SignOut";
 import type { readActivity } from "@7book/domain/activity";
 
 type Item = Awaited<ReturnType<typeof readActivity>>[number];
-export function AppShell({ name, external, hosted, children }: { name: string; external: boolean; hosted: boolean; children: ReactNode }) {
+export function AppShell({ name, avatar, external, hosted, children }: {
+  name: string; avatar?: number; external: boolean; hosted: boolean; children: ReactNode;
+}) {
   const pathname = usePathname();
   const project = /^\/projects\/([a-f0-9-]{36})$/iu.exec(pathname)?.[1];
   const [activity, setActivity] = useState<Item[]>([]);
@@ -135,7 +137,7 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
       }}>
         <button ref={profileToggle} type="button" className="quiet profile-toggle" aria-expanded={profile}
           aria-controls={profile ? "profile-menu" : undefined} onClick={() => setProfile(!profile)}>
-          <span className="avatar" aria-hidden="true">{initials}</span><span>{name}</span> ▾
+          <span className="avatar" aria-hidden="true">{avatar ? <img src={`/api/profile/avatar?v=${avatar}`} alt="" /> : initials}</span><span>{name}</span> ▾
         </button>
         {profile && <div className="profile-menu" id="profile-menu">
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>

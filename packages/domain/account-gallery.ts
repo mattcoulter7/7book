@@ -3,6 +3,7 @@ import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
+import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
 import { editLibrary } from "./library";
@@ -102,15 +103,17 @@ export async function readAccountGallery(owner: string, project?: string, exclud
 export async function inspectAsset(owner: string, asset: string, project?: string) {
   const { rows: [row] } = await pool.query<{ name: string; width: number | null; height: number | null;
     raw: Record<string, unknown>; rating: Record<string, unknown> | null; projects: { id: string; title: string }[];
-    state: string; context_note: string; context_revision: number; note_printable: boolean; overrides: Record<string, unknown> | null }>(`SELECT
-      a.name,a.width,a.height,a.state,a.context_note,a.context_revision,a.note_printable,m.raw,r.result AS rating,scope.overrides,
+    state: string; context_note: string; context_revision: number; note_printable: boolean; overrides: Record<string, unknown> | null;
+    visual_revision: number; visual_transform: PhotoTransform | null }>(`SELECT
+      a.name,a.width,a.height,a.state,a.context_note,a.context_revision,a.note_printable,a.visual_revision,a.visual_transform,m.raw,r.result AS rating,scope.overrides,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',p.title)) FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
     LEFT JOIN project_asset scope ON scope.project=$3 AND scope.asset=a.id AND scope.owner=$1 AND scope.included
-    LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id AND result ? 'score'
+    LEFT JOIN asset_derivative analysis ON analysis.asset=a.id AND analysis.purpose='analysis' AND analysis.preprocess_version=$4
+    LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id AND input_checksum=analysis.checksum AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) r ON true
-    WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset, project ?? null]);
+    WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset, project ?? null, lock.preprocessingVersion]);
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;
   const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
@@ -143,6 +146,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
   z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
+    googlePlaceId: z.string().min(1).max(512).nullable().optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
   }).refine((value) => !(value.day && value.dateRange) && Object.keys(value).length > 0
     && (value.latitude === undefined) === (value.longitude === undefined)
@@ -151,6 +155,7 @@ export const galleryAction = z.discriminatedUnion("op", [
 
 type Correction = Record<string, unknown>;
 type PhotoChange = { asset: string; before: Correction; after: Correction };
+type CorrectPhotos = Extract<z.infer<typeof galleryAction>, { op: "correct" }>;
 
 async function lockPhotoCorrections(tx: Tx, owner: string, assets: string[], project: string | null) {
   if (project) await lockProject(tx, owner, project);
@@ -176,6 +181,19 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
     }
   }
   if (project) await touchBook(tx, project);
+}
+
+export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos) {
+  const assets = [...new Set(data.assets)].sort();
+  const project = data.project ?? null;
+  const current = await lockPhotoCorrections(tx, owner, assets, project);
+  const { day, dateRange, ...place } = data.fields;
+  const applied = day || dateRange ? { ...place, capture: null, day: day ?? null, dateRange: dateRange ?? null } : place;
+  const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
+  await writePhotoCorrections(tx, owner, project, photos);
+  const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",
+    [owner, project, JSON.stringify(photos)]);
+  return { change: record.id };
 }
 
 export async function updateGallery(owner: string, raw: unknown) {
@@ -228,16 +246,5 @@ export async function updateGallery(owner: string, raw: unknown) {
   if (data.op !== "correct") {
     return editLibrary(owner, data.project, { op: data.op, assets: data.assets });
   }
-  return transaction(async (tx) => {
-    const assets = [...new Set(data.assets)].sort();
-    const project = data.project ?? null;
-    const current = await lockPhotoCorrections(tx, owner, assets, project);
-    const { day, dateRange, ...place } = data.fields;
-    const applied = day || dateRange ? { ...place, capture: null, day: day ?? null, dateRange: dateRange ?? null } : place;
-    const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
-    await writePhotoCorrections(tx, owner, project, photos);
-    const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",
-      [owner, project, JSON.stringify(photos)]);
-    return { change: record.id };
-  });
+  return transaction((tx) => correctPhotos(tx, owner, data));
 }
