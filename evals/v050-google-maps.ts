@@ -3,59 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 import { pool } from "@7book/db";
 import { authenticate, origin, seed } from "./wave31-fixture";
-
-const providerScript = /^https:\/\/maps\.googleapis\.com\/maps\/api\/js\?/u;
-const sdk = `(() => {
-const maps = window.google.maps;
-const resolve = maps.__ib__;
-const spot = { lat: () => -37.83, lng: () => 144.98 };
-class Map {
-  constructor(element) {
-    this.element = element;
-    const fixture = document.createElement('button');
-    fixture.type = 'button';
-    fixture.textContent = 'Set test map pin';
-    fixture.style.cssText = 'margin: 100px auto; display: block';
-    fixture.onclick = () => this.click?.({ latLng: spot });
-    if (element.getAttribute('aria-label') !== 'Map with photo pins') element.appendChild(fixture);
-  }
-  addListener(kind, callback) { if (kind === 'click') this.click = callback; return { remove() {} }; }
-  setCenter() { window.googleMapMoved = true; }
-  setZoom() {}
-  getZoom() { return 12; }
-  fitBounds() {}
-  getCenter() { return spot; }
-}
-class Size { constructor(width,height) { this.width=width;this.height=height; } }
-class LatLngBounds { extend() {} }
-class Marker {
-  constructor(options) {
-    if (!options.map) return;
-    this.button = document.createElement('button');
-    this.button.type = 'button';
-    this.button.textContent = 'Photo pin';
-    this.button.style.cssText = 'margin: 100px auto; display: block';
-    options.map.element.append(this.button);
-  }
-  addListener(type, listener) { if (type === 'click' && this.button) this.button.onclick = listener; return { remove() {} }; }
-  setMap(map) { if (!map) this.button?.remove(); }
-  setPosition() {}
-}
-class Place {
-  static async searchByText(input) {
-    window.googlePlaceQuery = input;
-    return { places: [{ id: 'fixture-cafe', displayName: 'Fixture Google Café', formattedAddress: '24 Fixture Walk', location: spot, attributions: [] }] };
-  }
-}
-class Geocoder {
-  async geocode(input) {
-    window.googleGeocodeRequest = input;
-    return { results: [{ formatted_address: '24 Fixture Walk, Fixture Bay' }] };
-  }
-}
-maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder, LatLngBounds, Size });
-resolve();
-})();`;
+import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
 
 async function main() {
   const fixture = await seed();
@@ -64,7 +12,7 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await authenticate(context, fixture.token);
-    await context.route(providerScript, (route) => route.fulfill({ contentType: "text/javascript", body: sdk }));
+    await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body: googleMapsFixture() }));
     await context.route("**/api/map?lat=*", (route) => route.fulfill({ json: null }));
     await context.route("**/api/map?q=*", (route) => route.fulfill({ json: [
       { placeLabel: "Fixture Google Café", latitude: -37.831, longitude: 144.979 },
@@ -126,7 +74,7 @@ async function main() {
 
     const fallback = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await authenticate(fallback, fixture.token);
-    await fallback.route(providerScript, (route) => route.abort());
+    await fallback.route(googleMapsScript, (route) => route.abort());
     const offline = await fallback.newPage();
     await offline.goto(`${origin}/projects/${fixture.one}`);
     await offline.getByLabel("Photo search filters", { exact: true }).click();
