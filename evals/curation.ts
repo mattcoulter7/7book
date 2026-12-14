@@ -100,6 +100,8 @@ assert.equal((await pool.query("SELECT 1 FROM memory_asset WHERE project=$1 AND 
 
 const { rows: picks } = await pool.query<{ asset: string; storage_key: string }>(`SELECT s.asset,d.storage_key FROM selection_item s
   JOIN asset_derivative d ON d.asset=s.asset AND d.purpose='thumb' WHERE s.memory=$1 ORDER BY s.position`, [fixture.memories[0]]);
+await pool.query(`UPDATE project_asset SET overrides=overrides||jsonb_build_object('latitude',-37.83,'longitude',144.98)
+  WHERE project=$1 AND asset=ANY($2::uuid[])`, [fixture.project, picks.map(({ asset }) => asset)]);
 for (const { asset, storage_key } of picks) {
   const key = `derivatives/${owner}/${asset}/v1/thumb.jpg`;
   await mkdir(storagePath(`derivatives/${owner}/${asset}/v1`), { recursive: true });
@@ -112,7 +114,7 @@ const provider = createServer(async (request, response) => {
     const route = new URL(request.url!, "http://localhost");
     if (route.pathname === "/reverse" || route.pathname === "/search") {
       response.setHeader("Content-Type", "application/json");
-      const location = { lat: "0", lon: "0", display_name: "1 Fixture Walk, Fixture Bay", address: { town: "Fixture Bay" } };
+      const location = { lat: "-37.83", lon: "144.98", display_name: "1 Fixture Walk, Fixture Bay", address: { town: "Fixture Bay" } };
       response.end(JSON.stringify(route.pathname === "/reverse" ? location : [{ ...location, name: "The dunes", category: "natural", type: "dune" }]));
       return;
     }
