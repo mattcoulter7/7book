@@ -136,7 +136,8 @@ export type CalendarConnection = { owner: string; connection: string; refresh_se
 
 const accessTokens = new Map<string, { until: number; access: string }>();
 
-export async function calendarEvents(connection: CalendarConnection, from: number, to: number, signal?: AbortSignal) {
+export async function calendarEvents(connection: CalendarConnection, from: number, to: number, signal?: AbortSignal,
+  stillConnected?: () => Promise<boolean>) {
   try {
     let token = accessTokens.get(connection.connection);
     if (!token || token.until < Date.now()) {
@@ -152,6 +153,7 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
       fields: "nextPageToken,items(summary,location,status,start(dateTime,timeZone),end(dateTime,timeZone),attendees(self,responseStatus))" }).toString();
     const found: CalendarEvent[] = [];
     for (let page = 0; page < 3; page++) {
+      if (stillConnected && !await stillConnected()) return [];
       const response = await googleFetch(url, { signal, headers: { Authorization: `Bearer ${token.access}` } });
       if (!response.ok) throw new CalendarError(response.status);
       const { items, nextPageToken } = calendarPage.parse(await response.json());

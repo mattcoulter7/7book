@@ -63,7 +63,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   const window = calendarWindow(photo);
   if (!window) return null;
   if (!await activeTicket(ticket)) return null;
-  const events = calendarCandidates(await calendarEvents(ticket, window.from, window.to, signal), window, photo.localDateTime);
+  const events = calendarCandidates(await calendarEvents(ticket, window.from, window.to, signal, () => activeTicket(ticket)), window, photo.localDateTime);
   const chosen = events.length === 1 ? events[0] : events.find((event) => ticket.sign && sameVenue(event.location.split(",")[0], ticket.sign));
   if (!chosen) return null;
   if (!await activeTicket(ticket)) return null;
@@ -85,6 +85,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   if (!await activeTicket(ticket)) return null;
   if (!await takeCalendarBudget(ticket.owner)) throw new Error("Place matching will try again later.");
   const image = await buffer(await readBlob(ticket.image));
+  if (!await activeTicket(ticket)) return null;
   const proof = await corroborateCalendarPlace(image, { publicName, scene }, signal);
   if (proof === "contradiction") return null;
   const gpsMatches = Boolean(photo.place && window.explicit && distanceKm(photo.place, venue) <= .15);

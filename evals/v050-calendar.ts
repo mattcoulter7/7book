@@ -99,6 +99,8 @@ async function main() {
     await page.screenshot({ path: `${evidence}/calendar-place-suggestion.png` });
     await page.getByRole("button", { name: "Use this place" }).tap();
     await page.getByText(cafe, { exact: true }).waitFor();
+    await pool.query("UPDATE asset_metadata SET raw=raw||'{\"ExifIFD:DateTimeOriginal\":\"2025:06:02 12:00:00\"}'::jsonb WHERE asset=$1", [photos[0]]);
+    assert.equal((await pool.query("SELECT 1 FROM google_calendar_photo_place WHERE asset=$1", [photos[0]])).rowCount, 0);
     disconnectDuringLookup = true;
     await pool.query("DELETE FROM google_calendar_photo_place WHERE asset=$1 AND owner=$2", [photos[2], owner]);
     await processGoogleCalendarPlaces();
