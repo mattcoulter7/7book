@@ -223,6 +223,22 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
   const router = useRouter();
   const [panel, setPanel] = useState<"date" | "place" | null>(null);
   const [message, setMessage] = useState("");
+  const [googlePlace, setGooglePlace] = useState("");
+  useEffect(() => {
+    setGooglePlace("");
+    if (!memory.google_place_id) return;
+    const abort = new AbortController();
+    void (async () => {
+      const response = await fetch("/api/map", { signal: abort.signal });
+      if (!response.ok) return;
+      const { googleMapsBrowserKey } = await response.json();
+      if (!googleMapsBrowserKey || abort.signal.aborted) return;
+      const { googlePlaceLabel } = await import("../../google-place-map");
+      const label = await googlePlaceLabel(googleMapsBrowserKey, undefined, memory.google_place_id ?? undefined);
+      if (!abort.signal.aborted) setGooglePlace(label);
+    })().catch(() => {});
+    return () => abort.abort();
+  }, [memory.google_place_id]);
   async function save(fields: object) {
     const persist = (expected: number) => workspaceRequest(project, { type: "memory", memory: memory.id,
       input: { op: "story", fields: { revision: expected, ...fields } } });
@@ -231,7 +247,8 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
       catch (error) {
         if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
         const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
-        const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude"] as const : ["start_date", "end_date", "date_confirmed"] as const;
+        const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude", "google_place_id"] as const
+          : ["start_date", "end_date", "date_confirmed"] as const;
         if (keys.some((key) => latest.memory[key] !== memory[key])) throw error;
         await persist(latest.memory.revision);
       }
@@ -245,7 +262,8 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
       <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
         <CalendarDays size={16} /> {context.day || "Pick a day"}</button>
       <button type="button" className="quiet chip" aria-expanded={panel === "place"} onClick={() => setPanel(panel === "place" ? null : "place")}>
-        <MapPin size={16} /> {context.location || (context.inferred ? "Place from photos" : memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
+        <MapPin size={16} /> {googlePlace || context.location || (context.inferred ? "Place from photos" : memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
+      {googlePlace && <small translate="no">Google Maps</small>}
     </div>
     {panel === "date" && <form className="chip-panel" onSubmit={(event) => {
       event.preventDefault(); const values = new FormData(event.currentTarget);
@@ -264,8 +282,8 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
               {name} · {photos} {photos === 1 ? "photo" : "photos"}
             </button></li>] : [])}
       </ul>}
-      <PlacePicker initial={{ ...context.place, placeLabel: context.location }} save={(value) => void save({
-        location: value.placeLabel, locationConfirmed: true,
+      <PlacePicker initial={{ ...context.place, placeLabel: context.location, googlePlaceId: memory.google_place_id }} save={(value) => void save({
+        location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null,
         coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude },
       })} /></div>}
     {message && <p role="alert">{message}</p>}

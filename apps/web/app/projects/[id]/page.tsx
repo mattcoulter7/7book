@@ -8,7 +8,7 @@ import { editableProjectOwner, projectRecipients, sharedPhotos } from "@7book/do
 import { pool } from "@7book/db";
 import { listMemories, readMemory } from "@7book/domain/memories";
 import { readBoard } from "@7book/domain/board";
-import { readAccountGallery } from "@7book/domain/account-gallery";
+import { libraryImport, readAccountGallery } from "@7book/domain/account-gallery";
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
 import { getCreditBalance, hosted } from "@7book/domain/credits";
@@ -117,7 +117,7 @@ export default async function ProjectPage({ params, searchParams }: {
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
       memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} />}
-    {review && <PhotoReview project={project.id} initial={review} />}
+    {review && <PhotoReview project={project.id} library={await libraryImport(user.id)} initial={review} />}
     {standouts && gallery && book && <StandoutPhotos project={project.id} data={book}
       photos={gallery.photos.filter(({ member, score, thumbnail }) => !member && thumbnail && (score ?? 0) >= 80)
         .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))} />}

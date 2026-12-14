@@ -18,6 +18,24 @@ export const sharingAction = z.discriminatedUnion("op", [
 ]);
 
 export type Recipient = { id: string; name: string; role: ShareRole };
+export async function trackRecipientLookup(tx: Tx, owner: string) {
+  const quota = await tx.query(`INSERT INTO project_share_lookup(owner,day,count) VALUES ($1,(now() AT TIME ZONE 'UTC')::date,1)
+    ON CONFLICT(owner,day) DO UPDATE SET count=project_share_lookup.count+1 WHERE project_share_lookup.count<60 RETURNING count`, [owner]);
+  if (!quota.rowCount) throw new BookError("SHARE_LIMIT", "You’ve reached today’s search limit. Try again tomorrow.", 429);
+}
+
+export async function findShareProfiles(tx: Tx, owner: string, name: string, viewer?: string) {
+  const { rows } = await tx.query<Omit<Recipient, "role">>(`SELECT a.id,a.display_name AS name FROM app_profile a
+    WHERE a.id<>$1 AND a.enabled AND a.onboarded AND a.verified_email IS NOT NULL AND ($3::uuid IS NULL OR a.id=$3)
+      AND (lower(a.verified_email)=lower($2) AND NOT EXISTS (
+        SELECT 1 FROM app_profile other WHERE other.id<>a.id AND other.enabled AND lower(other.verified_email)=lower($2))
+        OR (NOT $4 AND NOT $5 AND position(lower($2) IN lower(a.display_name))>0
+        AND NOT EXISTS (SELECT 1 FROM app_profile other WHERE other.id<>a.id AND other.enabled AND other.onboarded
+          AND lower(other.display_name)=lower(a.display_name))))
+    ORDER BY (lower(a.verified_email)=lower($2)) DESC,a.display_name,a.id LIMIT 8`, [owner, name, viewer ?? null, hosted, email.safeParse(name).success]);
+  return rows;
+}
+
 const members = (tx: Pick<Tx, "query">, owner: string, project: string) => tx.query<Recipient>(`SELECT a.id,a.display_name AS name,s.role
   FROM project_share s JOIN project p ON p.id=s.project JOIN app_profile a ON a.id=s.viewer
   WHERE s.project=$2 AND p.owner=$1 AND NOT p.library_import AND p.archived_at IS NULL ORDER BY a.display_name,a.id`, [owner, project]);
@@ -40,18 +58,9 @@ export async function editSharing(owner: string, project: string, input: z.infer
       }
       return { recipients: (await members(tx, owner, project)).rows };
     }
-    const quota = await tx.query(`INSERT INTO project_share_lookup(owner,day,count) VALUES ($1,(now() AT TIME ZONE 'UTC')::date,1)
-      ON CONFLICT(owner,day) DO UPDATE SET count=project_share_lookup.count+1 WHERE project_share_lookup.count<60 RETURNING count`, [owner]);
-    if (!quota.rowCount) throw new BookError("SHARE_LIMIT", "You’ve reached today’s search limit. Try again tomorrow.", 429);
+    await trackRecipientLookup(tx, owner);
     if (input.op === "search" || input.op === "grantMatch") {
-      const { rows: matches } = await tx.query<Omit<Recipient, "role">>(`SELECT a.id,a.display_name AS name FROM app_profile a
-        WHERE a.id<>$1 AND a.enabled AND a.onboarded AND a.verified_email IS NOT NULL
-          AND ($3::uuid IS NULL OR a.id=$3)
-          AND (lower(a.verified_email)=lower($2) OR (NOT $4 AND position(lower($2) IN lower(a.display_name))>0
-            AND NOT EXISTS (SELECT 1 FROM app_profile other WHERE other.id<>a.id AND other.enabled AND other.onboarded
-              AND lower(other.display_name)=lower(a.display_name))))
-        ORDER BY (lower(a.verified_email)=lower($2)) DESC,a.display_name,a.id LIMIT 8`,
-      [owner, input.query, input.op === "grantMatch" ? input.viewer : null, hosted]);
+      const matches = await findShareProfiles(tx, owner, input.query, input.op === "grantMatch" ? input.viewer : undefined);
       if (input.op === "search") return { matches };
       const [candidate] = matches;
       if (!candidate) throw new BookError("SHARE_NOT_FOUND", "This account is no longer available. Search again.", 404);
@@ -74,18 +83,6 @@ export async function editableProjectOwner(tx: Pick<Tx, "query">, editor: string
     JOIN app_profile a ON a.id=p.owner AND a.enabled JOIN project_share s ON s.project=p.id AND s.viewer=$2 AND s.role='edit'
     WHERE p.id=$1 AND p.archived_at IS NULL AND NOT p.library_import`, [project, editor]);
   return book?.owner;
-}
-
-export async function editorPhotoKey(editor: string, asset: string, purpose: "thumb" | "preview") {
-  const { rows: [photo] } = await pool.query<{ key: string }>(`SELECT d.storage_key AS key FROM asset a
-    JOIN asset_derivative d ON d.asset=a.id AND d.purpose=$3 AND d.preprocess_version=$4
-    WHERE a.id=$2 AND a.state='ready' AND a.deleted_at IS NULL AND EXISTS (
-      SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND p.owner=a.owner
-      JOIN app_profile author ON author.id=p.owner AND author.enabled
-      JOIN project_share s ON s.project=p.id AND s.viewer=$1 AND s.role='edit'
-      WHERE pa.asset=a.id AND pa.owner=a.owner AND pa.included AND p.archived_at IS NULL AND NOT p.library_import)`,
-  [editor, asset, purpose, lock.preprocessingVersion]);
-  return photo?.key;
 }
 
 export async function sharedProjects(viewer: string) {

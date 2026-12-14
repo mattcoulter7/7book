@@ -23,6 +23,7 @@ export function ImageEdit({ asset, width, height, revision, edited, suggestedTur
 }) {
   const [crop, setCrop] = useState(fullCrop);
   const [turn, setTurn] = useState<number>(suggestedTurn ?? 0);
+  const [aspect, setAspect] = useState(width / height);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
   const stage = useRef<HTMLDivElement>(null);
@@ -70,9 +71,12 @@ export function ImageEdit({ asset, width, height, revision, edited, suggestedTur
   }
 
   return <section className="image-edit" aria-label="Crop and rotate photo" aria-busy={busy}>
-    <div className="image-edit-stage" ref={stage} style={{ "--photo-ratio": width / height } as React.CSSProperties}>
+    <div className="image-edit-stage" ref={stage} style={{ "--photo-ratio": aspect } as React.CSSProperties}>
       <img src={`/api/photos/${asset}/preview?v=${revision}`} alt="Photo being edited" draggable={false}
-        style={{ transform: `rotate(${turn}deg) scale(${turn % 180 ? Math.min(width / height, height / width) : 1})` }} />
+        onLoad={(event) => {
+          const image = event.currentTarget;
+          if (image.naturalWidth && image.naturalHeight) setAspect(image.naturalWidth / image.naturalHeight);
+        }} style={{ transform: `rotate(${turn}deg) scale(${turn % 180 ? Math.min(aspect, 1 / aspect) : 1})` }} />
       {!turn && <div className="crop-selection" style={{ left: crop.x * 100 + "%", top: crop.y * 100 + "%",
         width: crop.width * 100 + "%", height: crop.height * 100 + "%" }}>
         {handle("move", "Move crop")}

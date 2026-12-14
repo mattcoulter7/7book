@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookOpen, Check, Crop, Layers, Pin, Star } from "lucide-react";
+import { BookOpen, Check, Layers, Pin, Scan, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
 import { PhotoLightbox } from "../../PhotoLightbox";
 import { PhotoScore } from "../../PhotoScore";
+import { PhotoMap } from "../../PhotoMap";
 import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
@@ -236,10 +237,14 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>
       {!!photos.length && <PhotoSearch project={project} memory={memory.id} ready shared={collaborator} version={memory.revision}
         visibleCount={matches ? candidates.length : undefined} onChange={setMatches} />}
-      <SimilarityView assets={(searchPhotos ?? photos).map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
-        photos={(searchPhotos ?? photos).map(({ id, assessment, legacy }) => ({ id, member: memory.id,
-          score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
-        openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
+      <div className="photo-view-tools">
+        {!collaborator && <PhotoMap project={project} memory={memory.id} assets={(searchPhotos ?? photos).map(({ id }) => id)}
+          openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />}
+        <SimilarityView assets={(searchPhotos ?? photos).map(({ id }) => id)} inBook onFilter={setSimilarPhotos}
+          photos={(searchPhotos ?? photos).map(({ id, assessment, legacy }) => ({ id, member: memory.id,
+            score: assessment?.score ?? legacy?.score ?? null, keeper: selectedIds.has(id) }))}
+          openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />
+      </div>
       {editing.error && <div role="alert" className="photo-actions">
         {editing.error}<button className="quiet" onClick={editing.retry}>Try again</button><button className="quiet" onClick={editing.discard}>Discard local picks</button>
       </div>}
@@ -361,7 +366,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
           <button className="icon-button" aria-pressed={selection.hero === viewed.id} aria-label="Feature photo" title="Feature photo"
             onClick={() => change(selection.picks, viewed.id)}><Star size={21} /></button>
           {cropFrame && <button className="icon-button" aria-expanded={cropping === viewed.id} aria-label="Adjust book crop" title="Adjust book crop"
-            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Crop size={20} /></button>}
+            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Scan size={20} /></button>}
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}

@@ -173,7 +173,7 @@ try {
   await page.screenshot({ path: `${evidence}/share-desktop.png` });
   assert.equal((await guest.request.get(sharedPhoto)).status(), 200);
   assert.equal((await guest.request.head(victimPhoto)).status(), 404);
-  assert.equal((await guest.request.get(`${origin}/api/photos/${assets[0]}/preview`)).status(), 404);
+  assert.equal((await guest.request.get(`${origin}/api/photos/${assets[0]}/preview`)).status(), 200);
   const attack = await guest.request.post(`${origin}/api${projectPath}/workspace`, { headers: { origin }, data: { type: "sharing", input: { op: "find", email } } });
   assert.equal(attack.status(), 404);
   await shared.goto(origin + "/");

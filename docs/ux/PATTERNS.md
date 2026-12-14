@@ -24,6 +24,12 @@ Use sortable layout and collision detection with a visible drag overlay matching
 ## Activity and notifications
 
 Book review presents one photo or memory decision at a time, starting with suggestions the user can accept. Show one ranked candidate and its supporting clue, then move to another candidate after rejection. Missing details and print-resolution problems have a direct correction or replacement route. A warning uses the affected thumbnail and opens the memory with that photo in view. A photo moved into a memory can receive a place suggestion from its new neighbours.
+
+Each printed photo page belongs to one memory. Use ratings to size the photos and allow edge-to-edge images when the crop and resolution hold up. Keep placement and pagination in the shared preview and export layout. Use small location and trip captions. Memory titles identify the editable content in the workspace.
+
+Trips accept a dragged memory at the header or between its memories. Show the destination and insertion before release. Keyboard pickup uses Up and Down to reorder, Right to enter a trip, Left to leave it, and Enter to commit. A committed move supports undo.
+
+Photo sharing offers selected photos, the library, or photos of a linked person. Explain when the grant covers future photos. Book access grants access to the photos currently in that book. Check access again when a shared photo is requested. Keep private notes, unlinked People labels and exact camera locations out of a recipient’s photo library. Use the recipient’s linked profile to offer Me in People search, and let owners open a Google photo map from their gallery.
 Active processing uses a small nonmodal floating overlay or anchored activity indicator; expand to show actual queued/running/completed stages, meaningful errors, and batch totals. It must not cover active controls, block navigation, reset on page change or disappear while work remains. Use meaningful status text, indeterminate progress when provider is opaque, completed-step counts when exact. Never simulate timer progress or stall at a fixed invented percentage. Explicitly distinguish upload bytes from AI work. Automatic retries are backend responsibilities; if terminal failure requires action say what the customer can do. Background notifications are one canonical event rendered consistently in app and email, with safe security exceptions. Keep notification history reachable from account/app shell without clutter. Avoid exposing providers or queues.
 
 ## Import / archive / billing / onboarding

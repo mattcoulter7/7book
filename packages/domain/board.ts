@@ -61,7 +61,7 @@ const destination = z.discriminatedUnion("kind", [memoryDestination, newDestinat
 export const boardAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("move"), revision, request: id, from: id.nullable().optional(), assets: ids, target: destination, orderKey }),
   z.object({ op: z.literal("add"), revision, request: id, assets: ids, target: addDestination, orderKey }),
-  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable(), orderKey }),
+  z.object({ op: z.literal("order"), revision, request: id, memory: id, before: id.nullable(), trip: id.nullable().optional(), orderKey }),
   z.object({ op: z.literal("sort"), revision, request: id, order: memoryOrder }),
   z.object({ op: z.literal("regroupPreview"), revision }),
   z.object({ op: z.literal("regroup"), revision, planKey: z.string().regex(/^[a-f0-9]{64}$/u) }),
@@ -138,6 +138,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.protected, memory.automatic_picks ?? null]);
       await tx.query(`UPDATE memory m SET position=p.position,revision=revision+1 FROM jsonb_to_recordset($2::jsonb) p(id uuid,position integer)
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
+      if (before.parent) await tx.query("UPDATE memory SET trip=$3,trip_confirmed=$4,revision=revision+1 WHERE id=$1 AND project=$2",
+        [before.parent.id, project, before.parent.trip, before.parent.trip_confirmed]);
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);
@@ -177,6 +179,16 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     let target: string | null = null;
     if (action.op === "order") {
       if (!order.includes(action.memory)) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
+      if (action.trip !== undefined) {
+        const { rows: [parent] } = await tx.query<NonNullable<BoardBefore["parent"]>>(
+          "SELECT id,trip,trip_confirmed FROM memory WHERE project=$1 AND id=$2", [project, action.memory]);
+        if (action.trip && !(await tx.query("SELECT 1 FROM memory_trip WHERE project=$1 AND id=$2", [project, action.trip])).rowCount) {
+          throw new BookError("TRIP_NOT_FOUND", "That trip is unavailable.", 404);
+        }
+        before.parent = parent;
+        await tx.query("UPDATE memory SET trip=$3,trip_confirmed=true,revision=revision+1 WHERE project=$1 AND id=$2",
+          [project, action.memory, action.trip]);
+      }
       if (action.memory !== action.before) await positions(tx, project, positionBefore(order, action.memory, action.before));
     } else if (action.op !== "sort") {
       target = requested;

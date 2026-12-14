@@ -108,7 +108,7 @@ async function main() {
 
     await page.keyboard.press("Escape");
     await page.goto(origin + bookPath + "?view=book");
-    await page.getByLabel("Photos per spread").selectOption("2");
+    await page.getByLabel("Photos per memory").selectOption("2");
     await page.waitForFunction((url) => fetch(url).then((response) => response.json()).then((data) => data.memory.pick_count === 2),
       origin + endpoint + "?memory=" + memory);
     await page.goto(origin + memoryPath);

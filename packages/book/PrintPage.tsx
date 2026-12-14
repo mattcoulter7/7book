@@ -17,6 +17,7 @@ export function PrintPage({ page, source, fallback, id }: {
         onError={fallback ? (event) => { event.currentTarget.style.visibility = "hidden"; } : undefined}
         onLoad={fallback ? (event) => { event.currentTarget.style.visibility = ""; } : undefined} />
     </svg>)}
+    {page.overlays?.map((rect, index) => <rect key={index} x={rect.x} y={rect.y} width={rect.w} height={rect.h} fill={rect.fill} />)}
     {page.text.map((line, index) => <text key={index} x={line.x} y={line.y} fill={line.color ?? INK} fontSize={line.size}
       fontFamily={(line.font === "title" ? "'7book Title', 'Titan One'" : "'7book Body', 'DM Sans'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}
   </svg>;

@@ -1,6 +1,6 @@
 # 7book repository instructions — UX contract
 
-7book is a consumer photo-book SaaS, not an admin console. Photos are assets, memories are the editable content, and books are generated from memories. Preserve the single 7book style, playful chunky identity and up-to-seven distinct photos per two-page memory. Never expose infrastructure choices to ordinary customers.
+7book is a consumer photo-book SaaS, not an admin console. Photos are assets, memories are the editable content, and books are generated from memories. Preserve the single 7book style and playful chunky identity. Give each memory the pages its selected photos need. Each page belongs to one memory, with room for full-page photos and small place and trip captions. Never expose infrastructure choices to ordinary customers.
 
 ## Non-negotiable UX rules
 - Prefer direct manipulation: edit the displayed title, select photos on the photo, pick a place on a map, move objects by dragging them. Do not add a form, explicit save button, modal, inspector, dropdown or permanent control when an existing object can express the action safely.

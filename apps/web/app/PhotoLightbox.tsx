@@ -138,7 +138,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
 
   return <dialog ref={dialog} className="lightbox" aria-label="Photo viewer" onCancel={(event) => {
     event.preventDefault();
-    if (panel && !saving) dismissPanel(); else navigate(close);
+    if (editingImage) setImageEdit(undefined);
+    else if (panel && !saving) dismissPanel(); else navigate(close);
   }}
     onClick={(event) => { if (event.target === event.currentTarget) navigate(close); }} onKeyDown={(event) => {
       if (event.key === "Escape" && panel) {
@@ -147,7 +148,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         if (!saving) dismissPanel();
         return;
       }
-      if (panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
+      if (editingImage || panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
       if (event.key === "ArrowLeft" && previous) { event.preventDefault(); navigate(previous); }
       if (event.key === "ArrowRight" && next) { event.preventDefault(); navigate(next); }
     }}>
@@ -184,7 +185,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <strong>{grade}/100</strong>
         </div>}
       </div>
-      <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
+      {!editingImage && <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
         {!collaborator && available && detail?.width && detail.height && !frameContent && <button className="icon-button" type="button"
           aria-label="Crop and rotate photo" title="Crop and rotate photo" aria-pressed={Boolean(editingImage)} onClick={() => {
             setPanel(null);
@@ -198,7 +199,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             }}><Icon size={20} /></button>)}
         {actions}
         {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
-      </div>
+      </div>}
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
           type="button" disabled={saving} onClick={dismissPanel}><X size={18} /></button>
@@ -234,10 +235,12 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           const values = new FormData(event.currentTarget);
           const start = String(values.get("day"));
           const end = String(values.get("end") ?? "");
+          const time = String(values.get("time") ?? "");
           if (end && end < start) { setIssue("Choose an end date on or after the first date."); return; }
-          void correct(end && end !== start ? { dateRange: { start, end } } : { day: start });
+          void correct(end && end !== start ? { dateRange: { start, end } } : time ? { capture: start + "T" + time + ":00" } : { day: start });
         }}>
           <label>Capture date<input name="day" type="date" defaultValue={day ?? metadata?.dateRange?.start} required /></label>
+          <label>Time at the photo’s location (optional)<input name="time" type="time" defaultValue={metadata?.localDateTime?.slice(11, 16)} /></label>
           <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>
           <button disabled={saving}>Save date</button>
         </form>}

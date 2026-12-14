@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Star, Trash2, X } from "lucide-react";
+import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Share2, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { emptySelection, extendGroupSelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
+import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
 import { PhotoScore } from "./PhotoScore";
+import { PhotoAccessControls } from "./PhotoAccessControls";
+import { PhotoMap } from "./PhotoMap";
 import { PhotoSearch, type PhotoMatches } from "./PhotoSearch";
 import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
@@ -48,7 +51,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [membership, setMembership] = useState("");
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [targetBook, setTargetBook] = useState(project ?? "");
-  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | "reassess" | null>(null);
+  const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | "reassess" | "share" | null>(null);
+  const [removal, setRemoval] = useState<Awaited<ReturnType<typeof photoRemovalImpact>> | null>();
   const [inspecting, setInspecting] = useState<string | null>(initialPhoto ?? null);
   useEffect(() => { setInspecting(initialPhoto ?? null); }, [initialPhoto]);
   const [reviewing, setReviewing] = useState(false);
@@ -123,6 +127,19 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [consumed]);
 
   const allSelected = useMemo(() => selectedIds(selection), [selection]);
+  useEffect(() => {
+    if (action !== "remove" && action !== "trash") return;
+    const controller = new AbortController();
+    setRemoval(undefined);
+    void fetch("/api/library", { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "removalImpact", project: action === "remove" ? project : undefined, assets: [...allSelected] }) })
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        const impact = await response.json();
+        if (!controller.signal.aborted) setRemoval(impact);
+      }).catch(() => { if (!controller.signal.aborted) setRemoval(null); });
+    return () => controller.abort();
+  }, [action, allSelected, project]);
   const selecting = allSelected.size > 0;
   useEffect(() => {
     const present = new Set(gallery.photos.map(({ id }) => id));
@@ -304,8 +321,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       finally { setBusy(false); }
     }}>{undo.op === "undoTrash" ? "Restore to library" : "Undo"}</button>}</p>}
     {error && <p role="alert">{error}</p>}
-    <SimilarityView assets={similarityAssets} photos={filtered} inBook={Boolean(project && !reuse)}
-      onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
+    <div className="photo-view-tools">
+      {!reuse && <PhotoMap project={project} assets={filtered.map(({ id }) => id)}
+        openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />}
+      <SimilarityView assets={similarityAssets} photos={filtered} inBook={Boolean(project && !reuse)}
+        onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
+    </div>
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;
@@ -412,6 +433,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         : (!project || reuse) && <button className="icon-button" type="button" aria-label="Add to book" title="Add to book" disabled={busy} onClick={(event) => openAction("attach", event)}><BookPlus size={20} /></button>}
       {project && !reuse && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" disabled={busy} onClick={(event) => openAction("remove", event)}><Trash2 size={19} /></button>}
       {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" disabled={busy} onClick={(event) => openAction("trash", event)}><Trash2 size={19} /></button>}
+      {!reuse && <button className="icon-button" type="button" aria-label="Share selected photos" title="Share selected photos" disabled={busy}
+        onClick={(event) => openAction("share", event)}><Share2 size={18} /></button>}
       <button className="icon-button" type="button" aria-label="Set date" title="Set date" disabled={busy} onClick={(event) => openAction("date", event)}><CalendarDays size={20} /></button>
       <button className="icon-button" type="button" aria-label="Set place" title="Set place" disabled={busy} onClick={(event) => openAction("place", event)}><MapPin size={20} /></button>
       {!reuse && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
@@ -419,6 +442,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     </div>}
     {action && selecting && <div ref={actionPanel} tabIndex={-1} className="panel gallery-action" role="dialog" aria-label="Change selected photos">
       {hidden > 0 && <p>This applies to all {allSelected.size} selected photos, including {hidden} hidden by filters.</p>}
+      {action === "share" && <PhotoAccessControls selection={[...allSelected]} />}
       {action === "attach" && <>
         {!project && <div className="photo-actions">{books.map((book) => <button className="quiet" key={book.id} aria-pressed={targetBook === book.id}
           onClick={() => setTargetBook(book.id)}>{book.title}</button>)}</div>}
@@ -427,11 +451,22 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       </>}
       {action === "remove" && <>
         <p>These photos will leave this book, including any spreads and the cover that use them. Empty memories will be deleted. The photos stay in All photos.</p>
-        <button disabled={busy} onClick={() => void apply("remove", { project })}>Remove {allSelected.size} {allSelected.size === 1 ? "photo" : "photos"} from this book</button>
       </>}
       {action === "trash" && <>
         <p>These photos will be removed from your library and books. Empty memories will be deleted. For 30 days you can restore the photos to your library from Recently removed.</p>
-        <button disabled={busy} onClick={() => void apply("trash", {})}>Remove selected photos</button>
+      </>}
+      {(action === "remove" || action === "trash") && <>
+        {removal === undefined && <small role="status">Checking affected books…</small>}
+        {removal === null && <small>Book details are temporarily unavailable.</small>}
+        {!!removal?.books.length && <ul className="removal-impact">{removal.books.map((book, index) => <li key={index}>
+          <strong>{book.book}</strong>
+          {book.cover && <small>Cover photo will be reset</small>}
+          {!!book.memories.length && <small>Memories affected · {book.memories.join(", ")}</small>}
+          {!!book.empty.length && <small>Memories deleted · {book.empty.join(", ")}</small>}
+        </li>)}</ul>}
+        <button disabled={busy || removal === undefined} onClick={() => void apply(action, action === "remove" ? { project } : {})}>
+          {action === "trash" ? "Remove selected photos" : `Remove ${allSelected.size} ${allSelected.size === 1 ? "photo" : "photos"} from this book`}
+        </button>
       </>}
       {action === "reassess" && <>
         <p>7book will assess these photos again. Previous assessments stay visible until the new ones are ready. This uses no photo credits.</p>

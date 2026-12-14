@@ -30,6 +30,7 @@ export const memoryInput = z.object({
   title: bounded(70).optional(),
   description: bounded(600).optional(),
   location: bounded(100).optional(),
+  googlePlaceId: z.string().min(1).max(512).nullable().optional(),
   locationConfirmed: z.boolean().optional(),
   coordinates: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).nullable().optional(),
   startDate: z.iso.date().nullable().optional(),

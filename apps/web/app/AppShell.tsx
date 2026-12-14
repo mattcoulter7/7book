@@ -32,6 +32,25 @@ export function AppShell({ name, avatar, external, hosted, children }: {
   useEffect(() => {
     try { setDismissed(JSON.parse(sessionStorage.getItem(dismissKey) ?? "[]")); } catch {}
   }, []);
+  useEffect(() => {
+    let last = 0;
+    const renew = () => {
+      if (document.hidden || Date.now() - last < 12 * 60 * 60_000) return;
+      last = Date.now();
+      void fetch("/api/auth/get-session", { cache: "no-store" }).then((response) => {
+        if (!response.ok) last = 0;
+      }).catch(() => { last = 0; });
+    };
+    renew();
+    document.addEventListener("visibilitychange", renew);
+    window.addEventListener("online", renew);
+    const timer = window.setInterval(renew, 60 * 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", renew);
+      window.removeEventListener("online", renew);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const stream = new EventSource("/api/activity?stream=1");

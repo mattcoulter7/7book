@@ -8,6 +8,7 @@ export async function POST(request: Request) {
   try {
     requireOrigin(request);
     const user = await requireAccount(request.headers);
+    if (!user.onboarded) throw new BookError("PROFILE_REQUIRED", "Complete your profile to search photos.", 403);
     const reader = request.body?.getReader();
     if (!reader) return Response.json({ message: "Enter a photo search." }, { status: 400, headers });
     const decoder = new TextDecoder();

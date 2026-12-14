@@ -3,7 +3,7 @@ import { BookError, id, revision } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { bookAction, editBook } from "@7book/domain/books";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
-import { assignPhotos, editMemory, editMemorySchema, readMemory, substituteStandout } from "@7book/domain/memories";
+import { assignPhotos, editMemory, editMemorySchema, readMemory, readReplacement, replacePrintPhoto, substituteStandout } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
 import { getProject } from "@7book/domain/projects";
 import { editStory, regenerateNames, storyAction } from "@7book/domain/stories";
@@ -26,6 +26,7 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
   z.object({ type: z.literal("review"), input: reviewDecision }),
   z.object({ type: z.literal("standout"), input: z.object({ revision, asset: id, memory: id, replace: id }) }),
+  z.object({ type: z.literal("replacePhoto"), input: z.object({ revision, transfer: id, asset: id }) }),
   z.object({ type: z.literal("textFit"), memory: id, input: z.object({
     title: z.string().max(1120), description: z.string().max(9600), location: z.string().max(1600),
     start: z.iso.date().nullable(), end: z.iso.date().nullable(), picks: z.number().int().min(0).max(7),
@@ -46,6 +47,10 @@ export async function GET(request: Request, { params }: Context) {
     const project = id.parse((await params).id);
     const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
+    if (query.has("replacement")) {
+      if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      return Response.json(await readReplacement(user.id, id.parse(query.get("replacement"))), { headers: { "cache-control": "private, no-store" } });
+    }
     if (query.has("review")) {
       const after = id.optional().parse(query.get("after") ?? undefined);
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
@@ -82,6 +87,10 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "replacePhoto") {
+      await replacePrintPhoto(user.id, project, data.input);
+      return Response.json({ saved: true });
+    }
     if (data.type === "standout") {
       await substituteStandout(user.id, project, data.input);
       return Response.json({ saved: true });

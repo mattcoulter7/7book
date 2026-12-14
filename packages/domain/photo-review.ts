@@ -11,16 +11,17 @@ import { correctPhotos } from "./account-gallery";
 import { editMemory, lockProject, touchBook } from "./memories";
 import { calendarApplies } from "./memory-order";
 import { editPhoto } from "./photo-edit";
+import { readBook } from "./books";
 
 const dayMs = 86_400_000;
 type Place = { latitude: number; longitude: number };
 type ReviewChange = { kind: "place"; value: Place & { placeLabel: string } | { placeLabel: string } }
-  | { kind: "date"; value: { day: string } }
+  | { kind: "date"; value: { day: string } | { capture: string } }
   | { kind: "rotation"; value: { revision: number; turn: 90 | 180 | 270 } }
   | { kind: "move"; value: { memory: string } }
   | { kind: "exception"; value: { reason: string } };
 export type ReviewCard = { key: string; asset: string; title: string; evidence: string; anchor: string | null;
-  change: ReviewChange; alternatives: number; thumbnail: boolean; memory: string | null };
+  change: ReviewChange; alternatives: number; thumbnail: boolean; memory: string | null; repairable?: boolean };
 
 type Row = {
   asset: string; state: string; thumb: boolean; raw: RawMetadata; overrides: RawMetadata; memory: string | null;
@@ -28,10 +29,12 @@ type Row = {
   rating: Record<string, unknown> | null; vector: string | null; calendar: string | null; calendar_state: string | null;
   calendar_latitude: number | null; calendar_longitude: number | null; dismissals: string[];
   visual_revision: number;
+  original_missing: boolean;
+  picked: boolean;
 };
 
 async function candidates(db: Tx | typeof pool, owner: string, project: string) {
-  const { rows } = await db.query<Row>(`SELECT pa.asset,a.state,a.visual_revision,thumb.asset IS NOT NULL AS thumb,
+  const { rows } = await db.query<Row>(`SELECT pa.asset,a.state,a.visual_revision,a.original_missing,selected.asset IS NOT NULL AS picked,thumb.asset IS NOT NULL AS thumb,
     coalesce(md.raw,'{}') AS raw,pa.overrides,ma.memory,m.trip,m.title AS memory_title,
     CASE WHEN m.location_confirmed THEN m.location ELSE '' END AS location,
     CASE WHEN m.location_confirmed THEN m.latitude END AS latitude,
@@ -44,6 +47,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
     LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN memory_asset ma ON ma.asset=a.id AND ma.project=p.id
     LEFT JOIN memory m ON m.id=ma.memory
+    LEFT JOIN selection_item selected ON selected.memory=m.id AND selected.asset=a.id
     LEFT JOIN asset_derivative thumb ON thumb.asset=a.id AND thumb.purpose='thumb' AND thumb.preprocess_version=$3
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$3
     LEFT JOIN asset_embedding e ON e.asset=a.id AND e.space=$4 AND e.preprocess_version=$3 AND e.input_checksum=d.checksum
@@ -77,7 +81,8 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
       if (photo.dismissals.includes(key)) return;
       const existing = proposals.findIndex((item) => item.key === key);
       if (existing >= 0 && proposals[existing].confidence >= confidence) return;
-      const card = { key, asset, title, evidence, anchor, change, confidence, alternatives: 0, thumbnail: photo.thumb, memory };
+      const card = { key, asset, title, evidence, anchor, change, confidence, alternatives: 0, thumbnail: photo.thumb, memory,
+        repairable: change.kind === "exception" && photo.original_missing && photo.picked };
       if (existing >= 0) proposals[existing] = card;
       else proposals.push(card);
     };
@@ -119,6 +124,12 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
           add(.73, { kind: "date", value: { day: peer.metadata.localDate } }, "Use this capture date",
             "These photos look nearly identical and their recorded dates disagree.", peer.asset);
         }
+        if (closeness >= .97 && peer.metadata.localDateTime && !peer.metadata.dateConflict
+          && metadata.dateSource !== "Your correction" && peer.metadata.localDateTime !== metadata.localDateTime
+          && peer.metadata.variantKeys.some((key) => metadata.variantKeys.includes(key))) {
+          add(.91, { kind: "date", value: { capture: peer.metadata.localDateTime } }, "Use this capture time",
+            "Another version of this photo has this capture time.", peer.asset);
+        }
       }
       if ((!metadata.localDate || metadata.dateConflict) && !metadata.dateRange) {
         for (const peer of peers) {
@@ -139,11 +150,12 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
         }
       }
     }
-    const reason = photo.state === "failed" ? "This photo could not be opened"
+    const reason = photo.original_missing ? "Full-size photo unavailable" : photo.state === "failed" ? "This photo could not be opened"
       : photo.state !== "ready" ? "" : metadata.dateConflict ? "Capture dates disagree"
       : metadata.placeConflict ? "Photo locations disagree" : !metadata.localDate && !metadata.dateRange ? "Capture date unknown"
       : !metadata.place && !metadata.label && metadata.placeSource !== "Your correction" ? "Place unknown" : "";
-    if (reason) add(0, { kind: "exception", value: { reason } }, reason, "Open the photo to review its details.");
+    if (reason) add(0, { kind: "exception", value: { reason } }, reason, photo.original_missing && photo.picked
+      ? "The preview is still available. Upload the full-size version to use it in this book." : "Open the photo to review its details.");
     const alternatives = Map.groupBy(proposals, ({ change }) => change.kind);
     cards.push(...proposals.map((item) => ({ ...item, alternatives: (alternatives.get(item.change.kind)?.length ?? 1) - 1 })));
   }
@@ -154,7 +166,20 @@ export async function photoReview(owner: string, project: string, after?: string
   const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const all = await candidates(pool, owner, project);
+  const [all, print] = await Promise.all([candidates(pool, owner, project), readBook(owner, project)]);
+  const reported = new Set<string>();
+  for (const warning of print?.warnings.sort((left, right) => left.ppi - right.ppi) ?? []) {
+    if (reported.has(warning.asset)) continue;
+    reported.add(warning.asset);
+    const reason = "Low print resolution";
+    all.push({ key: createHash("sha256").update(reason + warning.asset).digest("hex"), asset: warning.asset,
+      title: reason, evidence: `This photo prints at ${warning.ppi} PPI after cropping. The print target is 300 PPI.`,
+      change: { kind: "exception", value: { reason } }, thumbnail: true, anchor: null, repairable: true,
+      alternatives: 0, confidence: 0, memory: print?.photos.find(({ id }) => id === warning.asset)?.memory ?? null });
+  }
+  const rank = (item: ReviewCard & { confidence: number }) => item.confidence ? 10 + item.confidence
+    : item.title === "Full-size photo unavailable" ? 2 : item.title === "Low print resolution" ? 1 : 0;
+  all.sort((left, right) => rank(right) - rank(left));
   const assets = [...new Set(all.map(({ asset }) => asset))];
   const remaining = new Set(assets.slice(after ? assets.indexOf(after) + 1 : 0));
   const cards = all.filter(({ asset }) => remaining.has(asset));

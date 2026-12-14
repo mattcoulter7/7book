@@ -14,14 +14,14 @@ const memory: Story = {
   dates: "16 January 2025", location: "São Paulo", accent: 2, hero: "1", coordinates: null, photos,
 };
 
-test("all photo counts retain two facing pages with measured text clear of photos", () => {
+test("photo counts paginate in order with compact place captions and bounded crops", () => {
   for (let count = 1; count <= 7; count++) {
     const spread = layoutMemory({ ...memory, photos: photos.slice(0, count) }, 2, true);
-    assert.deepEqual(spread.map((page) => page.side), ["left", "right"]);
+    assert.deepEqual(spread.map((page) => page.side), spread.map((_, index) => index % 2 ? "right" : "left"));
     assert.equal(new Set(spread.flatMap((page) => page.frames.map((item) => item.asset))).size, count);
     const text = spread[0].text.flatMap((row) => row.bounds ? [row.bounds] : []);
     for (const [index, box] of text.entries()) {
-      assert.ok(box.y >= (index ? text[index - 1].y + text[index - 1].h : 48));
+      assert.ok(box.y >= (index ? text[index - 1].y + text[index - 1].h : 20));
       assert.ok(box.y + box.h < Math.min(576, ...spread[0].frames.map((frame) => frame.y)));
     }
     for (const frame of spread.flatMap((page) => page.frames)) {
@@ -29,13 +29,14 @@ test("all photo counts retain two facing pages with measured text clear of photo
       assert.ok(frame.crop.x + frame.crop.w <= frame.width + 1e-8 && frame.crop.y + frame.crop.h <= frame.height + 1e-8);
     }
   }
-  assert.throws(() => layoutMemory({ ...memory, title: "A long title ".repeat(90) }, 2, true), { code: "TEXT_OVERFLOW" });
+  const title = "A long title ".repeat(90);
+  assert.ok(layoutMemory({ ...memory, title }, 2, true).every((page) => page.text.every(({ text }) => !text.includes("A long title"))));
 });
 
 test("trip names and short notes appear on the relevant spread outside the photo frames", () => {
   const spread = layoutMemory({ ...memory, chapter: "Trip to Daylesford",
     description: "An old description", photos: [{ ...photos[0], note: "A little detail by the lake" }], hero: photos[0].id }, 2, true);
-  assert.ok(spread[0].text.some(({ text }) => text === "Trip to Daylesford"));
+  assert.ok(spread[0].text.some(({ text }) => text.startsWith("Trip to Daylesford")));
   assert.ok(!spread.flatMap(({ text }) => text).some(({ text }) => text.includes("old description")));
   const note = spread[0].text.find(({ text }) => text === "A little detail by the lake");
   assert.ok(note?.bounds && note.bounds.y > spread[0].frames[0].y + spread[0].frames[0].h);
@@ -50,29 +51,45 @@ test("adding the offline map preserves memory parity and the cover uses the high
   const mapped = layoutBook("À la mer", 1, [memory], true, true, cover);
   assert.deepEqual([mapped.width, mapped.height], [720, 576]);
   assert.equal(mapped.pages.length, normal.pages.length + 2);
-  assert.deepEqual(mapped.pages.filter((page) => page.memory).map((page) => page.side), ["left", "right"]);
+  assert.deepEqual(mapped.pages.filter((page) => page.memory).map((page) => page.side),
+    normal.pages.filter((page) => page.memory).map((page) => page.side));
   assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
 });
 
-test("the featured photo stays with the story and two portrait picks share the collage width", () => {
+test("strong photos can fill several pages and each page holds a single memory", () => {
+  const strong = Array.from({ length: 4 }, (_, id) => ({ ...photos[0], id: "strong-" + id, score: 94 }));
+  const low = { ...photos[0], id: "low", score: 35 };
+  const scene = layoutBook("A close look", 1, [
+    { ...memory, photos: strong },
+    { ...memory, id: "second", photos: [low] },
+  ], false, false, undefined, undefined, { cover: false, closing: false });
+  assert.equal(scene.pages.length, 5);
+  assert.deepEqual(scene.pages.map(({ memory }) => memory), ["memory", "memory", "memory", "memory", "second"]);
+  for (const { frames: [frame] } of scene.pages.slice(0, strong.length)) {
+    assert.deepEqual([frame.x, frame.y, frame.w, frame.h], [0, 0, 720, 576]);
+  }
+  assert.ok(scene.pages[4].frames[0].w * scene.pages[4].frames[0].h < 720 * 576 * .6);
+  assert.ok(scene.pages.flatMap(({ text }) => text).every(({ size }) => size <= 11));
+});
+
+test("collages give compatible strong photos more room and fitting preserves pixels", () => {
   const photoSet = [photos[0], photos[1], { ...photos[1], id: "another-portrait", width: 1000, height: 2000 }];
   const story = { ...memory, hero: photos[0].id, photos: photoSet };
-  const [text, collage] = layoutMemory(story, 2);
-  assert.deepEqual(text.frames.map(({ asset }) => asset), [photos[0].id]);
-  assert.equal(collage.frames[0].y, collage.frames[1].y);
-  assert.ok(collage.frames[0].x + collage.frames[0].w < collage.frames[1].x);
-  const fill = collage.frames[0];
-  assert.ok(fill.crop.w < fill.width || fill.crop.h < fill.height);
-  const [, fitted] = layoutMemory({ ...story, photoFit: "fit" }, 2);
+  const [collage] = layoutMemory(story, 2);
+  assert.equal(collage.frames.length, 3);
+  assert.ok(collage.frames.some((frame) => frame.crop.w < frame.width || frame.crop.h < frame.height));
+  const [fitted] = layoutMemory({ ...story, photoFit: "fit" }, 2);
   assert.ok(fitted.frames.every((frame) => Math.abs(frame.crop.w - frame.width) < .01 && Math.abs(frame.crop.h - frame.height) < .01));
+  const [weighted] = layoutMemory({ ...story, photos: [{ ...photos[0], score: 85 }, { ...photos[0], id: "low-rated", score: 35 }] }, 2);
+  assert.ok(weighted.frames[0].w * weighted.frames[0].h > weighted.frames[1].w * weighted.frames[1].h);
 });
 
 test("cover and closing can be excluded independently without breaking facing spreads", () => {
   for (const cover of [true, false]) for (const closing of [true, false]) for (const map of [true, false]) {
     const { pages } = layoutBook("Our photos", 1, [memory], map, true, photos[0], undefined, { cover, closing });
-    assert.equal(pages.length, Number(cover) + Number(closing) + Number(map) * 2 + 2);
+    assert.equal(pages.length, Number(cover) + Number(closing) + Number(map) * 2 + layoutMemory(memory, 2).length);
     assert.deepEqual(pages.map((page) => page.number), pages.map((_, index) => index + 1));
-    assert.deepEqual(pages.filter((page) => page.memory).map((page) => page.side), ["left", "right"]);
+    assert.ok(pages.every((page, index) => !index || page.side !== pages[index - 1].side));
     assert.equal(pages[0].side, cover ? "right" : "left");
     assert.equal(pages.at(-1)?.label === "Closing", closing);
   }

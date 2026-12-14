@@ -16,6 +16,7 @@ const sheet = (page?: Page, id?: string, sharedSource?: (asset: string) => strin
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
+const spreadLabel = (pages: Page[]) => [...new Set(pages.map((page) => page.label === "Title" ? "Cover" : page.label))].join(" · ");
 
 function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: Page; back?: Page; sharedSource?: (asset: string) => string }) {
   const id = useId();
@@ -83,6 +84,8 @@ export function BookPages({ pages, requested, memory, project, zoom, shared }: {
   useEffect(() => { setTurn(null); }, [zoom]);
 
   const page = spread?.[0];
+  const focusedPage = spread?.find((item) => item.number === number) ?? page;
+  const memoryPages = [...new Map((spread ?? []).filter(({ memory }) => memory).map((item) => [item.memory, item])).values()];
   const pageUrl = (value: number, enlarged = zoom) =>
     `/projects/${project}?view=book&page=${value}${enlarged ? "&zoom=1" : ""}#book-pages`;
   function closeZoom() {
@@ -150,8 +153,8 @@ export function BookPages({ pages, requested, memory, project, zoom, shared }: {
   const offset = center(spread) + (turn?.progress ?? 0) * (center(target) - center(spread));
   const shadow = turn ? Math.sin(turn.progress * Math.PI) : 0;
   const content = <>
-    <div className="section-heading"><h2>{page?.label === "Title" ? "Cover" : page?.label ?? "Book preview"}</h2>
-      {page && <Link ref={zoom ? undefined : enlarge} href={pageUrl(page.number, !zoom)} className="icon-button" scroll={false}
+    <div className="section-heading"><h2>{spread ? spreadLabel(spread) : "Book preview"}</h2>
+      {focusedPage && <Link ref={zoom ? undefined : enlarge} href={pageUrl(focusedPage.number, !zoom)} className="icon-button" scroll={false}
         aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>
         {zoom ? <Minimize2 size={22} /> : <Maximize2 size={22} />}
       </Link>}
@@ -177,11 +180,16 @@ export function BookPages({ pages, requested, memory, project, zoom, shared }: {
           <span aria-live="polite">{spread.length === 2 ? `Pages ${page.number}–${spread[1].number}` : `Page ${page.number}`} of {pages.length}</span>
           <button type="button" className="quiet" aria-disabled={index === spreads.length - 1 || !!turn} onClick={() => turnPage(1)}>Next →</button>
         </div>
-        {!shared && page.memory && <Link className="button coral" href={`/projects/${project}?view=memories&memory=${page.memory}&page=${page.number}`}>Edit memory</Link>}
+        {!shared && memoryPages.length > 0 && <div className="photo-actions" aria-label="Edit the displayed memories">
+          {memoryPages.map((item) => <Link key={item.memory} className="quiet button"
+            href={`/projects/${project}?view=memories&memory=${item.memory}&page=${item.number}`}>
+            {memoryPages.length === 1 ? "Edit memory" : "Edit " + item.label}
+          </Link>)}
+        </div>}
       </div>
       <nav className="spread-index" aria-label="Jump to a spread">
-        {spreads.map(([item], position) => <button type="button" className="quiet" key={item.number} aria-disabled={!!turn}
-          onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{item.label === "Title" ? "Cover" : item.label}</button>)}
+        {spreads.map((items, position) => <button type="button" className="quiet" key={items[0].number} aria-disabled={!!turn}
+          onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{spreadLabel(items)}</button>)}
       </nav>
     </> : <p>Include a page to see your book here.</p>}
   </>;

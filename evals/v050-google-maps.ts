@@ -11,19 +11,36 @@ const resolve = maps.__ib__;
 const spot = { lat: () => -37.83, lng: () => 144.98 };
 class Map {
   constructor(element) {
+    this.element = element;
     const fixture = document.createElement('button');
     fixture.type = 'button';
     fixture.textContent = 'Set test map pin';
     fixture.style.cssText = 'margin: 100px auto; display: block';
     fixture.onclick = () => this.click?.({ latLng: spot });
-    element.appendChild(fixture);
+    if (element.getAttribute('aria-label') !== 'Map with photo pins') element.appendChild(fixture);
   }
   addListener(kind, callback) { if (kind === 'click') this.click = callback; return { remove() {} }; }
   setCenter() { window.googleMapMoved = true; }
   setZoom() {}
+  getZoom() { return 12; }
+  fitBounds() {}
   getCenter() { return spot; }
 }
-class Marker { addListener() { return { remove() {} }; } setMap() {} setPosition() {} }
+class Size { constructor(width,height) { this.width=width;this.height=height; } }
+class LatLngBounds { extend() {} }
+class Marker {
+  constructor(options) {
+    if (!options.map) return;
+    this.button = document.createElement('button');
+    this.button.type = 'button';
+    this.button.textContent = 'Photo pin';
+    this.button.style.cssText = 'margin: 100px auto; display: block';
+    options.map.element.append(this.button);
+  }
+  addListener(type, listener) { if (type === 'click' && this.button) this.button.onclick = listener; return { remove() {} }; }
+  setMap(map) { if (!map) this.button?.remove(); }
+  setPosition() {}
+}
 class Place {
   static async searchByText(input) {
     window.googlePlaceQuery = input;
@@ -36,7 +53,7 @@ class Geocoder {
     return { results: [{ formatted_address: '24 Fixture Walk, Fixture Bay' }] };
   }
 }
-maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder });
+maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder, LatLngBounds, Size });
 resolve();
 })();`;
 
@@ -97,6 +114,15 @@ async function main() {
     await place.press("Enter");
     await page.getByRole("button", { name: "Search this area", exact: true }).tap();
     await page.getByText("1 matching photo", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
+    const photoMap = page.getByRole("region", { name: "Photos on Google Maps", exact: true });
+    await photoMap.getByRole("button", { name: "Photo pin", exact: true }).tap();
+    await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).waitFor();
+    await photoMap.locator(".board-strip img").first().evaluate((img: HTMLImageElement) => img.decode());
+    await photoMap.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: ".local/v050-evidence/google-photo-map-390.png", style: "nextjs-portal { display:none }" });
+    await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).tap();
+    await page.getByRole("dialog", { name: "Photo viewer", exact: true }).waitFor();
 
     const fallback = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await authenticate(fallback, fixture.token);

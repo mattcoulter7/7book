@@ -582,8 +582,14 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await visit(page, path);
   await section.getByRole("button", { name: "Edit trip title, Week by the water" }).waitFor();
 
-  await memory(page, third).getByLabel(/Move .* to a trip/).click();
-  await memory(page, third).getByRole("button", { name: "Week by the water" }).click();
+  await memory(page, third).getByRole("button", { name: /Reorder/ }).focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowRight");
+  await section.locator(`[data-memory-card="${third}"]`).waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByText("Spread moved.", { exact: true }).waitFor();
   await section.getByText(/3 memories · 32 photos/).waitFor();
   await visit(page, path);
   assert.deepEqual(await tripCards(), [second, first, third]);

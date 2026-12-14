@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { normalizeMetadata } from "@7book/clustering/metadata";
+import { normalizeMetadata, parseCapture } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
@@ -11,6 +11,7 @@ import { lockProject, touchBook } from "./memories";
 import { refreshMetadata, regroupAsset } from "./metadata";
 import { queueGrouping } from "./memory-grouping";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
+import { photoRemovalImpact } from "./photo-removal";
 import { reassessPhotos } from "./photo-analysis";
 import { editorialVersion } from "@7book/ai/editorial";
 import { calendarApplies, memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
@@ -142,13 +143,15 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("undoAttach"), project: id, assets: attachIds, revision: z.number().int().positive() }),
   z.object({ op: z.literal("undoCorrection"), change: id }),
   z.object({ op: z.literal("trash"), assets: ids }),
+  z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
   z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
   z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
+    capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
-  }).refine((value) => !(value.day && value.dateRange) && Object.keys(value).length > 0
+  }).refine((value) => [value.day, value.dateRange, value.capture].filter(Boolean).length <= 1 && Object.keys(value).length > 0
     && (value.latitude === undefined) === (value.longitude === undefined)
     && (value.latitude === null) === (value.longitude === null)) }),
 ]);
@@ -187,8 +190,8 @@ export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos) 
   const assets = [...new Set(data.assets)].sort();
   const project = data.project ?? null;
   const current = await lockPhotoCorrections(tx, owner, assets, project);
-  const { day, dateRange, ...place } = data.fields;
-  const applied = day || dateRange ? { ...place, capture: null, day: day ?? null, dateRange: dateRange ?? null } : place;
+  const { day, dateRange, capture, ...place } = data.fields;
+  const applied = day || dateRange || capture ? { ...place, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : place;
   const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
   await writePhotoCorrections(tx, owner, project, photos);
   const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",
@@ -214,6 +217,7 @@ export async function updateGallery(owner: string, raw: unknown) {
     });
   }
   if (data.op === "trash") return trashLibraryPhotos(owner, data.assets);
+  if (data.op === "removalImpact") return photoRemovalImpact(owner, data.assets, data.project);
   if (data.op === "undoTrash") return undoLibraryRemoval(owner, data.change);
   if (data.op === "undoCorrection") {
     return transaction(async (tx) => {

@@ -118,7 +118,7 @@ export const auth = betterAuth({
 });
 
 export async function account(headers: Headers) {
-  const result = await auth.api.getSession({ headers });
+  const result = await auth.api.getSession({ headers, query: { disableRefresh: true } });
   if (!result) return null;
   const { rows: [profile] } = await pool.query(
     `SELECT id,display_name,timezone,onboarded,is_owner,avatar_revision,

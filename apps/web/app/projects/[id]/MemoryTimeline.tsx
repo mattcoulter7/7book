@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, FolderInput, Plus, X } from "lucide-react";
+import { ChevronDown, Plus, X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { BoardMemory } from "@7book/domain/board";
 import { InlineField } from "./InlineMemory";
@@ -13,10 +13,10 @@ export const groupingLabel: Record<NonNullable<BoardMemory["grouping"]>, string>
   uncertain: "Check this grouping", theme: "Recurring theme",
 };
 
-export function TripBranch({ trip, memories, open, toggle, busy, revision, rename, addMemory, children }: {
+export function TripBranch({ trip, memories, open, toggle, busy, revision, rename, addMemory, children, receiving }: {
   trip: Trip; memories: BoardMemory[]; open: boolean; toggle: () => void; busy: boolean; revision: number;
   rename: (trip: Trip, title: string, revision: number, previous: string) => Promise<number>;
-  addMemory?: () => void; children: ReactNode;
+  addMemory?: () => void; children: ReactNode; receiving?: boolean;
 }) {
   const total = memories.reduce((sum, memory) => sum + memory.photos.length, 0);
   const dates = memories.flatMap(({ day }) => day ?? []).sort();
@@ -25,7 +25,7 @@ export function TripBranch({ trip, memories, open, toggle, busy, revision, renam
   const date = first && first !== last ? `${first} – ${last}` : first;
   const covers = memories.flatMap((memory) => memory.photos.find((photo) => photo.id === memory.hero) ?? memory.photos[0] ?? []).slice(0, 3);
   const section = `trip-children-${trip.id}`;
-  return <section className="timeline-trip" data-memory-trip={trip.id} data-board-shift={"trip:" + trip.id} aria-label={trip.title}>
+  return <section className={"timeline-trip" + (receiving ? " receiving-trip" : "")} data-memory-trip={trip.id} data-board-shift={"trip:" + trip.id} aria-label={trip.title}>
     <div className="timeline-trip-head">
       <button type="button" className="icon-button timeline-trip-toggle" onClick={toggle} aria-expanded={open} aria-controls={section}
         aria-label={(open ? "Collapse " : "Expand ") + trip.title} title={(open ? "Collapse " : "Expand ") + trip.title} disabled={busy}>
@@ -51,29 +51,6 @@ export function TripBranch({ trip, memories, open, toggle, busy, revision, renam
       </button>}
     </div>
   </section>;
-}
-
-export function TripDestination({ memory, trips, busy, move }: {
-  memory: BoardMemory; trips: Trip[]; busy: boolean; move: (memory: BoardMemory, trip: string | null) => void;
-}) {
-  const disclosure = useRef<HTMLDetailsElement>(null);
-  const trigger = useRef<HTMLElement>(null);
-  const close = () => { if (disclosure.current) disclosure.current.open = false; trigger.current?.focus(); };
-  const choose = (trip: string | null) => { close(); move(memory, trip); };
-  return <details ref={disclosure} className="timeline-destination" onKeyDown={(event) => {
-    if (event.key === "Escape" && disclosure.current?.open) { event.stopPropagation(); close(); }
-  }}>
-    <summary ref={(node) => { trigger.current = node; }} className="icon-button" title="Move to a trip" aria-disabled={busy || undefined}
-      aria-label={"Move " + memory.title + " to a trip"} onClick={(event) => { if (busy) event.preventDefault(); }}>
-      <FolderInput size={18} aria-hidden="true" />
-    </summary>
-    <div className="chip-panel timeline-destinations" aria-label="Move to a trip">
-      {trips.filter(({ id }) => id !== memory.trip?.id).map(({ id, title }) =>
-        <button key={id} className="quiet" type="button" disabled={busy} onClick={() => choose(id)}>{title}</button>)}
-      <button className="quiet" type="button" disabled={busy} onClick={() => choose("new")}>Create a trip</button>
-      {memory.trip && <button className="quiet" type="button" disabled={busy} onClick={() => choose(null)}>Leave this trip</button>}
-    </div>
-  </details>;
 }
 
 export type RegroupPreview = { revision: number; planKey: string; trips: number; memories: number; themes?: number; photos: number; preserved: number; review: number };

@@ -42,7 +42,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
     <div className="book-controls">
       <section className="workspace-section form-stack">
         <h2>Book pages</h2>
-        <label>Photos per spread <select value={pending?.op === "pick_count" ? pending.count : book.pick_count} disabled={busy || !!pending}
+        <label>Photos per memory <select value={pending?.op === "pick_count" ? pending.count : book.pick_count} disabled={busy || !!pending}
           onChange={async (event) => {
             const input = { op: "pick_count" as const, count: Number(event.target.value), revision: book.revision };
             setExporting(false);
@@ -87,7 +87,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         <p>Landscape pages · 10 × 8 inches · 300 PPI target</p>
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
-          <summary>{warnings.length} images below 300 PPI after cropping</summary>
+          <summary>{warnings.length} {warnings.length === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
           <ul className="print-warning-photos">{warnings.map((warning) => {
             const photo = data.photos.find((item) => item.id === warning.asset);
             const story = data.stories.find((item) => item.id === photo?.memory);

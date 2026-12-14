@@ -189,7 +189,9 @@ async function main() {
         const context = await alternate.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
         await authenticate(context, fixture.token);
         const other = await context.newPage();
+        const hydrated = other.waitForResponse((response) => response.url().endsWith("/api/photo-search") && response.ok());
         await other.goto(`${origin}/projects/${project}`);
+        await hydrated;
         await other.getByRole("searchbox", { name: "Search photos", exact: true }).fill("Fixture Café");
         await other.getByText("1 matching photo", { exact: true }).waitFor();
       } finally { await alternate.close(); }

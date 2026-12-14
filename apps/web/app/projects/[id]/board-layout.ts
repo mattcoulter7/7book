@@ -3,7 +3,7 @@ import type { BoardMemory, BoardPhoto, readBoard } from "@7book/domain/board";
 export type Board = Awaited<ReturnType<typeof readBoard>>;
 export type Trip = NonNullable<BoardMemory["trip"]>;
 export type Source = { kind: "memory"; memory: string } | { kind: "photos" | "library"; ids: string[]; lead: string };
-export type Spot = { kind: "order"; before: string | null } | { kind: "new"; before: string | null; keepPosition?: boolean; trip?: string }
+export type Spot = { kind: "order"; before: string | null; trip?: string | null } | { kind: "new"; before: string | null; keepPosition?: boolean; trip?: string }
   | { kind: "strip"; memory: string | null; beforePhoto: string | null };
 export type Point = { x: number; y: number };
 export const provisionalMemory = "new-memory-preview";
@@ -35,6 +35,7 @@ export function keyboardOrderSpot(memories: BoardMemory[], id: string, delta: nu
 }
 
 function followingMemory(memories: BoardMemory[], source: string, after: string) {
+  if (source === after) return memories[memories.findIndex(({ id }) => id === source) + 1]?.id ?? null;
   const rest = memories.filter((memory) => memory.id !== source);
   return rest[rest.findIndex((memory) => memory.id === after) + 1]?.id ?? null;
 }
@@ -52,7 +53,9 @@ export function projectBoard(board: Board, source: Source, spot: Spot | null): B
     const memories = board.memories.filter((memory) => memory.id !== source.memory);
     const index = spot.before ? memories.findIndex((memory) => memory.id === spot.before) : memories.length;
     if (index < 0) return board;
-    memories.splice(index, 0, held);
+    const trip = spot.trip === undefined ? held.trip : spot.trip
+      ? board.memories.find((memory) => memory.trip?.id === spot.trip)?.trip ?? null : null;
+    memories.splice(index, 0, { ...held, trip });
     return { ...board, memories };
   }
   if (!spot) return board;
@@ -103,15 +106,18 @@ export function spotAt(board: HTMLElement, source: Source, point: Point, current
     if (!near) return null;
     if (card?.dataset.memoryCard === source.memory) return current;
     const ownTrip = memories.find((memory) => memory.id === source.memory)?.trip?.id;
-    const targetTrip = hit?.closest<HTMLElement>("[data-memory-trip]");
-    if (ownTrip && targetTrip?.dataset.memoryTrip !== ownTrip) return null;
-    const target = !ownTrip && targetTrip ? targetTrip : card;
-    if (!target) return !ownTrip && point.y >= box.bottom ? { kind: "order", before: null } : current;
-    const rect = target.getBoundingClientRect();
+    const targetTrip = hit?.closest<HTMLElement>("[data-memory-trip]")?.dataset.memoryTrip;
+    const group = targetTrip ? memories.filter((memory) => memory.trip?.id === targetTrip && memory.id !== source.memory) : [];
+    if (targetTrip && !card) {
+      if (targetTrip === ownTrip) return { kind: "order", before: followingMemory(memories, source.memory, source.memory) };
+      if (group.length) return { kind: "order", before: followingMemory(memories, source.memory, group.at(-1)!.id), trip: targetTrip };
+    }
+    if (!card) return point.y >= box.bottom ? { kind: "order", before: null, ...(ownTrip ? { trip: null } : {}) } : current;
+    const rect = card.getBoundingClientRect();
     const after = across ? point.x > rect.left + rect.width * .5 : point.y > rect.top + rect.height * .5;
-    const group = !ownTrip && targetTrip ? memories.filter((memory) => memory.trip?.id === targetTrip.dataset.memoryTrip) : [];
-    const targetID = group.length ? group[after ? group.length - 1 : 0].id : card?.dataset.memoryCard;
-    return targetID ? { kind: "order", before: after ? followingMemory(memories, source.memory, targetID) : targetID } : current;
+    const targetID = card.dataset.memoryCard!;
+    return { kind: "order", before: after ? followingMemory(memories, source.memory, targetID) : targetID,
+      ...(ownTrip !== targetTrip ? { trip: targetTrip ?? null } : {}) };
   }
   const inPreview = card?.dataset.memoryCard === provisionalMemory;
   if (inPreview) {

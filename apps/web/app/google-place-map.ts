@@ -90,3 +90,40 @@ export async function openGooglePlaceMap(key: string, container: HTMLElement, ce
     },
   };
 }
+
+export async function openGooglePhotoMap(key: string, container: HTMLElement, points: (Point & { id: string; label: string })[],
+  pick: (assets: string[]) => void, failure: () => void, signal: AbortSignal) {
+  configure(key);
+  const [{ Map }, { LatLngBounds, Size }, { Marker }] = await Promise.all([
+    importLibrary("maps"), importLibrary("core"), importLibrary("marker"),
+  ]);
+  signal.throwIfAborted();
+  if (rejected) throw new Error("Google map unavailable");
+  const map = new Map(container, { zoom: 11, center: coordinate(points[0]), streetViewControl: false,
+    mapTypeControl: false, fullscreenControl: false, maxZoom: 18, gestureHandling: "cooperative" });
+  let markers: { marker: google.maps.Marker; click: google.maps.MapsEventListener }[] = [];
+  function clear() {
+    for (const { marker, click } of markers) { click.remove(); marker.setMap(null); }
+    markers = [];
+  }
+  function draw() {
+    clear();
+    const step = 180 / 2 ** ((map.getZoom() ?? 11) + 4);
+    const groups = globalThis.Map.groupBy(points, ({ latitude, longitude }) => `${Math.floor(latitude / step)}:${Math.floor(longitude / step)}`);
+    for (const group of groups.values()) {
+      const [first] = group;
+      const count = group.length;
+      const marker = new Marker({ map, position: coordinate(first),
+        icon: count === 1 ? { url: "/api/photos/" + first.id + "/thumbnail", scaledSize: new Size(38, 29) } : undefined,
+        label: count > 1 ? String(count) : undefined, title: first.label || (count > 1 ? `${count} photos` : "Open photo") });
+      markers.push({ marker, click: marker.addListener("click", () => pick(group.map(({ id }) => id))) });
+    }
+  }
+  const zoomed = map.addListener("zoom_changed", draw);
+  const bounds = new LatLngBounds();
+  for (const point of points) bounds.extend(coordinate(point));
+  if (points.length > 1) map.fitBounds(bounds, 36);
+  draw();
+  listeners.add(failure);
+  return () => { listeners.delete(failure); zoomed.remove(); clear(); container.replaceChildren(); };
+}

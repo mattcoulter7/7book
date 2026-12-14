@@ -39,34 +39,6 @@ function ellipsise(text: string, width: number, size: number, font: "title" | "b
   return segments.join("").trimEnd() + "…";
 }
 
-function storyText(page: Page, story: Story, limit: number, strict = true) {
-  const x = 42;
-  let y = 65;
-  const add = (text: string, size: number, gap: number, font: "title" | "body", width: number, field: string) => {
-    if (!text) return;
-    const wrapped = lines(text, width, size, font);
-    const { ascent, descent } = lineMetrics(size, font);
-    const height = ascent + descent;
-    const number = Math.max(0, Math.floor((limit - y) / height));
-    const overflows = wrapped.length > number || wrapped.some((line) => measure(line, size, font) > width);
-    if (strict && overflows) {
-      throw new BookError("TEXT_OVERFLOW", "Shorten the " + field + " in “" + story.title + "” to fit its page.", 409, { memory: story.id, field });
-    }
-    for (const [index, original] of wrapped.slice(0, number).entries()) {
-      const line = (index === number - 1 && wrapped.length > number) || measure(original, size, font) > width
-        ? ellipsise(original, width, size, font) : original;
-      if (line) page.text.push({ x, y: y + ascent, size, font, text: line, bounds: { x, y, w: measure(line, size, font), h: height } });
-      y += height;
-    }
-    y += gap;
-  };
-  if (story.chapter) add(ellipsiseIfNeeded(story.chapter, 620, 11), 11, 4, "body", 620, "trip name");
-  add(story.dates, 11, 10, "body", 620, "dates");
-  add(story.title || "Untitled memory", 36, 5, "title", 620, "title");
-  add(story.location, 11, 13, "body", 620, "location");
-  return y;
-}
-
 function ellipsiseIfNeeded(text: string, width: number, size: number) {
   return measure(text, size, "body") > width ? ellipsise(text, width, size, "body") : text;
 }
@@ -93,10 +65,6 @@ function printNote(story: Story, page: Page, photos: AssetGeometry[], includeMem
   return true;
 }
 
-export function checkStoryFit(story: Pick<Story, "id" | "title" | "description" | "location" | "dates">, photoCount: number) {
-  return storyText(blank(2, story.title), { ...story, accent: 0, hero: null, photos: [], coordinates: null }, photoCount ? 320 : 510);
-}
-
 function frame(asset: AssetGeometry, bounds: Rect, fit: "fill" | "fit" = "fill") {
   const ratio = asset.width / asset.height;
   const desired = bounds.w / bounds.h;
@@ -116,6 +84,8 @@ function frame(asset: AssetGeometry, bounds: Rect, fit: "fill" | "fit" = "fill")
 
 const collageGap = 12;
 const aspect = (photo: AssetGeometry) => photo.width / photo.height;
+const grade = (photo: AssetGeometry) => Math.max(0, Math.min(100, photo.score ?? 65));
+const prominence = (photo: AssetGeometry) => .65 + grade(photo) * .01;
 
 function singleFrame(photo: AssetGeometry, bounds: Rect) {
   const width = Math.min(bounds.w, bounds.h * Math.max(.72, aspect(photo)));
@@ -133,10 +103,14 @@ function collage(photos: AssetGeometry[], bounds: Rect) {
         strips.at(-1)!.push(photo);
         if (cuts & (1 << index)) strips.push([]);
       }
-      const weights = strips.map((strip) => strip.map((photo) => Math.min(2.6, Math.max(.38, rows ? aspect(photo) : 1 / aspect(photo)))));
+      const weights = strips.map((strip) => strip.map((photo) => Math.min(2.6, Math.max(.38, rows ? aspect(photo) : 1 / aspect(photo))) * prominence(photo)));
       const totals = weights.map((strip) => strip.reduce((sum, value) => sum + value, 0));
       const available = (rows ? bounds.h : bounds.w) - collageGap * (strips.length - 1);
-      const natural = totals.map((total) => Math.max(.25, 1 / total));
+      const natural = totals.map((total, index) => {
+        const strip = strips[index];
+        const expected = strip.reduce((sum, photo) => sum + prominence(photo), 0) / strip.length;
+        return Math.max(.25, expected ** 2 / total);
+      });
       const totalSize = natural.reduce((sum, value) => sum + value, 0);
       let offset = rows ? bounds.y : bounds.x;
       const frames = weights.flatMap((strip, index) => {
@@ -154,51 +128,96 @@ function collage(photos: AssetGeometry[], bounds: Rect) {
       });
       const retention = frames.map((rect, index) => Math.min(rect.w / rect.h / aspect(photos[index]), aspect(photos[index]) * rect.h / rect.w));
       const balance = Math.min(...frames.map((rect) => rect.w * rect.h)) / (bounds.w * bounds.h / photos.length);
-      const score = retention.reduce((sum, value) => sum + value, 0) / photos.length + .22 * Math.min(...retention) + .18 * balance;
+      const weightTotal = photos.reduce((sum, photo) => sum + prominence(photo), 0);
+      const areaTotal = frames.reduce((sum, rect) => sum + rect.w * rect.h, 0);
+      const mismatch = frames.reduce((sum, rect, index) =>
+        sum + Math.abs(rect.w * rect.h / areaTotal - prominence(photos[index]) / weightTotal), 0);
+      const score = retention.reduce((sum, value) => sum + value, 0) / photos.length + .22 * Math.min(...retention) + .18 * balance - .65 * mismatch;
       if (score > highest) { best = frames; highest = score; }
     }
   }
   return best;
 }
 
-export function layoutMemory(story: Story, number: number, strict = false): [Page, Page] {
-  const accent = ACCENTS[story.accent % ACCENTS.length];
-  const left = blank(number, story.title);
-  const right = blank(number + 1, story.title, accent);
-  left.side = "left";
-  right.side = "right";
-  left.memory = right.memory = story.id;
-  left.rectangles.push({ x: 42, y: 42, w: 47, h: 5, fill: accent });
+function photoGroups(photos: AssetGeometry[]) {
+  const groups: AssetGeometry[][] = [];
+  let group: AssetGeometry[] = [];
+  let weight = 0;
+  for (const photo of photos) {
+    const featured = grade(photo) >= 88;
+    if (group.length && (featured || group.length >= 4 || weight + prominence(photo) > 4.5)) {
+      groups.push(group);
+      group = [];
+      weight = 0;
+    }
+    if (featured) groups.push([photo]);
+    else { group.push(photo); weight += prominence(photo); }
+  }
+  if (group.length) groups.push(group);
+  return groups;
+}
+
+function memoryCaption(story: Story, page: Page, first: boolean) {
+  if (!first) return undefined;
+  const place = story.location || story.places?.find(({ name }) => name)?.name || "";
+  const content = [...new Set([story.chapter, place].filter(Boolean))].join(" · ");
+  if (!content) return undefined;
+  const text = ellipsiseIfNeeded(content, 632, 11);
+  const { ascent, descent } = lineMetrics(11, "body");
+  const bounds = { x: 38, y: 24, w: measure(text, 11, "body"), h: ascent + descent };
+  page.text.push({ x: bounds.x, y: bounds.y + ascent, text, size: 11, font: "body", bounds });
+  return bounds;
+}
+
+export function checkStoryFit(story: Pick<Story, "id" | "title" | "description" | "location" | "dates">, _photoCount: number) {
+  memoryCaption({ ...story, accent: 0, hero: null, photos: [], coordinates: null }, blank(1, story.title), true);
+}
+
+export function layoutMemory(story: Story, number: number, _strict = false): Page[] {
   const count = story.photos.length;
   if (count > 7 || new Set(story.photos.map((photo) => photo.id)).size !== count) {
     throw new BookError("INVALID_GEOMETRY", "This memory has an invalid photo selection.", 409);
   }
-  const end = storyText(left, story, count ? 320 : 510, strict);
-  if (!count) return [left, right];
-  const hero = story.photos.find((photo) => photo.id === story.hero) ?? story.photos[0];
-  const others = story.photos.filter((photo) => photo.id !== hero.id);
-  const noteOnLeft = !others.length || story.id.charCodeAt(story.id.length - 1) % 2 === 0;
-  const noteLeft = printNote(story, left, [hero], noteOnLeft);
-  const noteRight = others.length && printNote(story, right, others, !noteOnLeft);
-  const top = Math.max(162, end + 12);
-  left.frames = [frame(hero, singleFrame(hero, { x: 42, y: top, w: 632, h: (noteLeft ? 504 : 534) - top }), story.photoFit)];
-  if (others.length) right.frames = collage(others, { x: 44, y: 39, w: 632, h: noteRight ? 465 : 498 })
-    .map((rect, index) => frame(others[index], rect, story.photoFit));
-  return [left, right];
+  return photoGroups(story.photos).map((photos, index) => {
+    const page = blank(number + index, story.title);
+    page.memory = story.id;
+    const caption = memoryCaption(story, page, index === 0);
+    const note = printNote(story, page, photos, index === 0);
+    const [first] = photos;
+    if (photos.length === 1 && grade(first) >= 88 && story.photoFit !== "fit" && !note) {
+      const full = frame(first, { x: 0, y: 0, w: WIDTH, h: HEIGHT });
+      if (full.ppi >= 240 && full.crop.w * full.crop.h / (first.width * first.height) >= .78) {
+        page.frames = [full];
+        if (caption) page.overlays = [{ x: caption.x - 9, y: caption.y - 5, w: caption.w + 18, h: caption.h + 10, fill: PAPER }];
+        return page;
+      }
+    }
+    const top = caption ? 50 : 32;
+    const bottom = note ? 505 : 544;
+    const area = { x: 38, y: top, w: WIDTH - 76, h: bottom - top };
+    if (photos.length === 1) {
+      const ratio = Math.min(1, .58 + grade(first) / 200);
+      const bounds = { x: area.x + area.w * (1 - ratio) / 2, y: area.y + area.h * (1 - ratio) / 2, w: area.w * ratio, h: area.h * ratio };
+      page.frames = [frame(first, singleFrame(first, bounds), story.photoFit)];
+    } else {
+      page.frames = collage(photos, area).map((rect, position) => frame(photos[position], rect, story.photoFit));
+    }
+    return page;
+  });
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const left = blank(2, "Memory map", "#e5efe4");
   const right = blank(3, "Places in this book", "#e5efe4");
   const mapped = stories.flatMap((story, index) => story.places?.length ? story.places.map((place) => ({
-    ...place, index: index + 1, label: place.name || story.title,
+    ...place, index: index + 1, label: place.name || story.location || "Location " + (index + 1),
     key: `${place.name ?? story.id}:${place.latitude.toFixed(2)}:${place.longitude.toFixed(2)}`,
   })) : story.coordinates ? [{ ...story.coordinates, index: index + 1, photos: 1,
-    label: story.location || story.title, key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
+    label: story.location || "Location " + (index + 1), key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, undefined, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
-  left.text.push({ x: 42, y: 75, size: 36, font: "title", text: measure(mapTitle, 36, "title") <= 636 ? mapTitle : "Places we remember" });
-  right.text.push({ x: 48, y: 75, size: 34, font: "title", text: "Memory map" });
+  left.text.push({ x: 42, y: 75, size: 15, font: "body", text: ellipsiseIfNeeded(mapTitle, 636, 15) });
+  right.text.push({ x: 48, y: 75, size: 15, font: "body", text: "Memory map" });
   if (!map) return [left, right];
   left.rectangles.push({ x: 42, y: 101, w: 636, h: 392, fill: "#b9dfe5" });
   left.mapSource = { version: map.source, bounds: map.bounds };
@@ -271,21 +290,21 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
     front.rectangles.push({ x: 353, y: 0, w: 367, h: HEIGHT, fill: ACCENTS[0] });
     front.frames.push(frame(cover, { x: 374, y: 31, w: 315, h: 514 }, fit));
   }
-  const size = cover ? 38 : 52;
+  const size = 17;
   const width = cover ? 296 : 625;
-  const { ascent, descent } = lineMetrics(size, "title");
+  const { ascent, descent } = lineMetrics(size, "body");
   const height = ascent + descent;
-  const titleLines = lines(title, width, size, "title");
+  const titleLines = lines(title, width, size, "body");
   const maximum = Math.floor(390 / height);
-  if (strict && (titleLines.length > maximum || titleLines.some((line) => measure(line, size, "title") > width))) {
+  if (strict && (titleLines.length > maximum || titleLines.some((line) => measure(line, size, "body") > width))) {
     throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
   }
   for (const [index, original] of titleLines.slice(0, maximum).entries()) {
-    const text = (index === maximum - 1 && titleLines.length > maximum) || measure(original, size, "title") > width
-      ? ellipsise(original, width, size, "title") : original;
-    front.text.push({ x: 44, y: 97 + ascent + index * height, text, size, font: "title", color: PAPER });
+    const text = (index === maximum - 1 && titleLines.length > maximum) || measure(original, size, "body") > width
+      ? ellipsise(original, width, size, "body") : original;
+    front.text.push({ x: 44, y: 97 + ascent + index * height, text, size, font: "body", color: PAPER });
   }
-  front.text.push({ x: 44, y: 521, text: "7book", size: 23, font: "title", color: PAPER });
+  front.text.push({ x: 44, y: 521, text: "7book", size: 14, font: "title", color: PAPER });
   return front;
 }
 
@@ -296,12 +315,12 @@ export function layoutBook(title: string, revision: number, stories: Story[], wi
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict));
   if (ends.closing) {
     const closing = blank(pages.length + 1, "Closing");
-    closing.side = "left";
     closing.rectangles.push({ x: 315, y: 258, w: 90, h: 7, fill: ACCENTS[2] });
-    closing.text.push({ x: 330, y: 310, text: "7book", size: 24, font: "title" });
+    closing.text.push({ x: 342, y: 300, text: "7book", size: 14, font: "title" });
     pages.push(closing);
   }
-  return { title, revision, style: STYLE, width: WIDTH, height: HEIGHT, pages };
+  return { title, revision, style: STYLE, width: WIDTH, height: HEIGHT,
+    pages: pages.map((page, index) => ({ ...page, side: (index + Number(ends.cover)) % 2 ? "right" : "left" })) };
 }
 
 export function resolutionWarnings(scene: Scene): Warning[] {

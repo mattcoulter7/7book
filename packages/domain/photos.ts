@@ -1,11 +1,29 @@
 import { interpret } from "@7book/clustering";
+import { normalizeMetadata, type RawMetadata } from "@7book/clustering/metadata";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
 import { photoPageSize, uploadLifetimeMs, type BookPhotos, type PhotoFilter } from "@7book/contracts/photos";
 import { pool, transaction, type Tx } from "@7book/db";
 import { z } from "zod";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
+import { headBlob } from "@7book/storage";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
+import { galleryPhotoLimit } from "@7book/contracts/photos";
+
+export async function readPhotoMap(owner: string, project?: string, memory?: string) {
+  const { rows } = await pool.query<{ id: string; raw: RawMetadata; overrides: RawMetadata | null }>(`SELECT a.id,md.raw,pa.overrides
+    FROM asset a JOIN asset_metadata md ON md.asset=a.id
+    LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.owner=a.owner AND pa.included
+    LEFT JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.archived_at IS NULL
+    LEFT JOIN memory_asset ma ON ma.asset=a.id AND ma.project=p.id
+    WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready' AND ($2::uuid IS NULL OR p.id IS NOT NULL)
+      AND ($3::uuid IS NULL OR ma.memory=$3)
+    ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, galleryPhotoLimit + 1]);
+  return { points: rows.slice(0, galleryPhotoLimit).flatMap(({ id, raw, overrides }) => {
+    const { place, placeConflict, label } = normalizeMetadata(raw, overrides ?? {});
+    return place && !placeConflict ? [{ id, latitude: place.latitude, longitude: place.longitude, label: label ?? "" }] : [];
+  }), limited: rows.length > galleryPhotoLimit };
+}
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
   if (!photos.length) return;
@@ -103,6 +121,15 @@ export async function findFullPhoto(owner: string, asset: string) {
     preparingFullPhotos.set(key, pending);
   }
   return pending;
+}
+
+export async function noteOriginalAvailability(owner: string, asset: string) {
+  const { rows: [source] } = await pool.query<{ original_key: string }>(
+    "SELECT original_key FROM asset WHERE owner=$1 AND id=$2 AND state='ready' AND deleted_at IS NULL", [owner, asset]);
+  if (!source) return;
+  const missing = !await headBlob(source.original_key);
+  await pool.query("UPDATE asset SET original_missing=$3 WHERE owner=$1 AND id=$2 AND original_missing<>$3 AND original_key=$4",
+    [owner, asset, missing, source.original_key]);
 }
 
 async function generateFullPhoto(owner: string, asset: string) {

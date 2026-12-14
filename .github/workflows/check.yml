@@ -74,6 +74,8 @@ jobs:
           node --import tsx evals/v050-calendar.ts
           node --import tsx evals/v050-themes.ts
           node --import tsx evals/v050-search.ts
+          node --import tsx evals/v060-sharing.ts
+          node --import tsx evals/v060-review.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - name: Check Google Maps and the shared Calendar project mode
         env:
@@ -94,5 +96,6 @@ jobs:
             .local/ux-hardening/evidence/
             .local/upload-batch-evidence/
             .local/v050-evidence/
+            .local/v060-evidence/
           include-hidden-files: true
           retention-days: 7
