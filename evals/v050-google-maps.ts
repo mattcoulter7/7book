@@ -61,6 +61,9 @@ async function main() {
     const result = dialog.getByRole("button", { name: /Fixture Google Café/ });
     await result.waitFor();
     await result.scrollIntoViewIfNeeded();
+    const venue = await result.getByText("Fixture Google Café", { exact: true }).boundingBox();
+    const address = await result.getByText("24 Fixture Walk", { exact: true }).boundingBox();
+    assert.ok(venue && address && address.y >= venue.y + venue.height);
     await page.screenshot({ path: ".local/v050-evidence/google-map-results-390.png" });
     await result.tap();
     assert.equal(await page.evaluate(() => "googleMapMoved" in window), true);

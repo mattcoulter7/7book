@@ -247,22 +247,22 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
     {searchStatus && <p role="status">{searchStatus}</p>}
     {googleMatches.length > 0 && provider === "google" && <div className="photo-actions" aria-label="Matching places">
       {googleMatches.map((item, index) => <div key={index}>
-        <button type="button" className="quiet" onClick={() => {
+        <button type="button" className="quiet place-match" onClick={() => {
           google.current?.show(item); setGoogleMatches([]); setSearchStatus("Choose the photo’s location on the map, or enter its coordinates.");
-        }}>{item.name}{item.address && <small>{item.address}</small>}</button>
+        }}><span>{item.name}</span>{item.address && <small>{item.address}</small>}</button>
         {item.attributions.map(({ provider, providerURI }, attribution) => <small key={attribution}>
           {providerURI && /^https:\/\//u.test(providerURI) ? <a href={providerURI} target="_blank" rel="noreferrer">{provider}</a> : provider}
         </small>)}
       </div>)}<small className="google-map-credit" translate="no">Google Maps</small>
     </div>}
-    {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet"
+    {matches.length > 0 && <div className="photo-actions" aria-label="Matching places">{matches.map((item) => <button key={`${item.placeLabel}-${item.latitude}-${item.longitude}`} type="button" className="quiet place-match"
       onClick={() => {
         start.current = item;
         setChosen(item); setLabel(item.placeLabel); setSearch(""); setMatches([]); setBoundary(item.boundary);
         const bounds = item.boundary?.bounds;
         if (bounds && bounds[2] <= bounds[3]) map.current?.fitBounds([[bounds[2], bounds[0]], [bounds[3], bounds[1]]], { padding: 22, animate: false, maxZoom: 15 });
         else map.current?.jumpTo({ center: [item.longitude, item.latitude], zoom: item.specific ? 16 : 11 });
-      }}>{item.placeLabel}{item.detail && <small>{item.detail}</small>}</button>)}</div>}
+      }}><span>{item.placeLabel}</span>{item.detail && <small>{item.detail}</small>}</button>)}</div>}
     <div ref={container} className="interactive-map" aria-busy={!loaded && !issue} aria-label={provider === "google"
       ? "Google Maps. Click to place a pin, or enter coordinates below." : distance
       ? "Choose a starting point on the map. You can also search or use the map centre."
@@ -280,7 +280,7 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
       </div></details>
       {chosen && !areaSearch && <div className="photo-actions">
         <button className="quiet" type="button" disabled={address === "Looking up this pin…"} onClick={() => void findAddress()}>Look up pin address</button>
-        {address && <p role="status">{address} <small className="google-map-credit" translate="no">Google Maps</small></p>}
+        {address && <p role="status">{address} <small className="google-map-credit" translate="no">· Google Maps</small></p>}
       </div>}
     </>}
     {!distance && <label>Place name<input value={label} maxLength={100} onChange={(event) => setLabel(event.target.value)} placeholder={suggestedLabel || (chosen ? "Name this spot" : "Add a place name")} /></label>}
