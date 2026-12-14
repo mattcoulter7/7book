@@ -10,6 +10,15 @@ import "./photo-search.css";
 export type PhotoMatches = { ids: string[]; visual: boolean; gallery?: Awaited<ReturnType<typeof readAccountGallery>> };
 const names = { tag: "Tag", person: "Person", place: "Place", date: "Date" } as const;
 
+function keepSearchFocusVisible(target: HTMLElement) {
+  const toolbar = target.closest(".is-selecting")?.querySelector(".gallery-selection-bar");
+  if (!toolbar) return;
+  const field = target.getBoundingClientRect(), bar = toolbar.getBoundingClientRect();
+  if (field.left < bar.right && field.right > bar.left && field.bottom > bar.top) {
+    window.scrollBy({ top: field.bottom - bar.top + 10, behavior: "instant" });
+  }
+}
+
 export function PhotoSearch({ project, memory, reuse, details, shared, ready, version, visibleCount, onChange }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
   visibleCount?: number;
@@ -28,6 +37,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
   const [pending, setPending] = useState(false);
   const [activity, setActivity] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const control = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const suggestionList = useRef<HTMLDivElement>(null);
   const mapTrigger = useRef<HTMLButtonElement>(null);
@@ -38,7 +48,13 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
 
   useEffect(() => {
     if (!open) return;
-    input.current?.focus({ preventScroll: true });
+    input.current?.focus();
+    const reveal = () => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && control.current?.contains(active)) keepSearchFocusVisible(active);
+    };
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
   }, [open]);
 
   useEffect(() => {
@@ -98,7 +114,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, ready, ve
     input.current?.focus({ preventScroll: true });
   }
 
-  return <div className="photo-search" onKeyDown={(event) => {
+  return <div ref={control} className="photo-search" onFocusCapture={(event) => keepSearchFocusVisible(event.target)} onKeyDown={(event) => {
     if (event.defaultPrevented || event.key !== "Escape" || !open) return;
     event.stopPropagation();
     if (showMap) { setShowMap(false); mapTrigger.current?.focus({ preventScroll: true }); }

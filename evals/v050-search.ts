@@ -125,6 +125,11 @@ async function main() {
       await page.setViewportSize({ width, height });
       await page.getByRole("searchbox", { name: "Search photos", exact: true }).waitFor();
       assert.ok(await page.evaluate(() => document.fonts.ready.then(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)));
+      await page.waitForFunction(() => {
+        const input = document.querySelector(".photo-search-entry input")?.getBoundingClientRect();
+        const bar = document.querySelector(".gallery-selection-bar")?.getBoundingClientRect();
+        return input && bar && input.bottom <= bar.top;
+      });
       await page.screenshot({ path: `${evidence}/photo-search-facets-${width}.png` });
     }
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -153,6 +158,7 @@ async function main() {
     await touch.getByRole("searchbox", { name: "Find a place" }).fill("Fixture Quarter");
     await touch.getByRole("button", { name: /Fixture Quarter, Melbourne/ }).tap();
     await touch.getByText("Fixture Quarter boundary", { exact: true }).waitFor();
+    await touch.getByRole("button", { name: "Search the visible map" }).waitFor();
     await touch.getByRole("button", { name: "Search this area" }).scrollIntoViewIfNeeded();
     await touch.screenshot({ path: `${evidence}/photo-search-area-picker-390.png` });
     await touch.getByRole("button", { name: "Search this area" }).tap();
