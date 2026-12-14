@@ -7,6 +7,7 @@ const scope = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
 const hash = (text: string) => createHash("sha256").update(text).digest("base64url");
 const key = () => Buffer.from(process.env.GOOGLE_CALENDAR_ENCRYPTION_KEY ?? "", "base64");
 const callback = () => new URL("/api/calendar/google/callback", process.env.APP_ORIGIN).href;
+const sharedProject = () => process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1";
 
 async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise<T>) {
   const client = await pool.connect();
@@ -40,7 +41,7 @@ function decryptRefreshToken(value: string, owner: string) {
 
 export async function googleCalendarStatus(owner: string) {
   const { rows: [connection] } = await pool.query<{ needs_reconnect: boolean }>("SELECT needs_reconnect FROM google_calendar_connection WHERE owner=$1", [owner]);
-  return { enabled: googleCalendarEnabled(), connected: Boolean(connection), needsReconnect: Boolean(connection?.needs_reconnect) };
+  return { enabled: googleCalendarEnabled(), connected: Boolean(connection), needsReconnect: Boolean(connection?.needs_reconnect), sharedProject: sharedProject() };
 }
 
 export async function startGoogleCalendar(owner: string) {
@@ -75,6 +76,7 @@ async function exchange(parameters: Record<string, string>, signal?: AbortSignal
 }
 
 async function revoke(token: string) {
+  if (sharedProject()) return;
   await googleFetch("https://oauth2.googleapis.com/revoke", { method: "POST", body: new URLSearchParams({ token }) }).catch(() => null);
 }
 
@@ -118,10 +120,13 @@ async function finishCalendarConnection(client: Tx, owner: string, code: string,
 export async function disconnectGoogleCalendar(owner: string) {
   await withConnectionLock(owner, async (client) => {
     await client.query("DELETE FROM google_calendar_authorization WHERE owner=$1", [owner]);
-    const { rows: [connection] } = await client.query<{ refresh_secret: string }>(
-      "DELETE FROM google_calendar_connection WHERE owner=$1 RETURNING refresh_secret", [owner]);
+    const { rows: [connection] } = await client.query<{ id: string; refresh_secret: string }>(
+      "DELETE FROM google_calendar_connection WHERE owner=$1 RETURNING id,refresh_secret", [owner]);
     if (connection) {
-      try { await revoke(decryptRefreshToken(connection.refresh_secret, owner)); } catch { /* The connection has been removed locally. */ }
+      accessTokens.delete(connection.id);
+      if (!sharedProject()) {
+        try { await revoke(decryptRefreshToken(connection.refresh_secret, owner)); } catch { /* The connection has been removed locally. */ }
+      }
     }
   });
 }

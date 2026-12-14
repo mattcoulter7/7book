@@ -19,6 +19,7 @@ export default async function ConnectedAccounts({ searchParams }: { searchParams
       <p>Access is read-only and optional. 7book reads event times and locations around your photos and uses event names to identify the type of venue. Matching can run after you close 7book.</p>
       <p>By connecting, you allow 7book to send event location text to its configured place lookup service and send the photo, public venue name and type of setting to its photo analysis service. Suspicious or uncertain matches stay available for you to review. Corroborated venues may appear in memories and the book map.</p>
       <p>Disconnecting stops new lookups and removes matching results. Names and locations already saved in a book stay there. 7book’s use of Calendar data follows <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google’s Workspace user data policy</a>, including its Limited Use requirements.</p>
+      {calendar.sharedProject && <p>Disconnecting removes 7book’s copy of the connection. You can also change access in your <a href="https://myaccount.google.com/connections">Google Account</a>. Removing the Google app there can affect other services that use the same connection.</p>}
     </details>
     {query.calendar === "connected" && <p role="status">Calendar connected. 7book will look for places as it reviews your photos.</p>}
     {query.calendar === "disconnected" && <p role="status">Calendar disconnected.</p>}

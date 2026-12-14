@@ -75,6 +75,16 @@ jobs:
           node --import tsx evals/v050-themes.ts
           node --import tsx evals/v050-search.ts
           test -s .local/wave31-evidence/board-interactions.webm
+      - name: Check Google Maps and the shared Calendar project mode
+        env:
+          APP_ORIGIN: http://127.0.0.1:3001
+          GOOGLE_MAPS_BROWSER_KEY: browser-sdk-fixture
+          GOOGLE_CALENDAR_SHARED_PROJECT: '1'
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3001 > .local/v050-google.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
+          node --import tsx evals/v050-google-maps.ts
+          node --import tsx evals/v050-calendar.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:

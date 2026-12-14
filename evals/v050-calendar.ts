@@ -106,13 +106,17 @@ async function main() {
     disconnectDuringLookup = true;
     await pool.query("DELETE FROM google_calendar_photo_place WHERE asset=$1 AND owner=$2", [photos[2], owner]);
     await processGoogleCalendarPlaces();
-    assert.equal(revoked, 1);
+    assert.equal(revoked, process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1" ? 0 : 1);
     assert.equal(comparisons, 2);
     assert.equal((await pool.query("SELECT 1 FROM google_calendar_photo_place WHERE owner=$1", [owner])).rowCount, 0);
     await page.goto(origin + `/photos?photo=${photos[1]}`);
     await page.locator(".photo-caption").getByText(cafe).waitFor();
     await page.goto(origin + "/connected-accounts");
     await page.getByRole("button", { name: "Connect Google Calendar", exact: true }).waitFor();
+    if (process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1") {
+      await page.getByText("How 7book uses Calendar data", { exact: true }).tap();
+      await page.getByText(/Removing the Google app there can affect other services/).waitFor();
+    }
     console.log("Calendar consent, owner-bound state, encrypted credentials, timed venue matching, review and disconnect passed.");
   } finally { await browser.close(); globalThis.fetch = originalFetch; }
 }

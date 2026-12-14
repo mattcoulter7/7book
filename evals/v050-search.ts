@@ -87,6 +87,10 @@ async function main() {
       return;
     }
     const url = new URL(request.url!, "http://localhost");
+    if (url.pathname !== "/search" || url.searchParams.get("q") !== "Fixture Quarter") {
+      response.end(url.pathname === "/search" ? "[]" : "null");
+      return;
+    }
     assert.equal(url.searchParams.get("polygon_geojson"), "1");
     response.end(JSON.stringify([{ name: "Fixture Quarter", display_name: "Fixture Quarter, Melbourne", lat: "-37.83", lon: "144.98",
       boundingbox: ["-37.84", "-37.82", "144.97", "144.99"], address: { suburb: "Fixture Quarter" }, geojson: { type: "Polygon",

@@ -36,5 +36,6 @@ export async function GET(request: Request) {
   const [w, s, e, n] = regions[0].bounds;
   const detailed = { type: "FeatureCollection", features: regions.flatMap((region) => region.features) };
   return Response.json({ world: interactiveWorld, local: detailed, centre: [(w + e) / 2, (s + n) / 2],
-    attribution: [...new Set(regions.map((region) => region.attribution))].join(" · "), tiles: Boolean(process.env.MAP_PMTILES_URL) }, { headers });
+    attribution: [...new Set(regions.map((region) => region.attribution))].join(" · "), tiles: Boolean(process.env.MAP_PMTILES_URL),
+    googleMapsBrowserKey: process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null }, { headers });
 }
