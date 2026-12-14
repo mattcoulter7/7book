@@ -34,6 +34,8 @@ export async function verifyRelease020(page: Page) {
       await tx.query("UPDATE memory SET hero=$2 WHERE id=$1", [memory, photo]);
     }
     await tx.query("UPDATE project SET cover_asset=$2 WHERE id=$1", [project, nearPhoto]);
+    await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2",
+      [project, farPhoto, { placeLabel: "Sydney Opera House" }]);
     await tx.query(`INSERT INTO memory_asset(memory,project,asset,stack,provenance) VALUES ($1,$2,$3,$3,'confirmed')`, [near, project, untagged]);
     await tx.query("UPDATE asset_metadata SET raw='{}' WHERE asset=ANY($1::uuid[])", [[unknownPhoto, untagged]]);
     for (const [photo, date, latitude, longitude] of [[nearPhoto, "2026:09:25 09:00:00", -37.8136, 144.9631],
@@ -94,7 +96,8 @@ export async function verifyRelease020(page: Page) {
   await order([near, far, unknown]);
   assert.match(await example(near).innerText(), /\b\d+(?:\.\d+)? km\b/);
   assert.match(await example(unknown).innerText(), /Distance unknown/);
-  assert.match(await example(near).innerText(), /Place from photos/);
+  assert.match(await example(far).innerText(), /Sydney Opera House/);
+  assert.doesNotMatch(await example(near).innerText(), /Place from photos/);
   for (const [width, height] of [[390, 844], [768, 1024], [1024, 768], [1440, 900], [1920, 1080]]) {
     await page.setViewportSize({ width, height });
     await page.evaluate(() => document.fonts.ready);
