@@ -17,6 +17,7 @@ import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
 import { processGooglePicker } from "@7book/domain/google-picker";
+import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
 
 const shutdown = new AbortController();
 const reportQueueError = (error: Error) => console.warn("Background work error", error.name);
@@ -148,7 +149,15 @@ async function processServiceEvents() {
 process.once("SIGTERM", () => shutdown.abort());
 process.once("SIGINT", () => shutdown.abort());
 const visionSlots = Math.min(4, Math.max(1, Math.trunc(Number(process.env.VISION_CONCURRENCY)) || 1));
-Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(),
+async function calendarPlaces() {
+  while (!shutdown.signal.aborted) {
+    try { await processGoogleCalendarPlaces(shutdown.signal); }
+    catch (error) { if (!shutdown.signal.aborted && error instanceof Error) reportQueueError(error); }
+    await delay(2500, undefined, { signal: shutdown.signal }).catch(() => {});
+  }
+}
+
+Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(),
   execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

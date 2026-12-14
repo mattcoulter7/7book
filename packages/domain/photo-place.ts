@@ -18,6 +18,7 @@ const reverseResult = z.object({
 });
 const venueCategories = new Set(["amenity", "leisure", "natural", "tourism", "historic", "waterway", "man_made", "shop", "attraction", "office", "sport"]);
 const venueTypes = new Set(["park", "garden", "beach", "reserve", "peak", "restaurant", "cafe", "pub", "hotel", "museum", "zoo", "attraction"]);
+const regionLevels = ["hamlet", "suburb", "village", "town", "city", "municipality", "county", "state", "country"];
 
 export function placeFromReverseResult(raw: unknown) {
   const result = reverseResult.safeParse(raw);
@@ -29,7 +30,11 @@ export function placeFromReverseResult(raw: unknown) {
   const venue = (venueCategories.has(category ?? "") || venueTypes.has(type ?? "") || venueTypes.has(addresstype ?? "") ? name : undefined)
     || namedAddress;
   const place = venue || locality;
-  return place ? { name: place, locality: locality ?? place, specific: Boolean(venue), address: addressText ?? null } : null;
+  const regions = [...new Set(regionLevels.flatMap((key) => {
+    const region = label.safeParse(address[key]);
+    return region.success ? [region.data] : [];
+  }))];
+  return place ? { name: place, locality: locality ?? place, specific: Boolean(venue), address: addressText ?? null, regions } : null;
 }
 
 function geocoder(operation: "reverse" | "search") {
@@ -56,9 +61,9 @@ async function readGeocoder(url: URL, signal?: AbortSignal, retry = false): Prom
   } catch (error) { if (retry) throw error; return null; }
 }
 
-type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean };
+type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[] };
 
-export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal): Promise<PlaceMatch[]> {
+export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false): Promise<PlaceMatch[]> {
   const url = geocoder("search");
   const local = mapPlaces(query, await mapRegions());
   if (!url) return local;
@@ -69,7 +74,7 @@ export async function searchPhotoPlaces(query: string, near?: Place, signal?: Ab
     url.searchParams.set("viewbox", [Math.max(-180, near.longitude - longitudeSpan), Math.min(90, near.latitude + .1),
       Math.min(180, near.longitude + longitudeSpan), Math.max(-90, near.latitude - .1)].join(","));
   }
-  const raw = await readGeocoder(url, signal);
+  const raw = await readGeocoder(url, signal, retry);
   if (!Array.isArray(raw)) return local;
   const found = raw.flatMap((item): PlaceMatch[] => {
     const match = reverseResult.safeParse(item);
@@ -78,7 +83,7 @@ export async function searchPhotoPlaces(query: string, near?: Place, signal?: Ab
     const placeLabel = match.data.name || resolved?.name;
     if (!placeLabel) return [];
     return [{ placeLabel, latitude: match.data.lat, longitude: match.data.lon,
-      detail: match.data.display_name, specific: resolved?.specific }];
+      detail: match.data.display_name, specific: resolved?.specific, category: match.data.type ?? match.data.category, regions: resolved?.regions }];
   });
   return [...new Map([...found, ...local].map((item) => [`${item.placeLabel}:${item.latitude.toFixed(4)}:${item.longitude.toFixed(4)}`, item])).values()].slice(0, 8);
 }
@@ -100,5 +105,5 @@ export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retr
   }
   const nearest = regionPlaces(await mapRegions()).map((item) => ({ name: item.placeLabel, distance: distanceKm(point, item) }))
     .filter((place) => place.distance <= 2).sort((a, b) => a.distance - b.distance)[0];
-  return nearest ? { name: nearest.name, locality: nearest.name, specific: false, address: null } : null;
+  return nearest ? { name: nearest.name, locality: nearest.name, specific: false, address: null, regions: [nearest.name] } : null;
 }

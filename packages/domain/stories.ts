@@ -100,6 +100,7 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
   const input = { promptVersion: 5, automatic, project: record.book, title: record.title, existingStory: "",
     dates: [evidence.day, evidence.end !== evidence.day ? evidence.end : null].filter(Boolean).join(" to ") || null,
     location: evidence.location || null, place: evidence.place, confirmedPlace: record.location_confirmed && Boolean(evidence.location),
+    leadingVenue: evidence.places[0]?.name ? { name: evidence.places[0].name, regions: evidence.places[0].regions } : null,
     photos, thumbnails: thumbnails.every(Boolean) ? thumbnails : [], personalContext: context };
   await tx.query("UPDATE memory_story_draft SET state='cancelled' WHERE memory=$1 AND state='pending'", [record.id]);
   await tx.query("UPDATE memory SET automatic_title_attempted=true WHERE id=$1", [record.id]);
@@ -147,7 +148,8 @@ export async function queueAutomaticStories() {
 export async function runStory(task: IngestionTask) {
   const { draft } = z.object({ draft: id }).parse(task.payload);
   const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; automatic?: boolean; location?: string | null;
-    place?: { latitude: number; longitude: number }; confirmedPlace?: boolean; photos?: { venueText?: string | null }[] }; project: string }>(`SELECT d.input,m.project
+    place?: { latitude: number; longitude: number }; confirmedPlace?: boolean; photos?: { venueText?: string | null }[];
+    leadingVenue?: { name: string; regions: string[] } | null }; project: string }>(`SELECT d.input,m.project
     FROM memory_story_draft d JOIN memory m ON m.id=d.memory WHERE d.id=$1 AND d.state='pending'`, [draft]);
   if (!record) return transaction((tx) => finishIngestionTask(tx, task));
   const cancelled = new AbortController();
@@ -156,18 +158,25 @@ export async function runStory(task: IngestionTask) {
       .then(({ rowCount }) => { if (!rowCount) cancelled.abort(); }).catch(() => {});
   }, 2000);
   let title: string | null = null;
+  let regions: string[] = [];
   const coordinate = record.input.place && point(record.input.place.latitude, record.input.place.longitude, true);
   let resolved: Awaited<ReturnType<typeof resolvePhotoPlace>> = null;
   try {
     if (record.input.confirmedPlace && record.input.location) title = record.input.location;
+    else if (record.input.leadingVenue?.name) {
+      title = record.input.leadingVenue.name;
+      regions = record.input.leadingVenue.regions;
+    }
     else if (coordinate) {
       resolved = await resolvePhotoPlace(coordinate, cancelled.signal, true);
+      regions = resolved?.regions ?? [];
       if (resolved?.specific) title = resolved.name;
       const findVenue = async (name: string) => {
         const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         const matches = await searchPhotoPlaces(name, coordinate, cancelled.signal);
-        return matches.find((match) => match.specific && normalize(match.placeLabel) === normalize(name)
-          && distanceKm(match, coordinate) <= .35)?.placeLabel ?? null;
+        const venue = matches.find((match) => match.specific && normalize(match.placeLabel) === normalize(name) && distanceKm(match, coordinate) <= .35);
+        if (venue?.regions?.length) regions = venue.regions;
+        return venue?.placeLabel ?? null;
       };
       if (!title) {
         const signs = [...new Set(record.input.photos?.flatMap((photo) => photo.venueText ?? []))].slice(0, 3);
@@ -198,10 +207,15 @@ export async function runStory(task: IngestionTask) {
       description: string; location: string; archived_at: Date | null; title_manual: boolean }>(
       `SELECT m.id AS memory,m.trip,d.revision AS expected,m.revision,m.title,m.description,m.location,p.archived_at,m.title_manual
         FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
+    if (current && record.input.leadingVenue?.name && !record.input.confirmedPlace) {
+      const live = (await memoryEvidence(tx, record.project, current.memory)).get(current.memory) ?? [];
+      const placeStillPresent = live.some((photo) => (photo.label ?? photo.calendarPlace?.name) === record.input.leadingVenue!.name);
+      if (!placeStillPresent) title = null;
+    }
     const result = title ? { title: title.slice(0, 70), description: "" } : null;
     if (current && current.revision === current.expected && !current.archived_at && !current.title_manual && result) {
-      await tx.query(`UPDATE memory SET title=$2,location=CASE WHEN location_confirmed THEN location ELSE $2 END,
-        protected=protected OR $3,revision=revision+1 WHERE id=$1`, [current.memory, result.title, !record.input.automatic]);
+      await tx.query(`UPDATE memory SET title=$2,location=CASE WHEN location_confirmed THEN location ELSE $2 END,place_regions=$4,
+        protected=protected OR $3,revision=revision+1 WHERE id=$1`, [current.memory, result.title, !record.input.automatic, JSON.stringify(regions)]);
       if (record.input.automatic && current.trip && resolved && coordinate) {
         const tripEvidence = await memoryEvidence(tx, record.project);
         const { rows: children } = await tx.query<{ id: string }>("SELECT id FROM memory WHERE trip=$1", [current.trip]);

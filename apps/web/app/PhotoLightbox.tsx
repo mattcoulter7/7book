@@ -47,12 +47,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const panel = openPanel?.asset === asset ? openPanel.type : null;
   const metadata = detail?.metadata;
   const rating = detail?.rating;
+  const calendar = detail?.calendar;
   const grade = score ?? (typeof rating?.score === "number" ? rating.score : null);
   const day = metadata?.localDate ?? date;
   const when = day ? dateLabel(day) : metadata?.dateRange
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const where = metadata
-    ? metadata.label || (metadata.place ? "Camera location available" : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
+    ? metadata.label || (calendar?.state === "matched" ? `${calendar.name} · Calendar match` : metadata.place ? "Camera location available"
+      : calendar ? "Place suggested from Calendar" : detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
     : place || "Place unknown";
 
   function navigate(action: () => void) {
@@ -199,6 +201,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <button disabled={saving}>Save date</button>
         </form>}
         {panel === "place" && <fieldset disabled={saving}>
+          {calendar && <div className="photo-actions">
+            <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
+            <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name,
+              latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Use this place</button>
+          </div>}
           {detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
           <PlacePicker initial={detail?.nearby ?? { placeLabel: metadata?.label ?? "", ...metadata?.place }}
           save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null })} /></fieldset>}

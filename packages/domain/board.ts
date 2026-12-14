@@ -8,19 +8,19 @@ import { lockProject, movePhotos, touchBook } from "./memories";
 import { applyRegroup, newMemory, newTrip, planRegroup } from "./memory-grouping";
 import type { Grouping, TripSource } from "@7book/clustering/memory-tree";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
-import { memoryEvidence, memoryOrder, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
+import { memoryEvidence, memoryOrder, orderMemories, type MemoryOrder, type MemoryPlace, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
   included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null;
-  trip?: { id: string; title: string; source: TripSource } | null; grouping?: Grouping | null; pick_count?: number };
+  trip?: { id: string; title: string; source: TripSource; places?: MemoryPlace[] } | null; grouping?: Grouping | null; pick_count?: number };
 
 async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
-    & { trip_title: string | null; trip_source: TripSource | null }>(`SELECT
+    & { trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,t.title AS trip_title,t.source AS trip_source
+    revision,trip,m.grouping,m.pick_count,m.place_regions,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);
 }
@@ -43,9 +43,11 @@ export async function readBoard(actor: string, project: string, editor = false):
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
-    memories: memories.map(({ memory: { id, title, hero, accent, included, revision, trip, trip_title, trip_source, grouping, pick_count }, day, location, place, inferred, distance }) =>
+    memories: memories.map(({ memory: { id, title, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
+      day, location, place, inferred, distance, tripName, tripPlaces }) =>
       ({ id, title, hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count,
-        trip: trip && trip_title && trip_source ? { id: trip, title: trip_title, source: trip_source } : null, photos: byMemory.get(id) ?? [] })),
+        trip: trip && trip_title && trip_source ? { id: trip, title: (trip_title_confirmed ? null : tripName) ?? trip_title,
+          source: !trip_title_confirmed && tripName ? "place" : trip_source, places: tripPlaces } : null, photos: byMemory.get(id) ?? [] })),
     tray: byMemory.get(null) ?? [] };
   });
 }

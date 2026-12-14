@@ -5,10 +5,12 @@ import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { captureTime, collectTrips, momentFit, splitMoments, tripFit, type Grouping, type Moment, type MomentPhoto, type Trip, type TripSource } from "@7book/clustering/memory-tree";
 import type { Tx } from "@7book/db";
+import { calendarApplies } from "./memory-order";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
-type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null; signals: unknown };
+type GroupingRow = PhotoMetadata & { memory: string | null; fixed: boolean; held: boolean; vector: string | null; signals: unknown;
+  inferred_name: string | null; inferred_latitude: number | null; inferred_longitude: number | null };
 type MemoryRow = { id: string; title: string; start_date: string | null; trip: string | null; grouping: Grouping | null;
   title_confirmed: boolean; trip_confirmed: boolean; included: boolean };
 
@@ -56,10 +58,12 @@ async function groupingRows(tx: Tx, project: string, vectors: boolean) {
           (other.provenance<>'suggested' OR other.excluded OR other.focal_x<>0.5 OR other.focal_y<>0.5 OR p.cover_asset=other.asset)
       ) OR EXISTS (SELECT 1 FROM selection_item si WHERE si.memory=m.id AND si.pinned)
       OR EXISTS (SELECT 1 FROM stack_override so WHERE so.memory=m.id),false) AS fixed,
-    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector,${vectors ? "analysis.result" : "NULL::jsonb"} AS signals
+    ${vectors ? "ae.embedding::text" : "NULL::text"} AS vector,${vectors ? "analysis.result" : "NULL::jsonb"} AS signals,
+    calendar.name AS inferred_name,calendar.latitude AS inferred_latitude,calendar.longitude AS inferred_longitude
     FROM project_asset pa JOIN project p ON p.id=pa.project
     JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN asset_metadata am ON am.asset=a.id
+    LEFT JOIN google_calendar_photo_place calendar ON calendar.asset=a.id AND calendar.owner=a.owner AND calendar.state='matched'
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
     LEFT JOIN memory m ON m.id=ma.memory
     LEFT JOIN memory_trip manual ON manual.id=m.trip AND manual.title_confirmed
@@ -82,8 +86,10 @@ function subjects(signals: unknown) {
 function asPhoto(row: GroupingRow): MomentPhoto {
   const metadata = normalizeMetadata(row.raw, row.overrides);
   const capture = groupCapture(row.raw, row.overrides);
+  const inferred = row.inferred_latitude !== null && row.inferred_longitude !== null && calendarApplies(row.raw, row.overrides, metadata)
+    ? { latitude: row.inferred_latitude, longitude: row.inferred_longitude } : null;
   return { ...capture, id: row.asset, day: metadata.dateConflict ? "" : capture.day,
-    place: metadata.placeConflict ? null : capture.place, label: metadata.placeConflict ? null : metadata.label,
+    place: metadata.placeConflict ? null : capture.place ?? inferred, label: metadata.placeConflict ? null : metadata.label ?? (inferred ? row.inferred_name : null),
     vector: row.vector ? JSON.parse(row.vector) as number[] : null, subjects: subjects(row.signals) };
 }
 

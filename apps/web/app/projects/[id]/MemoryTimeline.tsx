@@ -40,6 +40,11 @@ export function TripBranch({ trip, memories, open, toggle, busy, revision, renam
         <img key={id} src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" />)}</div>}
     </div>
     <div id={section} hidden={!open} className="timeline-trip-children" data-trip-children={trip.id}>
+      {open && Boolean(trip.places?.filter(({ name }) => name).length) && <details className="trip-places">
+        <summary>Places in this trip</summary>
+        <ul>{trip.places?.flatMap(({ name, latitude, longitude, photos }) => name
+          ? [<li key={`${name}-${latitude}-${longitude}`}>{name} · {photoTotal(photos)}</li>] : [])}</ul>
+      </details>}
       {open && children}
       {open && addMemory && <button type="button" className="quiet" aria-label={"New memory in " + trip.title} onClick={addMemory}>
         <Plus size={18} aria-hidden="true" /> New memory here

@@ -12,7 +12,7 @@ import { queueGrouping } from "./memory-grouping";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
 import { reassessPhotos } from "./photo-analysis";
 import { editorialVersion } from "@7book/ai/editorial";
-import { memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
+import { calendarApplies, memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -123,7 +123,10 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
       const place = memory.location_confirmed ? context.place : context.nearbyLocation;
       return place ? { ...place, placeLabel: context.location } : null;
     }) : null;
-  return { ...rest, metadata, nearby };
+  const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
+    ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string }>(`SELECT name,latitude,longitude,state
+      FROM google_calendar_photo_place WHERE owner=$1 AND asset=$2 AND state IN ('matched','suggested')`, [owner, asset])).rows[0] ?? null : null;
+  return { ...rest, metadata, nearby, calendar };
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);

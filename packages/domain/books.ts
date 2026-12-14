@@ -3,6 +3,7 @@ import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
+import { distanceKm } from "@7book/clustering";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
 import { fontHashes } from "../../packages/book/fonts";
@@ -41,9 +42,9 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
-  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">>(`SELECT
+  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note"> & { chapter_confirmed: boolean }>(`SELECT
     m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
-    trip,t.title AS chapter,CASE WHEN m.note_printable THEN m.context_note END AS note
+    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,CASE WHEN m.note_printable THEN m.context_note END AS note
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
@@ -62,10 +63,14 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     ORDER BY s.memory,s.position`, [project, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
       embeddingSpace, legacyRubric, legacyEditorialVersion, previousEditorialVersion]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
-  const stories = ordered.map(({ memory, day, end, location, place }) => ({
-    id: memory.id, title: memory.title, description: "", note: memory.note, chapter: memory.chapter, accent: memory.accent, hero: memory.hero, location,
+  const stories = ordered.map(({ memory, day, end, location, place, places, tripName }) => ({
+    id: memory.id, title: memory.title, description: "", note: memory.note, chapter: (!memory.chapter_confirmed ? tripName : null) ?? memory.chapter,
+    accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
-    coordinates: place, photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
+    coordinates: place, places: memory.location_confirmed ? place && places.some((item) => distanceKm(place, item) > .2)
+      ? [{ ...place, name: location || null, photos: 1 }, ...places.filter((item) => distanceKm(place, item) > .2)] : []
+      : places.filter((item) => item.name || !location && places.length > 1),
+    photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
   const photos = stories.flatMap((story) => story.photos);
   const suggested = suggestCover(photos, stories.map((memory) => memory.hero));
@@ -123,7 +128,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
   if (pending.transferring) issues.push(`${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
   if (pending.unresolved) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
   if (pending.preparing) issues.push(`Still being prepared · ${pending.preparing} ${pending.preparing === 1 ? "photo" : "photos"}`);
-  if (book.map && !stories.some((story) => story.coordinates)) issues.push("The memory map has no locations.");
+  if (book.map && !stories.some((story) => story.coordinates || story.places.length)) issues.push("The memory map has no locations.");
   if (invalidCover) issues.push("The saved cover photo is unavailable. This preview uses the automatic cover.");
   let scene;
   try { scene = await sceneForBook(data, true); }

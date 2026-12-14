@@ -257,6 +257,13 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
+      {context.places.filter(({ name }) => name).length > 1 && <ul className="memory-places">
+        {context.places.flatMap(({ name, latitude, longitude, photos }) => name
+          ? [<li key={`${name}-${latitude}-${longitude}`}><button type="button" className="quiet"
+              onClick={() => void save({ location: name, locationConfirmed: true, coordinates: { latitude, longitude } })}>
+              {name} · {photos} {photos === 1 ? "photo" : "photos"}
+            </button></li>] : [])}
+      </ul>}
       <PlacePicker initial={{ ...context.place, placeLabel: context.location }} save={(value) => void save({
         location: value.placeLabel, locationConfirmed: true,
         coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude },

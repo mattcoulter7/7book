@@ -324,13 +324,14 @@ export async function editMemory(owner: string, project: string, memory: string,
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
         included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,
         refresh_picks_at=CASE WHEN automatic_picks AND included<>$8 THEN now() ELSE refresh_picks_at END,
-        protected=true,title_manual=title_manual OR $13 WHERE id=$1`,
+        protected=true,title_manual=title_manual OR $13,place_regions=CASE WHEN $14 THEN '[]'::jsonb ELSE place_regions END WHERE id=$1`,
       [memory, fields.title || (!record.title_manual && fields.locationConfirmed && fields.location) || record.title,
         fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
         fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null,
-        fields.startDate !== undefined || fields.endDate !== undefined, Boolean(fields.title && fields.title !== record.title)]);
+        fields.startDate !== undefined || fields.endDate !== undefined, Boolean(fields.title && fields.title !== record.title),
+        fields.location !== undefined || fields.coordinates !== undefined]);
       if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
     } else if (data.op === "selection") {
       await savePicks(tx, record, data.fields.picks, data.fields.hero, "reviewed");

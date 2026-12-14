@@ -37,6 +37,9 @@ jobs:
       DATABASE_URL: postgresql://postgres:wave31-fixture@127.0.0.1:55432/wave31_ux
       APP_ORIGIN: http://127.0.0.1:3000
       MAP_REVERSE_GEOCODER_URL: http://127.0.0.1:43150/reverse
+      GOOGLE_CALENDAR_CLIENT_ID: calendar-browser-fixture
+      GOOGLE_CALENDAR_CLIENT_SECRET: calendar-browser-fixture-secret
+      GOOGLE_CALENDAR_ENCRYPTION_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
       BETTER_AUTH_SECRET: 7book-wave31-ephemeral-ci-browser-fixture
       STORAGE_ROOT: ${{ github.workspace }}/.local/wave31-blobs
       WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
@@ -67,6 +70,7 @@ jobs:
           node --import tsx evals/ux-hardening.ts
           node --import tsx evals/upload-batches.ts
           node --import tsx evals/v050.ts
+          node --import tsx evals/v050-calendar.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - uses: actions/upload-artifact@v4
         if: always()

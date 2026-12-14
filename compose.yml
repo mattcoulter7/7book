@@ -62,6 +62,10 @@ x-app-env: &app-env
   GOOGLE_PICKER_CLIENT_ID: ${GOOGLE_PICKER_CLIENT_ID:-}
   GOOGLE_PICKER_CLIENT_SECRET: ${GOOGLE_PICKER_CLIENT_SECRET:-}
   GOOGLE_PICKER_ENCRYPTION_KEY: ${GOOGLE_PICKER_ENCRYPTION_KEY:-}
+x-calendar-env: &calendar-env
+  GOOGLE_CALENDAR_CLIENT_ID: ${GOOGLE_CALENDAR_CLIENT_ID:-}
+  GOOGLE_CALENDAR_CLIENT_SECRET: ${GOOGLE_CALENDAR_CLIENT_SECRET:-}
+  GOOGLE_CALENDAR_ENCRYPTION_KEY: ${GOOGLE_CALENDAR_ENCRYPTION_KEY:-}
 x-ak-env: &ak-env
   AUTHENTIK_POSTGRESQL__HOST: auth-db
   AUTHENTIK_POSTGRESQL__NAME: authentik
@@ -179,7 +183,8 @@ services:
   web:
     image: 7book-app:local
     build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
-    environment: *app-env
+    environment:
+      <<: [*calendar-env, *app-env]
     volumes: ["storage:/data", "${MAP_REGION_DIRECTORY:-./packages/book/data}:/map-data:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -188,7 +193,8 @@ services:
     image: 7book-app:local
     build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
     command: ["npm","run","worker"]
-    environment: *app-env
+    environment:
+      <<: [*calendar-env, *app-env]
     volumes: ["storage:/data", "${MAP_REGION_DIRECTORY:-./packages/book/data}:/map-data:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
