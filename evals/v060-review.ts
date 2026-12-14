@@ -162,6 +162,9 @@ async function main() {
     await page.getByRole("button", { name: "Crop and rotate photo" }).click();
     await page.getByAltText("Photo being edited", { exact: true }).evaluate((img: HTMLImageElement) => img.decode());
     await page.getByRole("button", { name: "Resize crop from top left" }).press("Shift+ArrowRight");
+    const close = await page.getByRole("button", { name: "Close photo", exact: true }).boundingBox();
+    const corner = await page.getByRole("button", { name: "Resize crop from top right" }).boundingBox();
+    assert.ok(close && corner && close.y + close.height <= corner.y);
     await capture(page, "photo-crop-1440");
     if (process.argv.includes("--image-service")) {
       const save = page.waitForResponse((response) => response.url().endsWith("/edit") && response.request().method() === "POST");

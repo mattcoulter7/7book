@@ -89,7 +89,7 @@ export function ImageEdit({ asset, width, height, revision, edited, suggestedTur
         onClick={() => setTurn((degrees) => (degrees + 270) % 360)}><RotateCcw size={20} /></button>
       <button className="icon-button" type="button" disabled={busy || cropping} title="Rotate right" aria-label="Rotate right"
         onClick={() => setTurn((degrees) => (degrees + 90) % 360)}><RotateCw size={20} /></button>
-      <button type="button" disabled={busy || !changed} onClick={() => void apply()}>Apply edit</button>
+      <button type="button" className="coral" disabled={busy || !changed} onClick={() => void apply()}>Apply edit</button>
       <button className="quiet" type="button" disabled={busy} onClick={close}>Cancel</button>
       {edited && <button className="quiet" type="button" disabled={busy} onClick={() => void apply(true)}>Restore original</button>}
     </div>

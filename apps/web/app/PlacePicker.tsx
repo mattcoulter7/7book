@@ -208,7 +208,7 @@ export function PlacePicker({ initial, centre, purpose, save, useArea }: {
         onChange={(event) => setRadius(event.target.valueAsNumber)} /></label>}
       {placePoint && <button type="button" disabled={lookingUp || !boundary && !(radius >= .1 && radius <= 1000)}
         onClick={() => useArea(label || "Map area", { ...placePoint, radius: boundary ? 5 : radius, boundary })}>Search this area</button>}
-      {ready && <button type="button" className="quiet" onClick={() => {
+      {ready && !placeId && <button type="button" className="quiet" onClick={() => {
         const area = map.current?.area();
         if (area) useArea("Visible map", { ...area.center, radius: 5, boundary: { bounds: area.bounds } });
       }}>Search the visible map</button>}
