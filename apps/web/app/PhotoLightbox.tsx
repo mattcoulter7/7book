@@ -72,7 +72,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [suggestions, setSuggestions] = useState<{ asset: string; project: string; count: number }>();
   const [historyStatus, setHistoryStatus] = useState("");
   const [imageEdit, setImageEdit] = useState<{ asset: string; suggested?: 90 | 180 | 270 }>();
-  const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Awaited<ReturnType<typeof import("./google-place-map").googleVenue>> }>();
+  const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Pick<Awaited<ReturnType<typeof import("./google-place-map").googleVenue>>, "label" | "point"> }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;

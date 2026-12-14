@@ -98,6 +98,7 @@ jobs:
           node --import tsx evals/v050-google-maps.ts
           node --import tsx evals/location-review.ts
           node --import tsx evals/saved-place-review.ts
+          node --import tsx evals/memory-venues.ts
           node --import tsx evals/audience-map-history.ts
           node --import tsx evals/v050-calendar.ts
       - uses: actions/upload-artifact@v4
@@ -112,6 +113,7 @@ jobs:
             .local/review-and-spreads-evidence/
             .local/location-review-evidence/
             .local/saved-place-evidence/
+            .local/memory-venue-evidence/
             .local/book-review-evidence/
             .local/audience-map-history-evidence/
             .local/v060-evidence/

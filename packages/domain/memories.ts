@@ -8,6 +8,7 @@ import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7boo
 import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
 import { curationInput, queueCuration, savedCuration } from "./curation-state";
+import { checkVenueMove, queueVenueReconciliation } from "./memory-venues";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
@@ -305,6 +306,8 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   const incomingPins = rows.filter((row) => row.pinned).map((row) => ({ asset: row.asset, pinned: true }));
   if (!target && incomingPins.length) throw new BookError("PINNED_MOVE", "Unpin these photos before returning them to Unsorted.", 409);
   if ((source ?? null) === target) throw new BookError("SAME_MEMORY", "Choose a different memory.");
+  if (target) await checkVenueMove(tx, project, target, assets);
+  await queueVenueReconciliation(tx, project);
   await tx.query("UPDATE project_asset SET board_position=NULL WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
   const { rows: constraints } = source && target ? await tx.query<{ left_asset: string; right_asset: string; together: boolean }>(
     "SELECT left_asset,right_asset,together FROM stack_override WHERE memory=$1 AND left_asset=ANY($2::uuid[]) AND right_asset=ANY($2::uuid[])",

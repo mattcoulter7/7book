@@ -2,6 +2,8 @@ import { z } from "zod";
 import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/clustering/metadata";
 import type { Tx } from "@7book/db";
+import { bookVenueRelations } from "./memory-venues";
+import { venuePairKey } from "@7book/clustering/venue";
 
 export const memoryOrder = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("date") }),
@@ -84,8 +86,30 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string, t
     WHERE ma.project=$1 AND NOT ma.excluded AND ($2::uuid IS NULL OR ma.memory=$2)
       AND ($3::uuid IS NULL OR assigned.trip=$3) AND ma.asset IS DISTINCT FROM $4::uuid
     ORDER BY ma.asset`, [project, memory ?? null, trip ?? null, excludingAsset ?? null]);
-  return Map.groupBy(rows.filter(({ raw, overrides }) => !independent || independentLocation(raw ?? {}, overrides)).map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
+  const grouped = Map.groupBy(rows.filter(({ raw, overrides }) => !independent || independentLocation(raw ?? {}, overrides)).map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
     ({ memory, ...normalizeMetadata(raw ?? {}, overrides) })), (row) => row.memory);
+  if (independent) return grouped;
+  const relations = await bookVenueRelations(tx, project);
+  if (![...relations.values()].includes("same")) return grouped;
+  for (const photos of grouped.values()) {
+    const identified = photos.filter(({ googlePlaceId, placeConflict }) => googlePlaceId && !placeConflict);
+    const unique = [...new Set(identified.map(({ googlePlaceId }) => googlePlaceId!))].sort();
+    const groups: string[][] = [];
+    for (const id of unique) {
+      const matching = groups.filter((group) => group.some((other) => relations.get(venuePairKey(id, other)) === "same"));
+      const together = [id, ...matching.flat()];
+      if (together.some((a) => together.some((b) => relations.get(venuePairKey(a, b)) === "different"))) continue;
+      for (const group of matching) groups.splice(groups.indexOf(group), 1);
+      groups.push(together);
+    }
+    for (const group of groups.filter((items) => items.length > 1)) {
+      const aliases = identified.filter(({ googlePlaceId }) => group.includes(googlePlaceId!));
+      const main = aliases.find(({ label }) => label) ?? aliases[0];
+      const { googlePlaceId, label } = main;
+      for (const photo of aliases) { photo.googlePlaceId = googlePlaceId; photo.label = label; }
+    }
+  }
+  return grouped;
 }
 
 export function rankMemoryPlaces(evidence: PlaceEvidence[]) {

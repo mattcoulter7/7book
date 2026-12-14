@@ -4,6 +4,8 @@ import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { captureTime, collectTrips, momentFit, splitMoments, tripFit, type Grouping, type Moment, type MomentPhoto, type Trip, type TripSource } from "@7book/clustering/memory-tree";
 import { pool, transaction, type Tx } from "@7book/db";
+import { compareVenues } from "@7book/clustering/venue";
+import { bookVenueRelations, queueVenueReconciliation } from "./memory-venues";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
@@ -78,6 +80,7 @@ function asPhoto(row: GroupingRow): MomentPhoto {
   const capture = groupCapture(row.raw, row.overrides);
   return { ...capture, id: row.asset, day: metadata.dateConflict ? "" : capture.day,
     place: metadata.placeConflict ? null : capture.place, label: metadata.placeConflict ? null : metadata.label,
+    googlePlaceId: metadata.placeConflict ? null : metadata.googlePlaceId,
     vector: row.vector ? JSON.parse(row.vector) as number[] : null };
 }
 
@@ -134,14 +137,21 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, incoming: PhotoMetadat
   const existing = await currentMoments(tx, book.id, rows, photos);
   const current = existing.find((item) => item.memory.id === incomingRow.memory);
   if (current?.fixed || current?.held || current?.grouping === "theme") return false;
+  const venues = await bookVenueRelations(tx, book.id);
+  if (current?.photos.some((peer) => compareVenues(photo, peer, venues) === "different" ||
+    photo.googlePlaceId && peer.googlePlaceId && compareVenues(photo, peer, venues) === "uncertain")) {
+    await queueVenueReconciliation(tx, book.id);
+    return false;
+  }
   const datedNow = photo.day && current && current.memory.title === "Undated photos" && !current.memory.start_date;
   const available = existing.filter((moment) => moment.memory.included && moment.grouping !== "theme" && !moment.held && (!datedNow || moment !== current));
   const matches = available.flatMap((moment) => {
-    const fit = momentFit(photo, moment.photos.filter((item) => item.id !== photo.id));
+    const fit = momentFit(photo, moment.photos.filter((item) => item.id !== photo.id), venues);
     return fit && (!moment.fixed || fit.distance === -1) ? [{ moment, ...fit }] : [];
   }).sort((a, b) => a.distance - b.distance || a.moment.memory.id.localeCompare(b.moment.memory.id));
   const approximate = !matches.length && photo.day && photo.clock === null ? available.find((moment) =>
-    !moment.fixed && moment.grouping === "uncertain" && moment.photos.every((item) => item.day === photo.day && item.clock === null)) : null;
+    !moment.fixed && moment.grouping === "uncertain" && moment.photos.every((item) => item.day === photo.day && item.clock === null &&
+      compareVenues(photo, item, venues) !== "different")) : null;
   const best = matches[0] ?? (approximate ? { moment: approximate, grouping: "uncertain" as const } : null);
   // Existing placements only move for a clear improvement as more evidence arrives.
   if (current && !datedNow && (!best || best.moment === current ||
@@ -194,7 +204,7 @@ export async function planRegroup(tx: Tx, project: string) {
   const fixed = existing.filter((item) => item.fixed || item.held);
   const pinnedMembership = new Set(fixed.flatMap((item) => item.photos.map((photo) => photo.id)));
   const movable = rows.filter((row) => !row.held && !pinnedMembership.has(row.asset)).map((row) => photos.get(row.asset)!);
-  const { moments, review } = splitMoments(movable);
+  const { moments, review } = splitMoments(movable, await bookVenueRelations(tx, project));
   const adjustable = existing.filter((item) => !item.fixed && !item.held);
   const exact = new Map(adjustable.map((item) => [membershipKey(item.photos), item]));
   const planned = [...moments.map((moment) => ({ ...moment, previous: exact.get(membershipKey(moment.photos)), fixed: false })),
@@ -257,7 +267,7 @@ export async function retireTagMemories() {
     const photos = new Map(rows.map((row) => [row.asset, asPhoto(row)]));
     const themes = await currentMoments(tx, id, rows, photos);
     const automatic = themes.filter((item) => !item.fixed && !item.held);
-    const { moments, review } = splitMoments(automatic.flatMap((item) => item.photos));
+    const { moments, review } = splitMoments(automatic.flatMap((item) => item.photos), await bookVenueRelations(tx, id));
     if (automatic.length) {
       await applyRegroup(tx, id, {
         retired: automatic.map(({ memory }) => memory.id),

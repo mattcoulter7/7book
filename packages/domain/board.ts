@@ -131,11 +131,12 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         [project, JSON.stringify(revisions), asset, target]);
         if (!unchanged) throw stale();
       } else if (current.revision !== change.after_revision) throw stale();
-      const affected = [...before.memories.map((item) => item.id), ...(before.created ? [before.created] : [])];
+      const removed = [...(before.created ? [before.created] : []), ...(before.venueSplit?.created ?? [])];
+      const affected = [...before.memories.map((item) => item.id), ...removed];
       await tx.query("UPDATE memory SET hero=NULL WHERE id=ANY($1::uuid[])", [affected]);
       await tx.query("DELETE FROM memory_asset WHERE memory=ANY($1::uuid[])", [affected]);
       await tx.query("DELETE FROM clustering_exception WHERE project=$1 AND asset=ANY($2::uuid[])", [project, before.photos]);
-      if (before.created) await tx.query("DELETE FROM memory WHERE id=$1 AND project=$2", [before.created, project]);
+      if (removed.length) await tx.query("DELETE FROM memory WHERE id=ANY($1::uuid[]) AND project=$2", [removed, project]);
       await tx.query("INSERT INTO memory_asset SELECT * FROM jsonb_populate_recordset(NULL::memory_asset,$1::jsonb)", [JSON.stringify(before.items)]);
       await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(before.picks)]);
       await tx.query("INSERT INTO stack_override SELECT * FROM jsonb_populate_recordset(NULL::stack_override,$1::jsonb)", [JSON.stringify(before.stacks)]);
@@ -155,6 +156,14 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
       if (before.parent) await tx.query("UPDATE memory SET trip=$3,trip_confirmed=$4,revision=revision+1 WHERE id=$1 AND project=$2",
         [before.parent.id, project, before.parent.trip, before.parent.trip_confirmed]);
+      if (before.venueSplit) {
+        for (const source of before.venueSplit.sources) await tx.query(`UPDATE memory SET trip=$2,grouping=$3,location=$4,
+          start_date=$5,end_date=$6,place_regions=$7,automatic_title_attempted=$8,venue_split_suppressed=$9 WHERE id=$1`,
+        [source.id, source.trip, source.grouping, source.location, source.start_date, source.end_date,
+          JSON.stringify(source.place_regions), source.automatic_title_attempted, source.fingerprint]);
+        await tx.query(`DELETE FROM memory_trip t WHERE project=$1 AND id=ANY($2::uuid[])
+          AND NOT EXISTS(SELECT 1 FROM memory WHERE trip=t.id)`, [project, before.venueSplit.trips]);
+      }
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);

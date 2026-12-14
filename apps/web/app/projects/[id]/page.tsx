@@ -27,6 +27,7 @@ import { photoReview } from "@7book/domain/photo-review";
 import { PhotoReview } from "./PhotoReview";
 import { StandoutPhotos } from "./StandoutPhotos";
 import { InlineBookTitle } from "./InlineMemory";
+import { VenueReview } from "./VenueReview";
 
 export default async function ProjectPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string; section?: string }>;
@@ -112,6 +113,7 @@ export default async function ProjectPage({ params, searchParams }: {
       </nav>
     </section>
     <WorkspaceRefresh enabled={view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} />
+    <VenueReview project={project.id} revision={project.revision} />
     {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
       {gallery && <PhotoGallery project={project.id} initial={gallery} initialPhoto={photo.success && gallery.photos.some(({ id }) => id === photo.data) ? photo.data : undefined} />}
     </BookPhotos>}

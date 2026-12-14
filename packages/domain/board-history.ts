@@ -6,7 +6,13 @@ export type BoardBefore = { memories: { id: string; hero: string | null; selecti
   photos: string[]; created?: string; attachments?: { asset: string; imported_at: string | null }[];
   photoPositions?: { asset: string; board_position: number | null }[]; memoryOrder?: MemoryOrder;
   reviewMove?: { asset: string; target: string; revisions: { id: string; revision: number }[] };
-  parent?: { id: string; trip: string | null; trip_confirmed: boolean } };
+  parent?: { id: string; trip: string | null; trip_confirmed: boolean };
+  venueSplit?: {
+    created: string[]; trips: string[];
+    sources: { id: string; trip: string | null; grouping: string | null; location: string; start_date: string | null;
+      end_date: string | null; place_regions: string[]; automatic_title_attempted: boolean; fingerprint: string }[];
+  };
+};
 
 export async function captureBoardChange(tx: Tx, project: string, memories: string[], photos: string[]): Promise<BoardBefore> {
   const [{ rows: active }, { rows: positions }, { rows: items }, { rows: picks }, { rows: stacks }, { rows: exceptions }] = await Promise.all([

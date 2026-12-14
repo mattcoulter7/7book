@@ -11,6 +11,7 @@ import { queueAutomaticStories, runStory } from "@7book/domain/stories";
 import { runCuration } from "@7book/domain/curation";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
+import { queueVenueReconciliation, reconcilePendingVenues } from "@7book/domain/memory-venues";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis } from "@7book/domain/hosted-processing";
 import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
 import { runAutomaticRotation } from "@7book/domain/photo-edit";
@@ -48,7 +49,10 @@ async function runGrouping(task: IngestionTask) {
           AND (ma.memory IS NULL OR ma.provenance='suggested' AND NOT ma.excluded AND ma.focal_x=0.5 AND ma.focal_y=0.5
             AND m.automatic_picks AND NOT m.protected AND m.context_note='' AND m.included)
           AND NOT EXISTS (SELECT 1 FROM clustering_exception WHERE project=$1 AND asset=$2 AND resolution IS NOT NULL)`, [project, asset]);
-      if (photo && await groupPhoto(tx, book, photo)) await touchBook(tx, project);
+      if (photo && await groupPhoto(tx, book, photo)) {
+        await queueVenueReconciliation(tx, project);
+        await touchBook(tx, project);
+      }
     }
     await finishIngestionTask(tx, task);
   });
@@ -143,7 +147,7 @@ async function cleanup() {
 async function processServiceEvents() {
   while (!shutdown.signal.aborted) {
     const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
-      refreshAutomaticPicks().then(queueAutomaticStories)]);
+      reconcilePendingVenues().then(refreshAutomaticPicks).then(queueAutomaticStories)]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }

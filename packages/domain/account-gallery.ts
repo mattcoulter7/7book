@@ -10,6 +10,7 @@ import { editLibrary } from "./library";
 import { lockProject, touchBook } from "./memories";
 import { refreshMetadata, regroupAsset } from "./metadata";
 import { queueGrouping } from "./memory-grouping";
+import { queueVenueReconciliation } from "./memory-venues";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
 import { photoRemovalImpact } from "./photo-removal";
 import { reassessPhotos } from "./photo-analysis";
@@ -213,7 +214,10 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
       await regroupAsset(tx, asset, owner);
     }
   }
-  if (project) await touchBook(tx, project);
+  if (project) {
+    await queueVenueReconciliation(tx, project);
+    await touchBook(tx, project);
+  }
 }
 
 export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, evidence?: "reference") {

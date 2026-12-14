@@ -1,9 +1,10 @@
 import { distanceKm, type GroupCapture } from "./index";
 import { similarity } from "../selection";
+import { compareVenues, type VenueRelation } from "./venue";
 
 export type Grouping = "time" | "place" | "similarity" | "manual" | "uncertain" | "theme";
 export type TripSource = "time" | "place";
-export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null };
+export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null; googlePlaceId?: string | null };
 export type Moment = { photos: MomentPhoto[]; grouping: Grouping };
 export type Trip<T extends Moment = Moment> = { moments: T[]; source: TripSource };
 
@@ -11,7 +12,8 @@ const hour = 3_600_000;
 const day = 24 * hour;
 const dayStamp = (capture: GroupCapture) => Date.parse(capture.day + "T00:00:00Z");
 export const captureTime = (capture: GroupCapture) => capture.clock ?? dayStamp(capture);
-export function momentFit(photo: MomentPhoto, photos: MomentPhoto[]) {
+export function momentFit(photo: MomentPhoto, photos: MomentPhoto[], venues?: ReadonlyMap<string, VenueRelation>) {
+  if (photos.some((peer) => compareVenues(photo, peer, venues) === "different")) return null;
   if (photo.families.some((key) => photos.some((item) => item.families.includes(key)))) {
     return { distance: -1, grouping: "similarity" as const };
   }
@@ -60,7 +62,7 @@ export function tripFit<T extends Moment>(moment: T, trip: Trip<T>): TripSource 
   return closest <= 26 * hour ? "time" : null;
 }
 
-export function splitMoments(photos: MomentPhoto[]) {
+export function splitMoments(photos: MomentPhoto[], venues?: ReadonlyMap<string, VenueRelation>) {
   const moments: Moment[] = [];
   const review: MomentPhoto[] = [];
   const byFamily = new Map<string, Moment>();
@@ -69,13 +71,16 @@ export function splitMoments(photos: MomentPhoto[]) {
   const ordered = [...photos].sort((a, b) =>
     (captureTime(a) || Infinity) - (captureTime(b) || Infinity) || a.id.localeCompare(b.id));
   for (const photo of ordered) {
-    const family = photo.families.map((key) => byFamily.get(key)).find(Boolean);
+    const family = photo.families.map((key) => byFamily.get(key))
+      .find((moment) => moment && moment.photos.every((peer) => compareVenues(photo, peer, venues) !== "different"));
     const neighbors = byDay.get(photo.day) ?? [];
     const matches = neighbors.flatMap((moment) => {
-      const fit = momentFit(photo, moment.photos);
+      const fit = momentFit(photo, moment.photos, venues);
       return fit ? [{ moment, ...fit }] : [];
     }).sort((a, b) => a.distance - b.distance);
-    const chosen = family ?? matches[0]?.moment ?? (photo.clock === null ? daysToReview.get(photo.day) : undefined);
+    const approximate = photo.clock === null ? daysToReview.get(photo.day) : undefined;
+    const chosen = family ?? matches[0]?.moment ?? (approximate?.photos.every((peer) =>
+      compareVenues(photo, peer, venues) !== "different") ? approximate : undefined);
     if (chosen) {
       chosen.photos.push(photo);
       if (chosen.grouping !== "uncertain" && (family || matches[0]?.grouping === "similarity")) chosen.grouping = "similarity";

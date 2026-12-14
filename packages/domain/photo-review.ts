@@ -15,6 +15,8 @@ import { calendarApplies, destinationNames, independentLocation, memoryDestinati
 import { searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
 import { readReviewWarnings } from "./books";
+import { compareVenues } from "@7book/clustering/venue";
+import { bookVenueRelations } from "./memory-venues";
 
 const dayMs = 86_400_000;
 type Place = { latitude: number; longitude: number };
@@ -103,6 +105,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       || metadata.placeEvidence === "confirmed" || Boolean(metadata.googlePlaceId && !metadata.placeEvidence)) };
   });
   const thumbnails = new Set(photos.filter(({ thumb }) => thumb).map(({ asset }) => asset));
+  const venueRelations = await bookVenueRelations(db, project);
   const memories = Map.groupBy(photos.filter((photo) => photo.memory), (photo) => photo.memory);
   const byDay = Map.groupBy(photos.filter((photo) => photo.day !== null && photo.state === "ready"), (photo) => photo.day);
   const byTrip = Map.groupBy(photos.filter((photo) => photo.trip && photo.memory && photo.memory_included && photo.grouping !== "theme"), (photo) => photo.trip);
@@ -254,7 +257,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       if (photo.trip && memory && photo.memory_included && !peers.length && metadata.localDate && !metadata.dateConflict) {
         const others = Map.groupBy((byTrip.get(photo.trip) ?? []).filter((peer) => peer.memory !== memory), (peer) => peer.memory!);
         for (const [target, members] of others) {
-          if (members.length < 2) continue;
+          if (members.length < 2 || members.some(({ metadata: peer }) => !peer.placeConflict && compareVenues(metadata, peer, venueRelations) === "different")) continue;
           const match = members.flatMap((peer) => {
             if (!nearbyCapture(metadata, peer.metadata)) return [];
             const gap = metadata.place && peer.metadata.place && !metadata.placeConflict && !peer.metadata.placeConflict

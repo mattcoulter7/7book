@@ -89,8 +89,9 @@ export async function googlePlaceLabel(key: string, position?: Point, placeId?: 
 async function readVenue(key: string, placeId: string) {
   configure(key);
   const { Place } = await importLibrary("places");
-  const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["displayName", "formattedAddress", "location"] });
-  return { label: place.displayName || place.formattedAddress || "", point: place.location ? point(place.location) : null };
+  const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["id", "displayName", "formattedAddress", "location"] });
+  return { id: place.id || placeId, label: place.displayName || place.formattedAddress || "", address: place.formattedAddress || "",
+    point: place.location ? point(place.location) : null };
 }
 
 const pendingVenues = new globalThis.Map<string, ReturnType<typeof readVenue>>();
