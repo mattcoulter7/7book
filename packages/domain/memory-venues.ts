@@ -70,13 +70,20 @@ export function partitionVenues<T extends Member>(members: T[], decisions: Reado
   for (const [index, a] of known.entries()) for (const b of known.slice(index + 1)) {
     if (compareVenues(a, b, decisions) === "same") component.set(root(b.asset), root(a.asset));
   }
-  const groups = [...Map.groupBy(known, ({ asset }) => root(asset)).values()];
-  if (groups.some((group) => group.some((a) => group.some((b) => compareVenues(a, b, decisions) === "different")))) return null;
-  if (groups.length < 2 || groups.some((group, index) => groups.slice(index + 1).some((other) => {
-    const relations = group.flatMap((a) => other.map((b) => compareVenues(a, b, decisions)));
-    return !relations.includes("different") || relations.includes("same");
-  }))) return null;
-  return { groups, unknown };
+  const aliases = [...Map.groupBy(known, ({ asset }) => root(asset)).values()];
+  const conflict = (left: T[], right: T[]) =>
+    left.some((a) => right.some((b) => compareVenues(a, b, decisions) === "different"));
+  if (aliases.some((group) => conflict(group, group))) return null;
+  const ranked = aliases.map((photos) => ({ photos, conflicts: aliases.filter((other) => conflict(photos, other)).length,
+    key: photos.map(({ googlePlaceId, label, asset }) => googlePlaceId ?? label ?? asset).sort()[0] }))
+    .sort((a, b) => b.conflicts - a.conflicts || a.key.localeCompare(b.key));
+  const groups: T[][] = [];
+  for (const { photos } of ranked) {
+    const compatible = groups.find((group) => !conflict(photos, group));
+    if (compatible) compatible.push(...photos);
+    else groups.push([...photos]);
+  }
+  return groups.length > 1 ? { groups, unknown } : null;
 }
 
 export async function queueVenueReconciliation(tx: Tx, project: string) {
