@@ -388,7 +388,7 @@ export function MemoryStory({ project, detail, picks, include, extra, collaborat
             Include this note in the book
           </button>}
           {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Naming this memory…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
-            : !memory.title_manual && <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate name</button>}
+            : !memory.title_manual && memory.grouping !== "theme" && <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate name</button>}
           {draft?.state === "failed" && <p role="status">Couldn’t identify the place. Choose a place or edit the memory name.</p>}
         </div>
       </div>}

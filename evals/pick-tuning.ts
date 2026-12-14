@@ -12,7 +12,7 @@ import { defaultPickWeights, type PickWeights } from "@7book/selection/pick-weig
 const manifest = z.array(z.object({ memory: id, favorites: z.array(id).min(1) })).min(1);
 
 async function run(file: string) {
-  const fixtures = manifest.parse(JSON.parse(await readFile(file, "utf8")));
+  const fixtures = manifest.parse(JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/u, "")));
   const rows = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = [];

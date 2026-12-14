@@ -60,8 +60,8 @@ async function main() {
       providerCalls++;
       const grade = { grade: 3, evidence: "Garden fixture" };
       const assessment = { axes: { impact: grade, composition: grade, lightColour: grade, technical: grade, timing: grade },
-        positive: "Clear foreground.", limitation: null, sceneTags: ["garden"], shotType: "wide", uncertainty: "low",
-        technicalFlags: [], observation: "A garden bed surrounds the path.", objects: ["flower bed"], venueText: null, period: "day" };
+        positive: "Clear foreground.", limitation: null, tags: ["garden", "flower bed"], shotType: "wide", uncertainty: "low",
+        technicalFlags: [], observation: "A garden bed surrounds the path.", venueText: null, period: "day" };
       response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(assessment) } }] }));
     }
   });

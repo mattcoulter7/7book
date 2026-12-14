@@ -4,7 +4,9 @@
 
 ## Trips and moments
 
-A trip groups related moments over several days. Each moment can contribute up to seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates, visual embeddings, shared tags and distinctive objects can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality. A moment uses the confirmed place or a verified venue when available, and keeps a name entered by the owner or editor.
+A trip groups related moments over several days. Each moment can contribute up to seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates, visual embeddings and shared subject tags can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality. A moment uses the confirmed place or a verified venue when available, and keeps a name entered by the owner or editor.
+
+After capture grouping, 7book can turn remaining unreviewed single-photo memories into a recurring theme. A specific tag must appear on at least three different dates. For example, unrelated single photos tagged “gelato” can form a Gelato memory. An outing that already has several photos keeps its own memory. Themes appear alongside the timeline and can contribute one spread each.
 
 Use **Regroup memories** in the timeline to review and apply the current grouping to an existing book. Regrouping preserves photo assignments for reviewed picks, crops, notes, excluded shots, and manually edited memories. Standalone memories and moments can also be moved into a trip through the timeline.
 

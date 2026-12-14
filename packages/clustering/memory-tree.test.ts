@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collectTrips, momentFit, splitMoments, type MomentPhoto } from "./memory-tree";
+import { collectTrips, combineTagOutliers, momentFit, splitMoments, type MomentPhoto } from "./memory-tree";
 
 function photo(id: string, at: string | null, coordinates: [number, number] = [-37.35, 144.15], vector = [1, 0]): MomentPhoto {
   return { id, day: at?.slice(0, 10) ?? "", clock: at ? Date.parse(at + "Z") : null,
@@ -34,4 +34,18 @@ test("an entire day of imprecisely dated photos stays in one moment for review",
   assert.equal(moments.length, 1);
   assert.equal(moments[0].grouping, "uncertain");
   assert.equal(moments[0].photos.length, 50);
+});
+
+test("recurring themes combine dated single photos after capture grouping and stay separate from trips", () => {
+  const dates = ["2025-10-04T10:00", "2025-11-13T10:00", "2025-12-15T10:00"];
+  const gelato = dates.map((at, index) => ({ ...photo(`gelato-${index}`, at), subjects: ["Gelato", "food"] }));
+  const outing = ["2025-11-20T13:00", "2025-11-20T13:04"].map((at, index) => ({ ...photo(`outing-${index}`, at), subjects: ["gelato"] }));
+  const unrelated = dates.map((at, index) => ({ ...photo(`food-${index}`, at.replace("10:00", "16:00")), subjects: ["food"] }));
+  const capture = splitMoments([...gelato, ...outing, ...unrelated]);
+  const grouped = combineTagOutliers(capture.moments);
+  assert.equal(grouped.filter((item) => item.grouping === "theme").length, 1);
+  assert.deepEqual(grouped.find((item) => item.theme === "gelato")?.photos.map(({ id }) => id), gelato.map(({ id }) => id));
+  assert.deepEqual(grouped.find((item) => item.photos.length === 2)?.photos.map(({ id }) => id), outing.map(({ id }) => id));
+  assert.equal(collectTrips(grouped).find((trip) => trip.moments.some((moment) => moment.theme === "gelato"))?.moments.length, 1);
+  assert.ok(!combineTagOutliers(splitMoments(gelato.slice(0, 2)).moments).some((moment) => moment.theme));
 });

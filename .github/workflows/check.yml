@@ -71,6 +71,7 @@ jobs:
           node --import tsx evals/upload-batches.ts
           node --import tsx evals/v050.ts
           node --import tsx evals/v050-calendar.ts
+          node --import tsx evals/v050-themes.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - uses: actions/upload-artifact@v4
         if: always()

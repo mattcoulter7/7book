@@ -69,15 +69,15 @@ export async function editStory(owner: string, project: string, memory: string, 
 }
 
 type StoryRecord = MemoryPosition & { revision: number; title: string; description: string; book: string; context_note: string;
-  context_revision: number; title_manual: boolean };
+  context_revision: number; title_manual: boolean; grouping: string | null };
 const storyFields = `m.id,m.position,m.revision,m.title,m.description,m.context_note,m.context_revision,m.location,m.location_confirmed,
-  m.start_date::text,m.end_date::text,m.date_confirmed,m.latitude,m.longitude,m.title_manual,p.title AS book`;
+  m.start_date::text,m.end_date::text,m.date_confirmed,m.latitude,m.longitude,m.title_manual,m.grouping,p.title AS book`;
 
 async function queueStory(tx: Tx, owner: string, project: string, record: StoryRecord, context = record.context_note, automatic = false) {
-  if (record.title_manual) return false;
-  const { rows } = await tx.query<{ observation: string | null; sceneTags: string[] | null; venueText: string | null; note: string; thumbnail: string | null;
+  if (record.title_manual || record.grouping === "theme") return false;
+  const { rows } = await tx.query<{ observation: string | null; venueText: string | null; note: string; thumbnail: string | null;
     raw: Record<string, unknown> | null; overrides: Record<string, unknown> }>(`SELECT
-      aa.result->>'observation' AS observation,aa.result->'sceneTags' AS "sceneTags",aa.result->>'venueText' AS "venueText",
+      aa.result->>'observation' AS observation,aa.result->>'venueText' AS "venueText",
       CASE WHEN a.note_printable THEN a.context_note ELSE '' END AS note,t.storage_key AS thumbnail,md.raw,pa.overrides
     FROM selection_item s JOIN asset a ON a.id=s.asset AND a.owner=$2 AND a.deleted_at IS NULL AND a.state='ready'
     JOIN project_asset pa ON pa.project=$3 AND pa.asset=a.id AND pa.included
@@ -91,9 +91,9 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
   [record.id, owner, project, lock.preprocessingVersion, [editorialVersion, previousEditorialVersion, legacyEditorialVersion], editorialVersion]);
   if (!rows.length && !context.trim() && !record.location_confirmed) return false;
   const evidence = summarizeMemory(record, (await memoryEvidence(tx, project, record.id)).get(record.id) ?? []);
-  const photos = rows.map(({ observation, sceneTags, venueText, note, raw, overrides }) => {
+  const photos = rows.map(({ observation, venueText, note, raw, overrides }) => {
     const metadata = normalizeMetadata(raw ?? {}, overrides);
-    return { observation, sceneTags, venueText, note, date: metadata.dateConflict ? null : metadata.localDate,
+    return { observation, venueText, note, date: metadata.dateConflict ? null : metadata.localDate,
       location: metadata.placeConflict ? null : metadata.label };
   });
   const thumbnails = rows.map((photo) => photo.thumbnail);

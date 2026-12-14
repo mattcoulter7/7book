@@ -3,6 +3,7 @@ import { z } from "zod";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { assessmentSchema, embeddingSpace, lock, quality } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, rubric, type Editorial } from "@7book/ai/editorial";
+import { photoTags } from "@7book/ai/photo-tags";
 import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
@@ -24,6 +25,7 @@ export type Memory = {
   automatic_picks: boolean;
   pick_count: number;
   title_manual: boolean;
+  grouping: string | null;
 };
 export type MemoryPhoto = {
   id: string; name: string; stack: string; excluded: boolean; focal_x: number; focal_y: number;
@@ -49,7 +51,7 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual,m.grouping`;
 
 export async function lockProject(tx: Tx, actor: string, project: string, allowEditor = false) {
   const editorOwner = allowEditor ? await editableProjectOwner(tx, actor, project) : undefined;
@@ -149,14 +151,13 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
   const candidates: Candidate[] = rows.map((row) => {
     const metadata = normalizeMetadata(row.raw ?? {}, row.overrides);
     const analysis = row.assessment ?? row.legacy;
-    const textList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
     return {
     id: row.id, excluded: row.excluded, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
     at: metadata.instant ? Date.parse(metadata.instant) : null, variantKeys: metadata.variantKeys,
     quality: row.assessment ? row.assessment.score / 100
       : typeof row.legacy?.score === "number" ? row.legacy.score / 100 : null,
     type: typeof analysis?.shotType === "string" ? analysis.shotType : undefined,
-    people: metadata.people, tags: [...textList(analysis?.sceneTags), ...textList(analysis?.objects)],
+    people: metadata.people, tags: photoTags(analysis),
     };
   });
   // Emerging automatic stacks may never invalidate reviewed picks or pins.
@@ -343,7 +344,7 @@ export async function editMemory(owner: string, project: string, memory: string,
           : "Remove picks before setting a smaller count.", 409);
       }
       const prior = record.automatic_picks ? await curationInput(tx, memory) : null;
-      await tx.query("UPDATE memory SET pick_count=$2,revision=revision+1 WHERE id=$1", [memory, data.count]);
+      await tx.query("UPDATE memory SET pick_count=$2,protected=true,revision=revision+1 WHERE id=$1", [memory, data.count]);
       if (prior) {
         const next = suggest(candidates, pins, overrides, await savedCuration(tx, memory, prior.snapshot), data.count);
         await savePicks(tx, { ...record, pick_count: data.count }, next.picks, next.hero, "automatic");
