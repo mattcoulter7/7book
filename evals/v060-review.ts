@@ -195,11 +195,13 @@ async function main() {
     await phone.getByRole("button", { name: "Change profile photo" }).tap();
     await phone.getByText("Choose from library", { exact: true }).tap();
     await phone.locator(".avatar-library button").first().tap();
-    await phone.getByText("Profile photo updated.", { exact: true }).waitFor();
-    await phone.reload();
-    await phone.locator(".profile-avatar img").waitFor();
-    await phone.getByRole("button", { name: "Change profile photo" }).tap();
+    const crop = phone.getByRole("group", { name: "Square crop with circular preview" });
+    const frame = await crop.boundingBox();
+    assert.ok(frame && Math.abs(frame.width - frame.height) <= 1);
+    await phone.getByRole("button", { name: "Use profile photo", exact: true }).waitFor();
     await capture(phone, "profile-photo-390");
+    // The follow-up fixture saves both crop sources against the image service.
+    await phone.getByRole("button", { name: "Cancel", exact: true }).tap();
     const replacement = fixture.assets[525];
     const transfer = randomUUID();
     const { rows: [importBook] } = await pool.query<{ id: string; owner: string }>(`SELECT id,owner FROM project WHERE library_import
