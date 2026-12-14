@@ -55,7 +55,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5
       - run: python fixtures/generate.py .local/wave31-fixtures --ux-derivatives
       - run: |
           mkdir -p .local/wave31-axe
@@ -79,6 +79,11 @@ jobs:
           node --import tsx evals/v060-sharing.ts
           node --import tsx evals/assessment-provider-switch.ts
           node --import tsx evals/review-and-spreads.ts
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/book-review-image.log 2>&1 &
+          image_pid=$!
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
+          node --import tsx evals/book-review-followup.ts
+          kill "$image_pid"
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
           test -s .local/wave31-evidence/board-interactions.webm
@@ -92,6 +97,8 @@ jobs:
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
           node --import tsx evals/v050-google-maps.ts
           node --import tsx evals/location-review.ts
+          node --import tsx evals/saved-place-review.ts
+          node --import tsx evals/memory-venues.ts
           node --import tsx evals/audience-map-history.ts
           node --import tsx evals/v050-calendar.ts
       - uses: actions/upload-artifact@v4
@@ -105,6 +112,9 @@ jobs:
             .local/v050-evidence/
             .local/review-and-spreads-evidence/
             .local/location-review-evidence/
+            .local/saved-place-evidence/
+            .local/memory-venue-evidence/
+            .local/book-review-evidence/
             .local/audience-map-history-evidence/
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png

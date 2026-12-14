@@ -201,12 +201,20 @@ function memoryCaption(story: Story, page: Page, first: boolean, dimensions: Boo
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
-  const text = ellipsiseIfNeeded(content, w, size);
+  const wrapped = lines(content, w, size, "body");
+  const shown = wrapped.slice(0, 3).map((line, index) =>
+    index === 2 && wrapped.length > 3 ? ellipsise(line, w, size, "body") : line);
   const { ascent, descent } = lineMetrics(size, "body");
-  const h = ascent + descent;
-  const bounds = { x, y: edgeToEdge ? dimensions.height - edge - h : edge, w: measure(text, size, "body"), h };
+  const lineHeight = ascent + descent;
+  const h = lineHeight * shown.length;
+  const bounds = { x, y: edgeToEdge ? dimensions.height - edge - h : edge,
+    w: Math.max(...shown.map((line) => measure(line, size, "body"))), h };
   if (edgeToEdge && page.side === "right") bounds.x = x + w - bounds.w;
-  page.text.push({ x: bounds.x, y: bounds.y + ascent, text, size, font: "body", bounds });
+  shown.forEach((text, index) => {
+    const y = bounds.y + index * lineHeight;
+    page.text.push({ x: bounds.x, y: y + ascent, text, size, font: "body",
+      bounds: { x: bounds.x, y, w: measure(text, size, "body"), h: lineHeight } });
+  });
   return bounds;
 }
 

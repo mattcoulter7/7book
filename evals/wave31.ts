@@ -241,7 +241,9 @@ async function verifyBoard(page: Page, fixture: Awaited<ReturnType<typeof seed>>
   await visit(page, url);
   await first.waitFor();
   await page.locator('[data-board-view="expanded"]').waitFor();
-  assert.deepEqual(await order(), fixture.memories);
+  const emptyMemory = fixture.memories.at(-1)!;
+  assert.deepEqual(await order(), fixture.memories.filter((id) => id !== emptyMemory));
+  assert.equal(await memory(page, emptyMemory).count(), 0);
   for (const width of process.argv.includes("--motion-only") ? [] : matrix) {
     await page.setViewportSize(widths(width));
     await first.locator("img").first().evaluate((image: HTMLImageElement) => image.decode());
@@ -424,7 +426,7 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await page.setViewportSize(widths(1440));
   await visit(page, detail);
   const editor = page.locator(".memory-editor");
-  const title = editor.getByRole("button", { name: /^Edit memory title/ });
+  const title = editor.getByRole("heading", { name: "Mornington Peninsula", exact: true });
   const thought = editor.getByRole("button", { name: "What do you remember?", exact: true });
   const note = editor.getByRole("textbox", { name: "What do you remember?" });
   const chips = editor.locator(".memory-chips");
@@ -454,41 +456,17 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
   await noOverflow(page);
   const cloudBox = await bounds(cloud), titleBox = await bounds(title);
   assert.ok(cloudBox.y + cloudBox.height <= titleBox.y + 1);
-  await title.focus();
-  const focusedTitle = await bounds(title);
+  const placeEdit = editor.getByRole("button", { name: "Edit place", exact: true });
+  await placeEdit.focus();
+  const focusedTitle = await bounds(placeEdit);
   const dock = await bounds(page.locator(".activity-dock"));
   assert.ok(focusedTitle.y + focusedTitle.height <= dock.y, "The Activity dock must leave focused editor controls visible");
   await shot(page, "thought-cloud-mobile");
   await page.setViewportSize(widths(1440));
   await thought.click();
 
-  await title.click();
-  const input = editor.getByRole("textbox", { name: "Memory title" });
-  await input.fill("A quieter sunrise");
-  await page.keyboard.press("Escape");
-  await editor.getByRole("button", { name: /Edit memory title, Sunrise/ }).waitFor();
-  await title.click();
-  await input.fill("A quieter sunrise");
-  const saved = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/workspace")
-    && response.request().postDataJSON()?.input?.fields?.title === "A quieter sunrise" && response.ok());
-  await page.keyboard.press("Enter");
-  await saved;
-  await title.filter({ hasText: "A quieter sunrise" }).waitFor();
-
-  assert.equal(await editor.getByRole("button", { name: "Edit memory description" }).count(), 0);
-  await title.click();
-  const { rows: [noteRevision] } = await pool.query<{ context_revision: number }>("SELECT context_revision FROM memory WHERE id=$1", [id]);
-  const noteFromAnotherTab = await page.request.post("/api" + path + "/workspace", { headers: { origin }, data: {
-    type: "story", memory: id, input: { op: "note", text: noteValue + " We packed before dawn.", noteRevision: noteRevision.context_revision },
-  } });
-  assert.ok(noteFromAnotherTab.ok(), await noteFromAnotherTab.text());
-  const savedWithNote = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/workspace")
-    && response.request().postDataJSON()?.input?.fields?.title === "When the hills changed colour" && response.ok());
-  await input.fill("When the hills changed colour");
-  await page.keyboard.press("Enter");
-  await savedWithNote;
-  await visit(page, detail);
-  await title.filter({ hasText: "When the hills changed colour" }).waitFor();
+  assert.equal(await editor.getByRole("button", { name: /Edit memory (description|title)/ }).count(), 0);
+  await title.waitFor();
 
   await pool.query("UPDATE memory SET note_printable=false WHERE id=$1", [id]);
   await visit(page, detail);
@@ -523,7 +501,7 @@ async function verifyDetail(page: Page, fixture: Awaited<ReturnType<typeof seed>
     SELECT id,revision-1,'','{}','ready','{"title":"Draft from earlier","description":"An earlier draft."}' FROM memory WHERE id=$1`, [id]);
   await visit(page, detail);
   assert.equal(await editor.getByRole("heading", { name: "Draft from earlier" }).count(), 0);
-  await title.filter({ hasText: "When the hills changed colour" }).waitFor();
+  await title.waitFor();
   await visit(page, path + "?view=book");
   await page.getByRole("heading", { name: "Book pages" }).waitFor();
   assert.equal(await page.getByRole("slider").count(), 0);
@@ -537,6 +515,9 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await pool.query(`INSERT INTO memory_trip(id,project,title,source) VALUES ($1,$2,'Coast trip','place')`, [trip, fixture.project]);
   await pool.query(`UPDATE memory SET trip=$1,grouping='time' WHERE id=ANY($2::uuid[])`, [trip, [first, second]]);
   await pool.query(`UPDATE memory SET grouping='uncertain' WHERE id=$1`, [third]);
+  await pool.query(`UPDATE project_asset pa SET overrides=pa.overrides||jsonb_build_object('placeLabel',m.name)
+    FROM memory_asset ma JOIN (VALUES ($1::uuid,'Dune Trail'),($2::uuid,'Coast Jetty')) AS m(id,name) ON m.id=ma.memory
+    WHERE pa.asset=ma.asset AND pa.project=ma.project`, [first, second]);
   const section = page.locator(`[data-memory-trip="${trip}"]`);
   const tripCards = () => ids(section.locator("[data-memory-card]"), "data-memory-card");
   for (const width of matrix) {
@@ -556,12 +537,12 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
     }
   }
   await page.setViewportSize(widths(1440));
-  const collapse = section.getByRole("button", { name: "Collapse Coast trip" });
+  const collapse = section.getByRole("button", { name: "Collapse Trip to Dune Trail" });
   await collapse.focus();
   await page.keyboard.press("Enter");
   assert.deepEqual(await tripCards(), []);
   await visit(page, path);
-  await section.getByRole("button", { name: "Expand Coast trip" }).click();
+  await section.getByRole("button", { name: "Expand Trip to Dune Trail" }).click();
   assert.deepEqual(await tripCards(), [first, second]);
 
   await memory(page, first).getByRole("button", { name: /Reorder/ }).focus();
@@ -574,13 +555,10 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await visit(page, path);
   assert.deepEqual(await tripCards(), [second, first]);
 
-  await section.getByRole("button", { name: "Edit trip title, Coast trip" }).click();
-  const title = section.getByRole("textbox", { name: "Trip title" });
-  await title.fill("Week by the water");
-  await title.press("Enter");
-  await section.getByRole("button", { name: "Edit trip title, Week by the water" }).waitFor();
-  await visit(page, path);
-  await section.getByRole("button", { name: "Edit trip title, Week by the water" }).waitFor();
+  await section.getByRole("heading", { name: "Trip to Dune Trail", exact: true }).waitFor();
+  await section.getByText("Places in this trip", { exact: true }).click();
+  await section.getByText("Coast Jetty \u00b7 11 photos", { exact: true }).waitFor();
+  assert.equal(await section.getByRole("button", { name: /Edit trip title/ }).count(), 0);
 
   await memory(page, third).getByRole("button", { name: /Reorder/ }).focus();
   await page.keyboard.press("Space");
@@ -601,7 +579,7 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await page.getByText("Automatic memories regrouped.").waitFor();
   await visit(page, path);
   await section.getByText(/3 memories · 32 photos/).waitFor();
-  console.log("Timeline counts, geometry, disclosure, sibling reorder, rename, reparent and regroup preview/apply passed");
+  console.log("Timeline counts, geometry, disclosure, sibling reorder, place heading, reparent and regroup preview/apply passed");
 }
 
 async function verifyActivity(page: Page, fixture: Awaited<ReturnType<typeof seed>>) {

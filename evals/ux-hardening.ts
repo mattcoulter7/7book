@@ -103,34 +103,32 @@ async function main() {
     });
 
     await check("title-draft-recovery", async (page) => {
-      const memory = fixture.memories[0];
-      const detail = "/projects/" + fixture.project + "?view=memories&memory=" + memory;
-      const title = page.getByRole("button", { name: /^Edit memory title/ });
-      const input = page.getByRole("textbox", { name: "Memory title" });
+      const detail = "/projects/" + fixture.project;
+      const title = page.getByRole("button", { name: /^Edit book title/ });
+      const input = page.getByRole("textbox", { name: "Book title" });
       const edited = "Sunrise at the quiet shore";
       const reject = async (route: Route) => {
-        if (route.request().postDataJSON()?.input?.op === "story") await route.abort();
+        if (route.request().postDataJSON()?.type === "renameBook") await route.abort();
         else await route.continue();
       };
       await visit(page, detail);
       await page.route("**/workspace", reject);
       await title.click();
       await input.fill(edited);
-      const rejected = page.waitForEvent("requestfailed", (request) => request.postDataJSON()?.input?.op === "story");
+      const rejected = page.waitForEvent("requestfailed", (request) => request.postDataJSON()?.type === "renameBook");
       await Promise.all([input.press("Enter"), rejected]);
       assert.equal(await input.inputValue(), edited);
       await page.unroute("**/workspace", reject);
-      const saved = page.waitForResponse((response) => response.ok() && response.request().postDataJSON()?.input?.fields?.title === edited);
+      const saved = page.waitForResponse((response) => response.ok() && response.request().postDataJSON()?.title === edited);
       await Promise.all([visit(page, detail), saved]);
       await visit(page, detail);
       await title.filter({ hasText: edited }).waitFor();
 
       await title.click();
-      const latest = await pool.query<{ revision: number }>("SELECT revision FROM memory WHERE id=$1", [memory]);
       const workspace = `/api/projects/${fixture.project}/workspace`;
       const newer = "Sunrise with the whole family";
       const response = await page.request.post(workspace, { headers: { origin }, data: {
-        type: "memory", memory, input: { op: "story", fields: { revision: latest.rows[0].revision, title: newer } },
+        type: "renameBook", title: newer, previous: edited,
       } });
       assert.ok(response.ok(), await response.text());
       await input.fill("The walk at dawn");

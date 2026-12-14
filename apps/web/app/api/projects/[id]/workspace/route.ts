@@ -12,6 +12,7 @@ import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
 import { decidePhotoReview, photoReview, reviewDecision, reviewKey } from "@7book/domain/photo-review";
+import { latestVenueSplit, saveVenueDecisions, venueDecisions, venuePairs } from "@7book/domain/memory-venues";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -26,6 +27,7 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
   z.object({ type: z.literal("review"), input: reviewDecision }),
+  z.object({ type: z.literal("venues"), input: venueDecisions }),
   z.object({ type: z.literal("standout"), input: z.object({ revision, asset: id, memory: id, replace: id }) }),
   z.object({ type: z.literal("replacePhoto"), input: z.object({ revision, transfer: id, asset: id }) }),
   z.object({ type: z.literal("textFit"), memory: id, input: z.object({
@@ -48,6 +50,11 @@ export async function GET(request: Request, { params }: Context) {
     const project = id.parse((await params).id);
     const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
+    if (query.has("venues")) {
+      if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      const [pairs, undo] = await Promise.all([venuePairs(pool, project), latestVenueSplit(user.id, project)]);
+      return Response.json({ pairs, undo }, { headers: { "cache-control": "private, no-store" } });
+    }
     if (query.has("replacement")) {
       if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       return Response.json(await readReplacement(user.id, id.parse(query.get("replacement"))), { headers: { "cache-control": "private, no-store" } });
@@ -57,7 +64,7 @@ export async function GET(request: Request, { params }: Context) {
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
       const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
       const focus = id.optional().parse(query.get("focus") ?? undefined);
-      const result = await photoReview(user.id, project, after, prefer, preferKey, focus, query.has("onlyPicked"), query.has("placeFirst"));
+      const result = await photoReview(user.id, project, after, prefer, preferKey, focus, query.has("onlyPicked"), query.has("placeFirst"), query.has("print"));
       return Response.json(query.has("count") ? { suggestions: result.suggestions } : result, { headers: { "cache-control": "private, no-store" } });
     }
     const memory = query.get("memory");
@@ -103,6 +110,7 @@ export async function POST(request: Request, { params }: Context) {
     if (data.type === "review") {
       return Response.json(await decidePhotoReview(user.id, project, data.input));
     }
+    if (data.type === "venues") return Response.json(await saveVenueDecisions(user.id, project, data.input));
     if (data.type === "sharing") return Response.json(await editSharing(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));
     if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });

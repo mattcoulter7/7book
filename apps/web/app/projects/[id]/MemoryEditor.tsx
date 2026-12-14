@@ -213,7 +213,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
         href={`/projects/${project}?view=book&memory=${memory.id}&zoom=1#book-pages`}><BookOpen size={21} /></Link>}
     </div>
     <section className={"memory-hero memory-editor-hero accent-" + memory.accent % 4 + (hero ? "" : " no-hero")}>
-      <MemoryStory project={project} detail={initial} picks={selection.picks.length} include={() => include()} collaborator={collaborator}
+      <MemoryStory project={project} detail={initial} include={() => include()} collaborator={collaborator}
         extra={photos.length > 0 && memories.length > 1 ? <details><summary>Merge into another memory</summary>
           <p>This moves every photo and leaves this story outside the book.</p>
           {memories.filter(({ id }) => id !== memory.id).map((target) =>
@@ -282,7 +282,8 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
               <dl className="pick-weight-list">
                 <div><dt>Memory comparison</dt><dd>{points(result.comparison)}</dd></div>
                 <div><dt>7book assessment</dt><dd>{points(result.assessment)}</dd></div>
-                <div><dt>Visual variety, people and subjects</dt><dd>{points(result.variety)}</dd></div>
+                <div><dt>Visual variety and subjects</dt><dd>{points(result.variety)}</dd></div>
+                <div><dt>People coverage</dt><dd>{points(result.people)}</dd></div>
                 <div><dt>Shot types</dt><dd>{points(result.shot)}</dd></div>
                 <div><dt>Capture times</dt><dd>{points(result.time)}</dd></div>
               </dl>

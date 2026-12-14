@@ -176,10 +176,13 @@ async function main() {
     await page.locator("#book-pages svg[role=img]").first().waitFor();
     await page.locator("#book-pages").scrollIntoViewIfNeeded();
     await capture(page, "flexible-book-pages-1440");
-    await page.getByRole("button", { name: "Sunrise by the water · Walk through the dunes", exact: true }).click();
+    await page.getByRole("button", { name: "Coastal Coffee · Mornington Peninsula", exact: true }).click();
     const edits = page.getByLabel("Edit the displayed memories", { exact: true });
-    assert.match((await edits.getByRole("link", { name: "Edit Sunrise by the water" }).getAttribute("href")) ?? "", new RegExp(firstMemory));
-    assert.match((await edits.getByRole("link", { name: "Edit Walk through the dunes" }).getAttribute("href")) ?? "", new RegExp(secondMemory));
+    const links = edits.getByRole("link");
+    await links.nth(1).waitFor();
+    const targets = await links.evaluateAll((items) => items.map((item) => new URL((item as HTMLAnchorElement).href).searchParams.get("memory")));
+    assert.deepEqual(targets, [firstMemory, secondMemory]);
+    await edits.getByRole("link", { name: "Edit Coastal Coffee", exact: true }).waitFor();
 
     await page.goto(path);
     await page.getByRole("button", { name: "Share", exact: true }).click();
@@ -195,11 +198,13 @@ async function main() {
     await phone.getByRole("button", { name: "Change profile photo" }).tap();
     await phone.getByText("Choose from library", { exact: true }).tap();
     await phone.locator(".avatar-library button").first().tap();
-    await phone.getByText("Profile photo updated.", { exact: true }).waitFor();
-    await phone.reload();
-    await phone.locator(".profile-avatar img").waitFor();
-    await phone.getByRole("button", { name: "Change profile photo" }).tap();
+    const crop = phone.getByRole("group", { name: "Square crop with circular preview" });
+    const frame = await crop.boundingBox();
+    assert.ok(frame && Math.abs(frame.width - frame.height) <= 1);
+    await phone.getByRole("button", { name: "Use profile photo", exact: true }).waitFor();
     await capture(phone, "profile-photo-390");
+    // The follow-up fixture saves both crop sources against the image service.
+    await phone.getByRole("button", { name: "Cancel", exact: true }).tap();
     const replacement = fixture.assets[525];
     const transfer = randomUUID();
     const { rows: [importBook] } = await pool.query<{ id: string; owner: string }>(`SELECT id,owner FROM project WHERE library_import

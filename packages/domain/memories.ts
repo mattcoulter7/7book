@@ -8,6 +8,7 @@ import { BookError, id, ids, memoryInput, revision, selectionInput } from "@7boo
 import { pool, transaction, type Tx } from "@7book/db";
 import { pairKey, stacks, suggest, validateSelection, type Candidate, type Override, type Pick } from "@7book/selection";
 import { curationInput, queueCuration, savedCuration } from "./curation-state";
+import { checkVenueMove, queueVenueReconciliation } from "./memory-venues";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
@@ -83,7 +84,8 @@ export async function listMemories(actor: string, project: string, editor = fals
       coalesce(m.hero,(SELECT asset FROM memory_asset WHERE memory=m.id AND NOT excluded ORDER BY asset LIMIT 1)) AS photo,
       (SELECT count(*)::int FROM selection_item WHERE memory=m.id) AS picked,
       (SELECT count(*)::int FROM memory_asset WHERE memory=m.id AND NOT excluded) AS total
-      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2`, [project, owner]),
+      FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND p.owner=$2
+      AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project, owner]),
     tx.query<{ id: string; name: string; reasons: string[]; suggestion: string | null }>(`SELECT a.id,a.name,e.reasons,e.suggestion
       FROM clustering_exception e JOIN project_asset pa ON pa.project=e.project AND pa.asset=e.asset
       JOIN asset a ON a.id=e.asset AND a.owner=pa.owner
@@ -91,7 +93,8 @@ export async function listMemories(actor: string, project: string, editor = fals
       ORDER BY a.created_at,a.id LIMIT 501`, [project, owner]),
   ]);
   const ordered = memories.rows.length ? orderMemories(memories.rows, await memoryEvidence(tx, project), memories.rows[0].memory_order)
-    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location,
+    .map(({ memory: { memory_order: _order, ...memory }, day, location, destinations }) => ({ ...memory, start_date: day, location, destinations,
+      title: location || day || "Undated memory",
       context_note: editor ? "" : memory.context_note })) : [];
   return { memories: ordered, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
   });
@@ -104,7 +107,8 @@ export async function readMemory(actor: string, project: string, memory: string,
     if (!owner) return null;
     const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null; size: string }>(`SELECT ${memoryColumns},p.photo_fit,p.size,t.title AS chapter
       FROM memory m JOIN project p ON p.id=m.project LEFT JOIN memory_trip t ON t.id=m.trip
-      WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
+      WHERE m.id=$1 AND m.project=$2 AND p.owner=$3
+        AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [memory, project, owner]);
     if (!record) return null;
     if (editor && !record.note_printable) record.context_note = "";
     const { photos, candidates, overrides, picks } = await reviewData(tx, memory);
@@ -234,10 +238,10 @@ export async function setBookPickTarget(tx: Tx, project: string, count: number) 
   }
 }
 
-export async function refreshAutomaticPicks() {
+export async function refreshAutomaticPicks(project?: string) {
   const { rows } = await pool.query<{ id: string; project: string }>(`SELECT m.id,m.project FROM memory m
     JOIN project p ON p.id=m.project WHERE m.refresh_picks_at IS NOT NULL AND p.archived_at IS NULL
-    ORDER BY m.refresh_picks_at,m.id LIMIT 24`);
+    AND ($1::uuid IS NULL OR m.project=$1) ORDER BY m.refresh_picks_at,m.id LIMIT 24`, [project ?? null]);
   for (const item of rows) await transaction(async (tx) => {
     const project = await tx.query("SELECT 1 FROM project WHERE id=$1 AND archived_at IS NULL FOR UPDATE", [item.project]);
     if (!project.rowCount) return;
@@ -302,6 +306,8 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   const incomingPins = rows.filter((row) => row.pinned).map((row) => ({ asset: row.asset, pinned: true }));
   if (!target && incomingPins.length) throw new BookError("PINNED_MOVE", "Unpin these photos before returning them to Unsorted.", 409);
   if ((source ?? null) === target) throw new BookError("SAME_MEMORY", "Choose a different memory.");
+  if (target) await checkVenueMove(tx, project, target, assets);
+  await queueVenueReconciliation(tx, project);
   await tx.query("UPDATE project_asset SET board_position=NULL WHERE project=$1 AND asset=ANY($2::uuid[])", [project, assets]);
   const { rows: constraints } = source && target ? await tx.query<{ left_asset: string; right_asset: string; together: boolean }>(
     "SELECT left_asset,right_asset,together FROM stack_override WHERE memory=$1 AND left_asset=ANY($2::uuid[]) AND right_asset=ANY($2::uuid[])",
@@ -310,7 +316,8 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     await tx.query("UPDATE memory SET hero=NULL WHERE id=$1 AND hero=ANY($2::uuid[])", [source, assets]);
     await tx.query("DELETE FROM memory_asset WHERE memory=$1 AND asset=ANY($2::uuid[])", [source, assets]);
     await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,
-      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true WHERE id=$1`, [source]);
+      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true,
+      included=included AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=$1) WHERE id=$1`, [source]);
   }
   if (!target) {
     await tx.query(`INSERT INTO clustering_exception(project,asset,reasons,resolution)
@@ -487,7 +494,15 @@ export async function substituteStandout(owner: string, project: string, input: 
     const { picks } = await reviewData(tx, input.memory);
     const previous = picks.find(({ asset }) => asset === input.replace);
     if (!previous) throw new BookError("PICK_CHANGED", "This photo is no longer picked.", 409);
-    await movePhotos(tx, project, [input.asset], input.memory);
+    const { rows: [standout] } = await tx.query<{ memory: string | null }>(`SELECT ma.memory FROM project_asset pa
+      JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
+      LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
+      WHERE pa.project=$1 AND pa.asset=$2 AND pa.included
+        AND NOT EXISTS(SELECT 1 FROM selection_item s JOIN memory m ON m.id=s.memory
+          WHERE s.memory=ma.memory AND s.asset=pa.asset AND m.included AND m.selection_accepted AND NOT ma.excluded)`, [project, input.asset]);
+    if (!standout) throw new BookError("PICK_CHANGED", "This photo is already picked or unavailable.", 409);
+    if (standout.memory !== input.memory) await movePhotos(tx, project, [input.asset], input.memory, standout.memory ?? undefined);
+    await tx.query("UPDATE memory_asset SET excluded=false WHERE memory=$1 AND asset=$2", [input.memory, input.asset]);
     await savePicks(tx, memory, picks.map((pick) => pick === previous ? { asset: input.asset, pinned: pick.pinned } : pick),
       memory.hero === previous.asset ? input.asset : memory.hero, "standout substitution");
     await tx.query("UPDATE project SET cover_asset=$2 WHERE id=$1 AND cover_asset=$3", [project, input.asset, input.replace]);

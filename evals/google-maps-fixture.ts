@@ -14,6 +14,7 @@ export function googleMapsFixture({
   longitude = 144.98,
   overlays = false,
   secondPlace = "",
+  venueDetails = {} as Record<string, { label: string; address: string; latitude: number; longitude: number; canonical?: string }>,
 } = {}) {
   return `(() => {
 const maps = window.google.maps;
@@ -98,7 +99,13 @@ class Marker {
 class Place {
   constructor({ id }) { this.id = id; }
   async fetchFields() {
-    if (this.id === 'fixture-nimbo') return { place: { id: this.id, displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot } };
+    const override = ${JSON.stringify(venueDetails)}[this.id];
+    if (override) return { place: { id: override.canonical ?? this.id, displayName: override.label, formattedAddress: override.address,
+      location: { lat: () => override.latitude, lng: () => override.longitude } } };
+    if (this.id === 'fixture-nimbo') {
+      window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
+      return { place: { id: this.id, displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot } };
+    }
     if (this.id !== 'fixture-cafe') throw new Error('Unknown fixture place');
     window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
     return { place: { id: this.id, displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot } };

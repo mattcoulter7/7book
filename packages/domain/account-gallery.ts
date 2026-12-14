@@ -10,11 +10,12 @@ import { editLibrary } from "./library";
 import { lockProject, touchBook } from "./memories";
 import { refreshMetadata, regroupAsset } from "./metadata";
 import { queueGrouping } from "./memory-grouping";
+import { queueVenueReconciliation } from "./memory-venues";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
 import { photoRemovalImpact } from "./photo-removal";
 import { reassessPhotos } from "./photo-analysis";
 import { editorialVersion } from "@7book/ai/editorial";
-import { calendarApplies, memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
+import { calendarApplies, memoryEvidence, nearbyCapture, summarizeMemory, type MemoryPosition } from "./memory-order";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -87,8 +88,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
     return { id: row.id, people: meta.people, upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
-      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
-      width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
+      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
         { label: "Finding dates and places", state: row.prepared ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
@@ -105,8 +106,11 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   const { rows: [row] } = await pool.query<{ name: string; width: number | null; height: number | null;
     raw: Record<string, unknown>; rating: Record<string, unknown> | null; projects: { id: string; title: string }[];
     state: string; context_note: string; context_revision: number; note_printable: boolean; overrides: Record<string, unknown> | null;
-    visual_revision: number; visual_transform: PhotoTransform | null }>(`SELECT
+    visual_revision: number; visual_transform: PhotoTransform | null; memory: { id: string; title: string } | null }>(`SELECT
       a.name,a.width,a.height,a.state,a.context_note,a.context_revision,a.note_printable,a.visual_revision,a.visual_transform,m.raw,r.result AS rating,scope.overrides,
+      (SELECT jsonb_build_object('id',mem.id,'title',mem.title) FROM visible_memory_asset item JOIN memory mem ON mem.id=item.memory
+       JOIN project book ON book.id=item.project AND book.owner=$1 AND book.archived_at IS NULL
+       WHERE item.project=scope.project AND item.asset=a.id) AS memory,
       coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',p.title)) FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND p.archived_at IS NULL),'[]') AS projects
     FROM asset a LEFT JOIN asset_metadata m ON m.asset=a.id
@@ -120,12 +124,17 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
   const nearby = project && !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction"
     ? await transaction(async (tx) => {
-      const { rows: [memory] } = await tx.query<MemoryPosition>(`SELECT m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,
-        m.location,m.location_confirmed,m.latitude,m.longitude FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
+      const { rows: [memory] } = await tx.query<MemoryPosition & { grouping: string | null; siblings: number }>(`SELECT
+        m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,m.grouping,
+        m.location,m.location_confirmed,m.latitude,m.longitude,
+        (SELECT count(*)::int FROM memory_asset other WHERE other.memory=m.id AND other.asset<>$1) AS siblings
+        FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
         JOIN project p ON p.id=m.project WHERE m.project=$2 AND p.owner=$3 AND p.archived_at IS NULL`, [asset, project, owner]);
-      if (!memory) return null;
-      const context = summarizeMemory(memory, (await memoryEvidence(tx, project, memory.id, undefined, true)).get(memory.id) ?? []);
-      const place = memory.location_confirmed ? context.place : context.nearbyLocation;
+      if (!memory || memory.grouping === "theme") return null;
+      const peers = (await memoryEvidence(tx, project, memory.id, undefined, true, asset)).get(memory.id) ?? [];
+      const recent = peers.filter((peer) => nearbyCapture(metadata, peer));
+      const context = summarizeMemory({ ...memory, location: memory.location_confirmed ? memory.location : "" }, recent);
+      const place = memory.location_confirmed ? recent.length === memory.siblings ? context.place : null : context.nearbyLocation;
       return place ? { ...place, placeLabel: context.location } : null;
     }) : null;
   const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
@@ -168,7 +177,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
   z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
-  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
+  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fromReference: z.boolean().optional(), fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
@@ -205,15 +214,19 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
       await regroupAsset(tx, asset, owner);
     }
   }
-  if (project) await touchBook(tx, project);
+  if (project) {
+    await queueVenueReconciliation(tx, project);
+    await touchBook(tx, project);
+  }
 }
 
-export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos) {
+export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, evidence?: "reference") {
   const assets = [...new Set(data.assets)].sort();
   const project = data.project ?? null;
   const current = await lockPhotoCorrections(tx, owner, assets, project);
   const { day, dateRange, capture, ...place } = data.fields;
-  const applied = day || dateRange || capture ? { ...place, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : place;
+  const placeFields = Object.keys(place).length ? { ...place, placeEvidence: evidence || data.fromReference ? "reference" : "confirmed" } : {};
+  const applied = day || dateRange || capture ? { ...placeFields, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : placeFields;
   const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
   await writePhotoCorrections(tx, owner, project, photos);
   const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",

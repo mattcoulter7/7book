@@ -8,20 +8,23 @@ import { lockProject, movePhotos, touchBook } from "./memories";
 import { applyRegroup, newMemory, newTrip, planRegroup } from "./memory-grouping";
 import type { Grouping, TripSource } from "@7book/clustering/memory-tree";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
-import { memoryEvidence, memoryOrder, orderMemories, type MemoryOrder, type MemoryPlace, type MemoryPosition } from "./memory-order";
+import { memoryEvidence, memoryOrder, orderMemories, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean; score?: number | null };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
   included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null;
-  trip?: { id: string; title: string; source: TripSource; places?: MemoryPlace[] } | null; grouping?: Grouping | null; pick_count?: number };
+  destinations?: Destination[];
+  trip?: { id: string; title: string; source: TripSource; destinations?: Destination[]; namedByPlace?: boolean } | null;
+  grouping?: Grouping | null; pick_count?: number };
 
 async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
-    & { trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
+    & { trip_title: string | null; trip_source: TripSource | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,m.place_regions,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
-    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1`, [project]);
+    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,t.title AS trip_title,t.source AS trip_source
+    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
+      AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);
 }
 
@@ -44,11 +47,11 @@ export async function readBoard(actor: string, project: string, editor = false):
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
-    memories: memories.map(({ memory: { id, title, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
-      day, location, place, inferred, distance, tripName, tripPlaces }) =>
-      ({ id, title, hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count,
-        trip: trip && trip_title && trip_source ? { id: trip, title: (trip_title_confirmed ? null : tripName) ?? trip_title,
-          source: !trip_title_confirmed && tripName ? "place" : trip_source, places: tripPlaces } : null, photos: byMemory.get(id) ?? [] })),
+    memories: memories.map(({ memory: { id, hero, accent, included, revision, trip, trip_title, trip_source, grouping, pick_count },
+      day, location, place, destinations, inferred, distance, tripName, tripDestinations }) =>
+      ({ id, title: location || day || "Undated memory", hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations,
+        trip: trip && trip_title && trip_source ? { id: trip, title: tripName ?? trip_title, namedByPlace: Boolean(tripName),
+          source: tripName ? "place" : trip_source, destinations: tripDestinations } : null, photos: byMemory.get(id) ?? [] })),
     tray: byMemory.get(null) ?? [] };
   });
 }
@@ -128,11 +131,12 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         [project, JSON.stringify(revisions), asset, target]);
         if (!unchanged) throw stale();
       } else if (current.revision !== change.after_revision) throw stale();
-      const affected = [...before.memories.map((item) => item.id), ...(before.created ? [before.created] : [])];
+      const removed = [...(before.created ? [before.created] : []), ...(before.venueSplit?.created ?? [])];
+      const affected = [...before.memories.map((item) => item.id), ...removed];
       await tx.query("UPDATE memory SET hero=NULL WHERE id=ANY($1::uuid[])", [affected]);
       await tx.query("DELETE FROM memory_asset WHERE memory=ANY($1::uuid[])", [affected]);
       await tx.query("DELETE FROM clustering_exception WHERE project=$1 AND asset=ANY($2::uuid[])", [project, before.photos]);
-      if (before.created) await tx.query("DELETE FROM memory WHERE id=$1 AND project=$2", [before.created, project]);
+      if (removed.length) await tx.query("DELETE FROM memory WHERE id=ANY($1::uuid[]) AND project=$2", [removed, project]);
       await tx.query("INSERT INTO memory_asset SELECT * FROM jsonb_populate_recordset(NULL::memory_asset,$1::jsonb)", [JSON.stringify(before.items)]);
       await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(before.picks)]);
       await tx.query("INSERT INTO stack_override SELECT * FROM jsonb_populate_recordset(NULL::stack_override,$1::jsonb)", [JSON.stringify(before.stacks)]);
@@ -152,6 +156,14 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         WHERE m.project=$1 AND m.id=p.id AND m.position<>p.position`, [project, JSON.stringify(before.positions)]);
       if (before.parent) await tx.query("UPDATE memory SET trip=$3,trip_confirmed=$4,revision=revision+1 WHERE id=$1 AND project=$2",
         [before.parent.id, project, before.parent.trip, before.parent.trip_confirmed]);
+      if (before.venueSplit) {
+        for (const source of before.venueSplit.sources) await tx.query(`UPDATE memory SET trip=$2,grouping=$3,location=$4,
+          start_date=$5,end_date=$6,place_regions=$7,automatic_title_attempted=$8,venue_split_suppressed=$9 WHERE id=$1`,
+        [source.id, source.trip, source.grouping, source.location, source.start_date, source.end_date,
+          JSON.stringify(source.place_regions), source.automatic_title_attempted, source.fingerprint]);
+        await tx.query(`DELETE FROM memory_trip t WHERE project=$1 AND id=ANY($2::uuid[])
+          AND NOT EXISTS(SELECT 1 FROM memory WHERE trip=t.id)`, [project, before.venueSplit.trips]);
+      }
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);

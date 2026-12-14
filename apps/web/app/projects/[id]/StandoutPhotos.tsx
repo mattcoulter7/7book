@@ -24,17 +24,17 @@ export function StandoutPhotos({ project, photos, data }: {
 
   return <section className="workspace-content">
     <Link href={`/projects/${project}?view=review`}>← Action required</Link>
-    <h2>Standouts without a memory</h2>
+    <h2>Unpicked standouts</h2>
     <div className="standouts-score">
       <label htmlFor={minimumControl}>Minimum score</label>
       <output htmlFor={minimumControl}>{minimum}</output>
       <input id={minimumControl} type="range" min={0} max={100} value={minimum} onChange={(event) => setMinimum(event.currentTarget.valueAsNumber)} />
     </div>
-    {!visible.length && <p>No unassigned photos rated {minimum} or above.</p>}
+    {!visible.length && <p>No unpicked photos rated {minimum} or above.</p>}
     {visible.length > 0 && <div className="standout-photos">
       {visible.map((photo) => <button type="button" key={photo.id} className="suggestion-photo cover-option"
         aria-label={`Select standout rated ${photo.score} out of 100`} aria-pressed={selected === photo.id} onClick={() => {
-          setSelected(photo.id); setReplacement(undefined); setNotice("");
+          setSelected(photo.id); setMemory(stories.some(({ id }) => id === photo.member) ? photo.member! : ""); setReplacement(undefined); setNotice("");
         }}>
         <img src={`/api/photos/${photo.id}/thumbnail`} alt="" loading="lazy" /><PhotoScore score={photo.score} />
       </button>)}

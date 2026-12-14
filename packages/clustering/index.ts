@@ -7,7 +7,7 @@ export function interpret(raw: Record<string, unknown>, overrides: Record<string
   const normalized = normalizeMetadata(raw, overrides);
   const { place: point, localDate: day, localDateTime: wall } = normalized;
   const reasons: string[] = [];
-  if (!point) reasons.push("Missing location");
+  if (!point && !normalized.googlePlaceId && !normalized.label && normalized.placeSource !== "Your correction") reasons.push("Missing location");
   if (normalized.placeConflict) reasons.push("Review conflicting locations");
   if (normalized.dateConflict) reasons.push("Review conflicting dates");
   const at = normalized.instant ? Date.parse(normalized.instant) : NaN;

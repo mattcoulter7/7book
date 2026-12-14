@@ -27,6 +27,7 @@ import { photoReview } from "@7book/domain/photo-review";
 import { PhotoReview } from "./PhotoReview";
 import { StandoutPhotos } from "./StandoutPhotos";
 import { InlineBookTitle } from "./InlineMemory";
+import { VenueReview } from "./VenueReview";
 
 export default async function ProjectPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string; section?: string }>;
@@ -79,6 +80,7 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>;
   }
   const standouts = view === "review" && query.section === "standouts";
+  const printReview = view === "review" && query.section === "print";
   const [photos, collection, board, gallery, book, balance, recipients, review] = await Promise.all([
     view === "photos" ? readBookPhotos(user.id, project.id) : null,
     view === "memories" && query.memory ? listMemories(user.id, project.id) : null,
@@ -87,10 +89,11 @@ export default async function ProjectPage({ params, searchParams }: {
     view === "book" || standouts ? readBook(user.id, project.id) : null,
     hosted && view === "photos" ? getCreditBalance(user.id) : null,
     projectRecipients(user.id, project.id),
-    view === "review" && !standouts ? photoReview(user.id, project.id, undefined, undefined, undefined, photo.data) : null,
+    view === "review" && !standouts ? photoReview(user.id, project.id, undefined, undefined, undefined, photo.data, false, false, printReview) : null,
   ]);
   const selected = view === "memories" && selection.success ? await readMemory(user.id, project.id, selection.data) : null;
   if (view === "memories" && query.memory && !selected) notFound();
+  const picked = standouts && book ? new Set([...book.photos.map(({ id }) => id), book.cover?.id]) : null;
   const exporting = book?.exports.some((job) => job.state === "pending" || job.state === "running") ?? false;
   return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
     <section className="project-head">
@@ -110,6 +113,7 @@ export default async function ProjectPage({ params, searchParams }: {
       </nav>
     </section>
     <WorkspaceRefresh enabled={view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} />
+    <VenueReview project={project.id} revision={project.revision} />
     {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
       {gallery && <PhotoGallery project={project.id} initial={gallery} initialPhoto={photo.success && gallery.photos.some(({ id }) => id === photo.data) ? photo.data : undefined} />}
     </BookPhotos>}
@@ -118,9 +122,9 @@ export default async function ProjectPage({ params, searchParams }: {
     {view === "memories" && board && <MemoryBoard project={project.id} initial={board} />}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
       memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} />}
-    {review && <PhotoReview key={photo.data ?? "all"} project={project.id} library={await libraryImport(user.id)} initial={review} focus={photo.data} />}
+    {review && <PhotoReview key={printReview ? "print" : photo.data ?? "all"} project={project.id} library={await libraryImport(user.id)} initial={review} focus={photo.data} printOnly={printReview} />}
     {standouts && gallery && book && <StandoutPhotos project={project.id} data={book}
-      photos={gallery.photos.filter(({ member, score, thumbnail }) => !member && thumbnail && score != null)
+      photos={gallery.photos.filter(({ id, score, thumbnail }) => !picked?.has(id) && thumbnail && score != null)
         .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))} />}
   </ProjectPhotoCounts>;
 }

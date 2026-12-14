@@ -89,21 +89,17 @@ export async function googlePlaceLabel(key: string, position?: Point, placeId?: 
 async function readVenue(key: string, placeId: string) {
   configure(key);
   const { Place } = await importLibrary("places");
-  const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["displayName", "formattedAddress", "location"] });
-  return { label: place.displayName || place.formattedAddress || "", point: place.location ? point(place.location) : null };
+  const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["id", "displayName", "formattedAddress", "location"] });
+  return { id: place.id || placeId, label: place.displayName || place.formattedAddress || "", address: place.formattedAddress || "",
+    point: place.location ? point(place.location) : null };
 }
 
-const recentVenues = new globalThis.Map<string, { value: ReturnType<typeof readVenue>; expires: number }>();
+const pendingVenues = new globalThis.Map<string, ReturnType<typeof readVenue>>();
 export function googleVenue(key: string, placeId: string) {
-  const current = recentVenues.get(placeId);
-  const now = Date.now();
-  if (current && current.expires > now) return current.value;
-  if (recentVenues.size >= 256) recentVenues.delete(recentVenues.keys().next().value!);
-  const value = readVenue(key, placeId).catch((error: unknown) => {
-    if (recentVenues.get(placeId)?.value === value) recentVenues.delete(placeId);
-    throw error;
-  });
-  recentVenues.set(placeId, { value, expires: now + 120_000 });
+  const current = pendingVenues.get(placeId);
+  if (current) return current;
+  const value = readVenue(key, placeId).finally(() => pendingVenues.delete(placeId));
+  pendingVenues.set(placeId, value);
   return value;
 }
 

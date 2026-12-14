@@ -9,7 +9,8 @@ const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,
   (SELECT count(*)::int FROM project_asset pa JOIN asset a ON a.id=pa.asset WHERE pa.project=p.id AND pa.included AND
     (a.state='queued' OR EXISTS(SELECT 1 FROM processing_task t WHERE t.kind IN ('vision','embedding','orientation') AND
       t.payload->>'asset'=a.id::text AND t.state IN ('pending','running')))) AS processing,
-  (SELECT count(*)::integer FROM memory WHERE project=p.id AND included) AS memories,
+  (SELECT count(*)::integer FROM memory m WHERE m.project=p.id AND m.included
+    AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)) AS memories,
   (SELECT count(*)::integer FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner
     WHERE pa.project=p.id AND pa.included AND a.deleted_at IS NULL) AS photos
   FROM project p WHERE p.owner=$1`;

@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+
+test("a group photo leaves room for a portrait of each person", () => {
+  const photos = [
+    { id: "matt", quality: .71, people: ["Matt"], type: "portrait", tags: ["cafe"] },
+    { id: "both", quality: .69, people: ["Matt", "Kate"], type: "pair", tags: ["cafe"] },
+    { id: "repeat", quality: .66, people: ["Matt"], type: "portrait", tags: ["cafe"] },
+    { id: "kate", quality: .60, people: ["Kate"], type: "portrait", tags: ["cafe"] },
+  ];
+  const result = suggest(photos, [], [], undefined, 3);
+  assert.deepEqual(result.picks.map(({ asset }) => asset).sort(), ["both", "kate", "matt"]);
+  assert.ok(result.calculations.kate.people > result.calculations.repeat.people);
+  assert.ok(result.calculations.kate.total >= result.calculations.kate.people);
+});
 import { curationBatches, curatedOrder, curationScores, shortlist } from "./curation";
 import { suggest, type Candidate } from "./index";
 
