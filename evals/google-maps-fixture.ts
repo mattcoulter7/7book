@@ -9,24 +9,49 @@ const maps = window.google.maps;
 const resolve = maps.__ib__;
 const spot = { lat: () => ${latitude}, lng: () => ${longitude} };
 class Map {
-  constructor(element) {
+  constructor(element, options) {
     this.element = element;
+    this.center = options?.center || { lat: spot.lat(), lng: spot.lng() };
+    this.listeners = {};
     const fixture = document.createElement('button');
     fixture.type = 'button';
     fixture.textContent = 'Set test map pin';
     fixture.style.cssText = 'margin: 100px auto; display: block';
     fixture.onclick = () => this.click?.({ latLng: spot });
     if (element.getAttribute('aria-label') !== 'Map with photo pins') element.appendChild(fixture);
+    else {
+      const pan = document.createElement('button');
+      pan.type = 'button';
+      pan.textContent = 'Pan map north';
+      pan.onclick = () => this.setCenter({ lat: spot.lat() + .35, lng: spot.lng() });
+      element.appendChild(pan);
+    }
   }
-  addListener(kind, callback) { if (kind === 'click') this.click = callback; return { remove() {} }; }
-  setCenter() { window.googleMapMoved = true; }
+  addListener(kind, callback) {
+    if (kind === 'click') this.click = callback;
+    this.listeners[kind] = callback;
+    return { remove: () => delete this.listeners[kind] };
+  }
+  setCenter(point) {
+    window.googleMapMoved = true;
+    this.center = { lat: typeof point.lat === 'function' ? point.lat() : point.lat, lng: typeof point.lng === 'function' ? point.lng() : point.lng };
+    this.expanded = undefined;
+    this.listeners.idle?.();
+  }
   setZoom() {}
   getZoom() { return 12; }
-  fitBounds() {}
-  getCenter() { return spot; }
+  fitBounds(bounds) { this.expanded = bounds?.points; this.listeners.idle?.(); }
+  getCenter() { return { lat: () => this.center.lat, lng: () => this.center.lng }; }
+  getBounds() {
+    const points = this.expanded?.length ? this.expanded : [this.center];
+    const sw = { lat: Math.min(...points.map(p => p.lat)) - .06, lng: Math.min(...points.map(p => p.lng)) - .06 };
+    const ne = { lat: Math.max(...points.map(p => p.lat)) + .06, lng: Math.max(...points.map(p => p.lng)) + .06 };
+    return { contains: p => p.lat >= sw.lat && p.lat <= ne.lat && p.lng >= sw.lng && p.lng <= ne.lng,
+      getSouthWest: () => ({lat:() => sw.lat,lng:() => sw.lng}), getNorthEast: () => ({lat:() => ne.lat,lng:() => ne.lng}) };
+  }
 }
 class Size { constructor(width,height) { this.width=width;this.height=height; } }
-class LatLngBounds { extend() {} }
+class LatLngBounds { points = []; extend(point) { this.points.push(point); } }
 class Marker {
   constructor(options) {
     if (!options.map) return;

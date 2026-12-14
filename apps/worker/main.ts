@@ -13,6 +13,7 @@ import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis } from "@7book/domain/hosted-processing";
 import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
+import { runAutomaticRotation } from "@7book/domain/photo-edit";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
@@ -74,6 +75,7 @@ async function runTask(task: IngestionTask) {
     if (task.kind === "group") await runGrouping(task);
     if (task.kind === "story") await runStory(task);
     if (task.kind === "suggest") await runCuration(task, signal);
+    if (task.kind === "orientation") await runAutomaticRotation(task);
   } catch (error) {
     if (signal.aborted) return;
     console.warn("Background task failed", task.kind, error instanceof Error ? error.name : "Error");
@@ -162,6 +164,6 @@ async function calendarPlaces() {
 }
 
 Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(),
-  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]),
+  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]), execute(["orientation"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

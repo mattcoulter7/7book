@@ -61,8 +61,7 @@ async function main() {
     await place.fill("coffee near here");
     await place.press("Enter");
     await page.getByRole("button", { name: "Search this area", exact: true }).tap();
-    await page.getByText("1 matching photo", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
+    await page.getByText("1 photo in this map area", { exact: true }).waitFor();
     const photoMap = page.getByRole("region", { name: "Photos on Google Maps", exact: true });
     await photoMap.getByRole("button", { name: "Photo pin", exact: true }).tap();
     await photoMap.getByRole("button", { name: "Open photo 1 at this location", exact: true }).waitFor();

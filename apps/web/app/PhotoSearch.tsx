@@ -6,6 +6,7 @@ import type { PhotoPersonOption, SearchArea, SearchFacet } from "@7book/contract
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { readReceivedPhotos } from "@7book/domain/photo-access";
 import { PlacePicker } from "./PlacePicker";
+import type { PhotoMapTarget } from "./PhotoMap";
 import "./photo-search.css";
 
 export type PhotoMatches = { ids: string[]; visual: boolean; gallery?: Awaited<ReturnType<typeof readAccountGallery>>;
@@ -21,14 +22,15 @@ function keepSearchFocusVisible(target: HTMLElement) {
   }
 }
 
-export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, onChange }: {
+export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
   visibleCount?: number; compact?: boolean; sharedLibrary?: boolean;
+  initialDay?: string; onBrowse?: (target: PhotoMapTarget) => void;
   onChange: (matches: PhotoMatches | null) => void;
 }) {
   const [text, setText] = useState("");
   const [description, setDescription] = useState<string>();
-  const [facets, setFacets] = useState<SearchFacet[]>([]);
+  const [facets, setFacets] = useState<SearchFacet[]>(() => initialDay ? [{ kind: "date", label: initialDay }] : []);
   const [area, setArea] = useState<{ label: string; value: SearchArea }>();
   const [showMap, setShowMap] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
@@ -112,6 +114,11 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const suggestionsToShow = suggestions.filter(({ kind }) => kind !== "person" || text.trim());
 
   function add(facet: SearchFacet) {
+    if (facet.kind === "place" && onBrowse) {
+      onBrowse({ name: facet.label });
+      setText(""); setArea(undefined); setDescription(undefined); setSuggestions([]);
+      return;
+    }
     if (facets.length >= 12) return;
     setFacets([...facets, facet]); setText(""); setDescription(undefined); setSuggestions([]);
     input.current?.focus({ preventScroll: true });
@@ -135,7 +142,13 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             onKeyDown={(event) => {
               if (event.key === "ArrowDown" && showSuggestions && suggestionsToShow.length) {
                 event.preventDefault(); suggestionList.current?.focus();
-              } else if (event.key === "Enter") { event.preventDefault(); setShowSuggestions(false); }
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                const exact = suggestionsToShow.find(({ kind, label }) => kind === "place" &&
+                  label.toLocaleLowerCase() === text.trim().toLocaleLowerCase());
+                if (exact && onBrowse) add(exact);
+                setShowSuggestions(false);
+              }
             }} onFocus={() => setShowSuggestions(true)} />
           {active && <button type="button" className="icon-button" aria-label="Clear photo search" title="Clear photo search"
             onClick={() => { clear(); input.current?.focus({ preventScroll: true }); }}><X size={18} /></button>}
@@ -185,7 +198,11 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
           </option>)}
         </select>}
         {showMap && <PlacePicker purpose="area" centre={area?.value} useArea={(label, value) => {
-          setArea({ label, value }); setShowMap(false); input.current?.focus({ preventScroll: true });
+          if (onBrowse) {
+            onBrowse(label === "Visible map" ? { point: value } : { name: label });
+            setArea(undefined); setText("");
+          } else setArea({ label, value });
+          setShowMap(false); input.current?.focus({ preventScroll: true });
         }} />}
         {(active || feedback) && <p role="status">{pending ? "Searching photos…" : feedback || (visibleCount !== undefined &&
           (limited && visibleCount === 120 ? "Showing the 120 closest visual matches" :

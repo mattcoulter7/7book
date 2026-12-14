@@ -11,6 +11,7 @@ import { admitPhotoAnalysis, beginHostedAnalysis, failHostedAnalysis, finishHost
 import { queueAnalysis } from "./analysis-queue";
 import { lockOriginal } from "./asset-lifecycle";
 import { queueGrouping } from "./memory-grouping";
+import { rotationSuggestion } from "@7book/contracts/photo-edit";
 
 export { queueAnalysis } from "./analysis-queue";
 
@@ -81,6 +82,13 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (asset,kind,version,input_checksum) DO UPDATE
         SET result=excluded.result,elapsed_ms=excluded.elapsed_ms,created_at=now() WHERE $7`,
       [asset, kind, modelVersion, checksum, assessment, elapsedMs, Boolean(reassess)]);
+      const rotation = rotationSuggestion.safeParse("rotation" in assessment ? assessment.rotation : undefined);
+      if (rotation.success && rotation.data.confidence >= .85) {
+        await tx.query(`INSERT INTO processing_task(kind,input_key,payload,owner)
+          SELECT 'orientation',id::text||':'||$2,jsonb_build_object('asset',id,'checksum',$2::text),owner FROM asset
+          WHERE id=$1 AND visual_revision=1 AND NOT original_missing
+          ON CONFLICT (kind,input_key) DO NOTHING`, [asset, checksum]);
+      }
       const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
       for (const book of books) await queueGrouping(tx, book.project, asset);

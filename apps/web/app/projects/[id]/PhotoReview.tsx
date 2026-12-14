@@ -14,7 +14,7 @@ type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
 
-export function PhotoReview({ project, library, initial }: { project: string; library: string; initial: Review }) {
+export function PhotoReview({ project, library, initial, focus }: { project: string; library: string; initial: Review; focus?: string }) {
   const [review, setReview] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState("");
@@ -28,8 +28,11 @@ export function PhotoReview({ project, library, initial }: { project: string; li
   const { card } = review;
 
   useEffect(() => {
-    try { setApplied(JSON.parse(sessionStorage.getItem(storageKey) ?? "null") ?? undefined); } catch {}
-  }, [storageKey]);
+    try {
+      const saved: Applied | null = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
+      setApplied(saved && (!focus || saved.asset === focus) ? saved : undefined);
+    } catch {}
+  }, [focus, storageKey]);
 
   function remember(value?: Applied) {
     setApplied(value);
@@ -53,6 +56,7 @@ export function PhotoReview({ project, library, initial }: { project: string; li
     try {
       if (restart) skip.current = undefined;
       const query = new URLSearchParams({ review: "1" });
+      if (focus) query.set("focus", focus);
       if (card && (decision === "apply" || decision === "dismiss")) {
         const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key, revision: review.revision } });
         if (result.undo) remember({ ...result.undo, asset: card.asset, key: card.key });
@@ -85,7 +89,8 @@ export function PhotoReview({ project, library, initial }: { project: string; li
   return <section className="workspace-content photo-review">
     <div className="section-heading">
       <h2 ref={heading} tabIndex={-1}>Action required</h2>
-      <span aria-live="polite">{review.remaining} {review.remaining === 1 ? "photo" : "photos"} to review</span>
+      <span aria-live="polite">{review.suggestions} {review.suggestions === 1 ? "suggestion" : "suggestions"}{review.exceptions > 0 &&
+        ` · ${review.exceptions} ${review.exceptions === 1 ? "photo issue" : "photo issues"}`}</span>
       <Link href={`/projects/${project}?view=review&section=standouts`}>Standouts without a memory</Link>
     </div>
     {(applied || notice) && <div className="review-feedback photo-actions">
@@ -123,13 +128,14 @@ export function PhotoReview({ project, library, initial }: { project: string; li
           card={card} library={library} project={project} revision={review.revision} onReplace={() => void advance()} />}
       </div>
     </article> : <div className="workspace-section">
-      <p>{skip.current ? "You’ve reached the end of this pass." : "You’re caught up."}</p>
-      <button type="button" className="quiet" disabled={busy} onClick={() => void advance(undefined, true)}>Check again</button>
+      <p>{focus ? "You’ve reached the end of the suggestions for this photo." : skip.current ? "You’ve reached the end of this pass." : "You’re caught up."}</p>
+      {focus ? <Link href={`/projects/${project}?view=review`}>Review other photos</Link>
+        : <button type="button" className="quiet" disabled={busy} onClick={() => void advance(undefined, true)}>Check again</button>}
     </div>}
     {issue && <div className="photo-actions"><p role="alert">{issue}</p>
       <button type="button" className="quiet" disabled={busy} onClick={() => void advance()}>Refresh suggestion</button></div>}
     {details && card && <PhotoLightbox asset={details} available={details !== card.asset || card.thumbnail} project={project}
-      label={details === card.asset ? "Photo to review" : "Reference photo"} returnFocus={opener.current}
+      label={details === card.asset ? "Photo to review" : "Reference photo"} returnFocus={opener.current} reviewing
       initialPanel={details === card.asset ? "info" : undefined}
       close={() => { setDetails(undefined); void advance(undefined, false, true); }} />}
   </section>;

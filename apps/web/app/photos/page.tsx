@@ -12,7 +12,7 @@ import { googlePickerEnabled } from "@7book/domain/google-picker";
 import { readReceivedPhotos } from "@7book/domain/photo-access";
 import { PhotoAccessTabs, ReceivedPhotos } from "../ReceivedPhotos";
 
-export default async function Photos({ searchParams }: { searchParams: Promise<{ photo?: string; view?: string }> }) {
+export default async function Photos({ searchParams }: { searchParams: Promise<{ photo?: string; view?: string; day?: string; location?: string; book?: string }> }) {
   const user = await account(await headers());
   if (!user?.onboarded) redirect("/");
   const query = await searchParams;
@@ -27,9 +27,16 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
   const requested = id.safeParse(query.photo);
   const photo = requested.success && (data.photos.some(({ id }) => id === requested.data)
     || await inspectAsset(user.id, requested.data).catch(() => null)) ? requested.data : undefined;
+  const date = query.day && /^\d{4}-\d{2}-\d{2}$/u.test(query.day) && Number.isFinite(Date.parse(query.day)) ? query.day : undefined;
+  const location = id.safeParse(query.location);
+  const book = books.find(({ id }) => id === query.book)?.id;
+  const detail = location.success ? await inspectAsset(user.id, location.data, book).catch(() => null) : null;
+  const map = detail ? { name: detail.metadata.label ?? undefined, point: detail.metadata.place ?? undefined,
+    placeId: detail.metadata.googlePlaceId ?? undefined, context: book } : undefined;
   return <section className="workspace-content">
     <PhotoAccessTabs shared={false} />
     {transfers && <BookPhotos heading="All photos" project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} />}
-    <PhotoGallery initial={data} initialPhoto={photo} books={books.map(({ id, title }) => ({ id, title }))} />
+    <PhotoGallery key={`${date ?? ""}:${location.data ?? ""}:${book ?? ""}`} initial={data} initialPhoto={photo}
+      initialDay={date} initialMap={map} books={books.map(({ id, title }) => ({ id, title }))} />
   </section>;
 }

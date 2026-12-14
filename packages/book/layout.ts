@@ -292,39 +292,57 @@ export function layoutMemory(story: Story, number: number, _strict = false,
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimensions, firstSide: Page["side"]): Page[] {
-  const left = blank(2, "Memory map", "#e5efe4");
-  const right = blank(3, "Places in this book", "#e5efe4");
+  const left = blank(2, "Memory map", albumPaper);
+  const right = blank(3, "Places in this book", albumPaper);
   const { width, height } = dimensions;
   const opposite = firstSide === "left" ? "right" : "left";
   const mapMargin = pageMargins(dimensions, firstSide);
   const listMargin = pageMargins(dimensions, opposite);
   const headingY = mapMargin.edge + 16;
-  const panel = { x: mapMargin.x, y: headingY + 17, w: mapMargin.w, h: height - headingY - mapMargin.edge - 64 };
+  const panel = { x: mapMargin.x, y: headingY + 17, w: mapMargin.w, h: height - headingY - mapMargin.edge - 28 };
   const mapped = stories.flatMap((story, index) => story.places?.length ? story.places.map((place) => ({
-    ...place, index: index + 1, label: place.name || story.location || "Location " + (index + 1),
+    ...place, index: index + 1, label: place.name || story.location || story.chapter || story.title,
+    photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
     key: `${place.name ?? story.id}:${place.latitude.toFixed(2)}:${place.longitude.toFixed(2)}`,
   })) : story.coordinates ? [{ ...story.coordinates, index: index + 1, photos: 1,
-    label: story.location || "Location " + (index + 1), key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
+    label: story.location || story.chapter || story.title, photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
+    key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, panel, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "body", text: ellipsiseIfNeeded(mapTitle, panel.w, 15) });
   right.text.push({ x: listMargin.x, y: headingY, size: 15, font: "body", text: "Memory map" });
   if (!map) return [left, right];
-  left.rectangles.push({ ...panel, fill: "#b9dfe5" });
+  left.rectangles.push({ ...panel, fill: "#a3d3e7" });
   left.mapSource = { version: map.source, bounds: map.bounds };
   left.paths = map.shapes;
   left.dots = [];
   for (const place of map.labels) left.text.push({ x: place.x, y: place.y, size: 9, font: "body", text: place.name });
-  const markers: { x: number; y: number; ids: number[] }[] = [];
+  const pinSize = Math.min(58, Math.max(37, width * .085));
+  const markers: { x: number; y: number; ids: number[]; photo?: AssetGeometry }[] = [];
   for (const item of mapped) {
     const coordinate = map.project(item);
     if (!coordinate) continue;
     const [x, y] = coordinate;
-    const overlap = markers.find((marker) => Math.hypot(marker.x - x, marker.y - y) < 18);
+    const overlap = markers.find((marker) => Math.abs(marker.x - x) < pinSize + 8 && Math.abs(marker.y - y) < pinSize * .82 + 8);
     if (overlap) { if (!overlap.ids.includes(item.index)) overlap.ids.push(item.index); }
-    else markers.push({ x, y, ids: [item.index] });
+    else markers.push({ x, y, ids: [item.index], photo: item.photo });
   }
   for (const mark of markers) {
+    const photo = mark.photo;
+    if (photo && !left.frames.some(({ asset }) => asset === photo.id)) {
+      const x = Math.max(panel.x + 3, Math.min(mark.x - pinSize / 2, panel.x + panel.w - pinSize - 3));
+      const y = Math.max(panel.y + 3, mark.y - pinSize * .82 - 6);
+      const w = pinSize, h = pinSize * .82;
+      left.paths.push({ path: `M${x - 2},${y - 2}h${w + 4}v${h + 4}h${-w - 4}Z M${mark.x - 6},${y + h}h12l-6,8Z`, fill: albumPaper });
+      left.frames.push(frame(photo, { x, y, w, h }));
+      if (mark.ids.length > 1) {
+        const count = String(mark.ids.length);
+        left.overlays ??= [];
+        left.overlays.push({ x: x + 4, y: y + h - 15, w: 9 + measure(count, 8, "body"), h: 12, fill: INK });
+        left.text.push({ x: x + 8, y: y + h - 6, size: 8, text: count, font: "body", color: PAPER });
+      }
+      continue;
+    }
     const label = mark.ids.length === 1 ? String(mark.ids[0]) : "+" + mark.ids.length;
     const radius = label.length > 2 ? 12 : 9;
     left.dots.push({ x: mark.x, y: mark.y, r: radius, color: INK });
@@ -333,15 +351,24 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
   const countPhotos = (group: (typeof mapped)) => group.reduce((sum, item) => sum + item.photos, 0);
   const columns = width >= 520 ? 2 : 1;
-  const rows = Math.min(20, Math.floor(panel.h / 16));
+  const rowHeight = Math.max(43, Math.min(76, height * .123));
+  const rows = Math.min(6, Math.floor(panel.h / rowHeight));
   const columnWidth = listMargin.w / columns;
   const entries = groups.sort((a, b) => countPhotos(b) - countPhotos(a)).slice(0, rows * columns);
   for (const [index, group] of entries.entries()) {
-    const membership = [...new Set(group.map((item) => item.index))];
     const label = group[0].label;
     const x = listMargin.x + Math.floor(index / rows) * columnWidth;
-    const display = membership.slice(0, 6).join(", ") + (membership.length > 6 ? " +" + (membership.length - 6) : "") + "  " + label;
-    right.text.push({ x, y: panel.y + 12 + (index % rows) * 16, size: 11, font: "body", text: ellipsiseIfNeeded(display, columnWidth - 10, 11) });
+    const y = panel.y + index % rows * rowHeight;
+    const image = group.find(({ photo }) => photo && !right.frames.some(({ asset }) => asset === photo.id))?.photo;
+    const thumbnail = rowHeight * .75;
+    if (image) right.frames.push(frame(image, { x, y, w: thumbnail, h: thumbnail }));
+    const textX = image ? x + thumbnail + 9 : x;
+    const textWidth = columnWidth - (textX - x) - 12;
+    const wrapped = lines(label, textWidth, 11, "body").slice(0, 2);
+    wrapped.forEach((line, lineIndex) => right.text.push({ x: textX, y: y + 15 + lineIndex * 13, size: 11, font: "body",
+      text: ellipsiseIfNeeded(line, textWidth, 11) }));
+    const count = countPhotos(group);
+    right.text.push({ x: textX, y: y + 15 + wrapped.length * 13, size: 9, font: "body", text: `${count} ${count === 1 ? "photo" : "photos"}` });
   }
   const missing = stories.length - new Set(mapped.map((item) => item.index)).size;
   const footer = height - listMargin.edge;

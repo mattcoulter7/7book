@@ -54,18 +54,18 @@ export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 63
     .scale(scale).translate([panel.x + panel.w / 2, panel.y + panel.h / 2])
     .clipExtent([[panel.x, panel.y], [panel.x + panel.w, panel.y + panel.h]]);
   const path = geoPath(projection);
-  let shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#c7dcc6" }];
+  let shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#e2e7d6" }];
   if (nearby && fit.width <= .65 && fit.height <= .48) {
     const regionalLand = nearby.features.flatMap((item) => {
       const geo = item.properties?.kind === "land" ? path(item) : null;
-      return geo ? [{ path: geo, fill: "#d9e4ca" }] : [];
+      return geo ? [{ path: geo, fill: "#edf0e1" }] : [];
     });
     if (regionalLand.length) shapes = regionalLand;
   }
   const regionalFeatures = matched.flatMap((region) => region.features);
   if (fit.width < 12) {
     for (const item of regionalFeatures.filter((item) => item.properties?.kind === "road")) {
-      const geo = path(item); if (geo) shapes.push({ path: geo, fill: "none", stroke: "#fff9ec" });
+      const geo = path(item); if (geo) shapes.push({ path: geo, fill: "none", stroke: "#fffdf8" });
     }
   }
   const textPoints: { name: string; x: number; y: number }[] = [];

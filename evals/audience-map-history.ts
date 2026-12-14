@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { chromium, type Page } from "playwright";
+import { lock } from "@7book/ai";
+import { editorialVersion, rubric } from "@7book/ai/editorial";
+import { fullCrop } from "@7book/contracts/photo-edit";
+import { pool, transaction } from "@7book/db";
+import { editPhoto, runAutomaticRotation } from "@7book/domain/photo-edit";
+import type { IngestionTask } from "@7book/domain/task-state";
+import { editBook, readBook } from "@7book/domain/books";
+import { authenticate, origin, seed } from "./wave31-fixture";
+import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
+
+const evidence = ".local/audience-map-history-evidence";
+async function capture(page: Page, name: string) {
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.screenshot({ path: `${evidence}/${name}.png`, style: "nextjs-portal { display: none }" });
+}
+
+async function main() {
+  await mkdir(evidence, { recursive: true });
+  const { project, token, assets, memories } = await seed();
+  const [cover, northern, subject] = [assets[2], assets[3], assets[7]];
+  const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
+  await transaction(async (tx) => {
+    await tx.query("UPDATE project_asset SET included=false WHERE project=$1 AND NOT asset=ANY($2::uuid[])", [project, assets.slice(0, 45)]);
+    await tx.query("UPDATE project SET map=true WHERE id=$1", [project]);
+    await tx.query("UPDATE memory SET location_confirmed=true,location='Fixture Google Café',latitude=-37.83,longitude=144.98 WHERE id=$1", [memories[0]]);
+    for (const [asset, people, latitude] of [[cover, ["Matt Sample", "Kate Sample"], -37.83], [northern, ["Kate Sample"], -37.48]] as const) {
+      await tx.query("UPDATE asset_metadata SET raw=raw||$2::jsonb WHERE asset=$1", [asset, {
+        "7book:Sidecars": { fixture: { source: "Google Photos", people } },
+        "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.98,
+      }]);
+    }
+    await tx.query("INSERT INTO photo_person_profile(owner,person,profile) VALUES ($1,'Matt Sample',$1)", [owner]);
+    await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+      SELECT asset,'analysis',$2,storage_key,width,height,checksum FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [cover, lock.preprocessingVersion]);
+    await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
+      SELECT asset,$2,$3,checksum,'{"score":91}',0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [cover, rubric, editorialVersion]);
+  });
+  const path = origin + "/projects/" + project;
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await authenticate(context, token);
+    await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body: googleMapsFixture({ place: "Melbourne" }) }));
+    const page = await context.newPage();
+    await page.goto(path + "?view=book");
+    await page.getByRole("button", { name: /^Edit book title/ }).click();
+    await page.getByRole("textbox", { name: "Book title" }).fill("Coast and country with Kate");
+    await page.getByRole("textbox", { name: "Book title" }).press("Enter");
+    await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
+    await page.reload();
+    await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
+    await page.getByText("Audience", { exact: true }).click();
+    await page.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
+    await page.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
+    await page.getByText("Cover photo", { exact: false }).first().click();
+    const candidates = page.locator(".cover-option img");
+    await candidates.first().waitFor();
+    assert.equal(await candidates.count(), 1);
+    assert.equal(await candidates.first().getAttribute("src"), "/api/photos/" + cover + "/thumbnail");
+    assert.equal((await readBook(owner, project))?.cover?.id, cover);
+    await candidates.first().scrollIntoViewIfNeeded();
+    await capture(page, "audience-cover-1440");
+    const selected = await readBook(owner, project);
+    assert.ok(selected?.scene.pages.some(({ label, frames }) => label === "Memory map" && frames.length));
+    const job = await editBook(owner, project, { op: "export", revision: selected!.book.revision, request: randomUUID(),
+      acceptResolution: true, manualReview: true, expectedCover: cover, expectedPreview: selected!.previewHash });
+    assert.equal((await pool.query(`SELECT 1 FROM snapshot_asset sa JOIN export_job e ON e.snapshot=sa.snapshot
+      WHERE e.id=$1 AND sa.asset=$2`, [job, cover])).rowCount, 1);
+
+    await page.goto(path + "?view=review&section=standouts");
+    const score = page.getByRole("slider", { name: /Minimum score/ });
+    await score.press("End");
+    await page.getByText("No unassigned photos rated 100 or above.", { exact: true }).waitFor();
+    await score.press("Home");
+    await capture(page, "standout-score-1440");
+
+    await page.goto(path + "?photo=" + subject);
+    const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+    const suggestions = viewer.getByRole("link", { name: /suggestion/ });
+    await suggestions.waitFor();
+    await capture(page, "photo-suggestions-1440");
+    await suggestions.click();
+    await page.getByRole("heading", { name: "Fixture Google Café", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Apply suggestion" }).click();
+    await page.getByRole("link", { name: "Review other photos" }).waitFor();
+    await page.goto(path + "?photo=" + subject);
+    await viewer.getByRole("button", { name: "Photo information" }).click();
+    await viewer.getByText(/Edit history/).click();
+    await viewer.getByText(/Capture place corrected/).waitFor();
+    await capture(page, "history-1440");
+    await viewer.getByRole("button", { name: "Undo capture place corrected", exact: true }).click();
+    await viewer.getByText("Change undone.", { exact: true }).waitFor();
+    assert.ok((await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [project, subject])).rows[0].overrides.placeLabel === undefined);
+
+    if (process.env.GOOGLE_MAPS_BROWSER_KEY) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(path);
+      await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).click();
+      const map = page.getByRole("region", { name: "Photos on Google Maps" });
+      const place = map.getByRole("searchbox", { name: "Find a place" });
+      await place.fill("Melbourne");
+      await place.press("Enter");
+      await page.getByText("1 photo in this map area", { exact: true }).waitFor();
+      await page.locator(`[data-gallery-photo="${cover}"]`).waitFor();
+      assert.equal(await page.locator(`[data-gallery-photo="${northern}"]`).count(), 0);
+      await map.getByRole("button", { name: "Pan map north" }).click();
+      await page.locator(`[data-gallery-photo="${northern}"]`).waitFor();
+      assert.equal(await page.locator(`[data-gallery-photo="${cover}"]`).count(), 0);
+      await page.evaluate(() => window.dispatchEvent(new Event("7book-photo-activity")));
+      await page.locator(`[data-gallery-photo="${northern}"]`).waitFor();
+      await capture(page, "map-viewport-390");
+    }
+    await page.goto(path + "?photo=" + cover);
+    await viewer.getByRole("link", { name: /June 2025/ }).click();
+    await page.waitForURL(/\/photos\?day=/u);
+    await page.getByRole("button", { name: /Remove date/ }).waitFor();
+  } finally { await browser.close(); }
+
+  if (process.argv.includes("--image-service")) {
+    // Prepare an untouched fixture with the real image service before processing its orientation.
+    await editPhoto(owner, cover, { op: "edit", revision: 1, turn: 0, crop: fullCrop });
+    await pool.query("UPDATE asset SET visual_revision=1,visual_transform=NULL WHERE id=$1", [cover]);
+    await pool.query("DELETE FROM photo_visual_change WHERE asset=$1", [cover]);
+    const { rows: [analysis] } = await pool.query<{ checksum: string }>(`SELECT checksum FROM asset_derivative
+      WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$2`, [cover, lock.preprocessingVersion]);
+    await pool.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
+      VALUES ($1,$2,$3,$4,$5,0)`, [cover, rubric, editorialVersion, analysis.checksum,
+      { score: 91, rotation: { turn: 90, confidence: .97, evidence: "The horizon is sideways." } }]);
+    const { rows: [job] } = await pool.query<IngestionTask>(`INSERT INTO processing_task(kind,input_key,payload)
+      VALUES ('orientation',$1,$2) RETURNING *`, [`${cover}:${analysis.checksum}`, { asset: cover, checksum: analysis.checksum }]);
+    assert.equal((await pool.query("SELECT 1 FROM workflow_outbox WHERE stage=$1 AND event_type='stage.requested'", [job.id])).rowCount, 1);
+    const lease = randomUUID();
+    await pool.query("UPDATE processing_task SET accepted_generation=generation,state='running',lease_token=$2 WHERE id=$1", [job.id, lease]);
+    await runAutomaticRotation({ ...job, lease_token: lease });
+    const { rows: [history] } = await pool.query("SELECT id,kind FROM photo_visual_change WHERE asset=$1 ORDER BY revision DESC LIMIT 1", [cover]);
+    assert.equal(history.kind, "automatic_rotation");
+    await editPhoto(owner, cover, { op: "undoEdit", change: history.id });
+    assert.equal((await pool.query("SELECT visual_transform FROM asset WHERE id=$1", [cover])).rows[0].visual_transform, null);
+  }
+  console.log("Renaming, audience covers, standout scores, focused suggestions, history and photo links passed.");
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

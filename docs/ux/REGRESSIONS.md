@@ -45,5 +45,8 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-039 | Supporting photos could only be seen as small thumbnails and accepted suggestions could not be reviewed again | Open each reference in the photo viewer, restore focus on close, and verify that Undo restores the previous state and offers the same suggestion again. |
 | UX-040 | A venue picked in Google Maps disappeared from photo coordinates and the Photo Map after saving | Verify a saved Google-only venue after reload in the photo info, the place editor and the Photo Map. Resolve the saved Place ID when displaying the venue. |
 | UX-041 | Collages put photos in thin slots that cropped out important content | Verify source-pixel retention, no stretching or overlap, page coverage and continuous source coordinates across facing pages. Use the production print assembly to check actual trim edges. |
+| UX-042 | Place search and the grid showed different parts of the map | Pan or search with the map open. Confirm that the grid follows the visible pins, keeps its area on refresh and remains usable if Maps fails. |
+| UX-043 | Background rotation could overwrite another edit | Check the source revision before applying. Show the edit in the photo history and verify it can be undone without dropping newer changes. |
+| UX-044 | An audience-selected cover missed a person | Use all selected people to filter the cover picker and verify the exported cover uses the same photo. An audience change grants no sharing access. |
 
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

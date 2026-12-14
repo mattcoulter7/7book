@@ -25,6 +25,12 @@ Use sortable layout and collision detection with a visible drag overlay matching
 
 Book review presents one photo or memory decision at a time, starting with suggestions the user can accept. Show one ranked candidate with its supporting clues and openable reference photos, then move to another candidate after rejection. Undo restores the previous edit and brings the suggestion back for review when its evidence is still current. Missing details and print-resolution problems have a direct correction or replacement route. A warning uses the affected thumbnail and opens the memory with that photo in view. A photo moved into a memory can receive a place suggestion from its new neighbours.
 
+The photo viewer links a confirmed date or place to All photos. An open map filters the grid to its visible area and keeps the camera in place while results refresh. Show a photo thumbnail on a map pin and a count when it represents several photos. The book has a live Google map and a print-safe map spread with photo markers.
+
+A photo can open its own suggestion queue, with an explicit invitation to review the rest of the book when finished. Automatically turn confidently sideways originals upright. Retain the original and show the recorded change in the photo's edit history alongside manual crop and metadata edits. Undo protects any newer conflicting edit.
+
+Rename a book in its displayed title. Configure the intended audience beside the cover. The cover picker matches everyone selected from profiles or imported people. Share access through the separate sharing flow.
+
 Each printed photo page belongs to one memory. Use ratings to size the photos and allow edge-to-edge images when the crop and resolution hold up. Keep placement and pagination in the shared preview and export layout. Use small location and trip captions. Memory titles identify the editable content in the workspace.
 
 Choose book size from one autosaving dropdown beside the book's other page settings. Keep the current proof visible while saving and update the preview and print warnings together. Exports retain the dimensions and layout they were created with. Show the matching VistaPrint size and page-image handoff near the downloads. Leave the choice of binding, review of bleed and final order in the print provider's editor.

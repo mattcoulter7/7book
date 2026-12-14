@@ -11,7 +11,7 @@ import { PlacePicker } from "./PlacePicker";
 import { PhotoLightbox } from "./PhotoLightbox";
 import { PhotoScore } from "./PhotoScore";
 import { PhotoAccessControls } from "./PhotoAccessControls";
-import { PhotoMap } from "./PhotoMap";
+import { PhotoMap, type PhotoMapTarget } from "./PhotoMap";
 import { PhotoSearch, type PhotoMatches } from "./PhotoSearch";
 import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
@@ -35,8 +35,9 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
+  initialDay?: string; initialMap?: PhotoMapTarget;
   assign?: (assets: string[]) => Promise<boolean>;
   onPhotoDrag?: (dragging: { ids: string[]; lead: string } | null) => void;
   consumed?: string[];
@@ -47,6 +48,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [filter, setFilter] = useState("all");
   const [groupBy, setGroupBy] = useState<GalleryGrouping | null>(null);
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
+  const [mapTarget, setMapTarget] = useState(initialMap);
+  const [visibleOnMap, setVisibleOnMap] = useState<string[] | null>(null);
   const [day, setDay] = useState("");
   const [membership, setMembership] = useState("");
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
@@ -172,10 +175,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const grouping = matches?.visual ? "matches" : hasUploads ? groupBy ?? (project ? "date" : "upload") : "date";
   const similarityAssets = useMemo(() => filtered.map((photo) => photo.id), [filtered]);
   const visible = useMemo(() => {
-    if (!similarPhotos) return filtered;
-    const nearby = new Set(similarPhotos);
-    return filtered.filter((photo) => nearby.has(photo.id));
-  }, [filtered, similarPhotos]);
+    if (!similarPhotos && !visibleOnMap) return filtered;
+    const nearby = similarPhotos ? new Set(similarPhotos) : null;
+    const mapped = visibleOnMap ? new Set(visibleOnMap) : null;
+    return filtered.filter(({ id }) => (!nearby || nearby.has(id)) && (!mapped || mapped.has(id)));
+  }, [filtered, similarPhotos, visibleOnMap]);
   const groups = useMemo(() => layoutGallery(visible, width, grouping), [visible, width, grouping]);
   const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
@@ -296,7 +300,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       </div>
     </div>
     {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision}
-      visibleCount={matches ? visible.length : undefined} onChange={setMatches} />}
+      visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {showFilters && <div className="photo-actions gallery-filters">
       <label>Show <select value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
@@ -323,10 +327,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {error && <p role="alert">{error}</p>}
     <div className="photo-view-tools">
       {!reuse && <PhotoMap project={project} assets={filtered.map(({ id }) => id)}
+        target={mapTarget} onVisible={setVisibleOnMap}
         openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />}
       <SimilarityView assets={similarityAssets} photos={filtered} inBook={Boolean(project && !reuse)}
         onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     </div>
+    {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;

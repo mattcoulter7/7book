@@ -33,6 +33,7 @@ type Row = {
   calendar_latitude: number | null; calendar_longitude: number | null; dismissals: string[];
   visual_revision: number;
   original_missing: boolean;
+  rotating: boolean;
   embed_checksum: string | null;
   picked: boolean;
 };
@@ -52,13 +53,15 @@ function samePlace(left: ReviewChange, right: ReviewChange) {
   return Boolean(a && a === b);
 }
 
-async function candidates(db: Tx | typeof pool, owner: string, project: string) {
+async function candidates(db: Tx | typeof pool, owner: string, project: string, focus?: string) {
   const { rows } = await db.query<Row>(`SELECT pa.asset,a.state,a.visual_revision,a.original_missing,selected.asset IS NOT NULL AS picked,thumb.asset IS NOT NULL AS thumb,
     coalesce(md.raw,'{}') AS raw,pa.overrides,ma.memory,m.trip,m.title AS memory_title,
     CASE WHEN m.location_confirmed THEN m.location ELSE '' END AS location,
     CASE WHEN m.location_confirmed THEN m.latitude END AS latitude,
     CASE WHEN m.location_confirmed THEN m.longitude END AS longitude,
     ar.result AS rating,e.embedding::text AS vector,c.name AS calendar,c.state AS calendar_state,d.checksum AS embed_checksum,
+    EXISTS(SELECT 1 FROM processing_task t WHERE t.kind='orientation' AND t.input_key=a.id::text||':'||d.checksum
+      AND t.state IN ('pending','running','done')) AS rotating,
     c.latitude AS calendar_latitude,c.longitude AS calendar_longitude,
     ARRAY(SELECT suggestion FROM photo_review_dismissal WHERE project=pa.project AND asset=a.id) AS dismissals
     FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL AND NOT p.library_import
@@ -93,6 +96,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
   }
   const cards: (ReviewCard & { confidence: number })[] = [];
   for (const photo of photos) {
+    if (focus && photo.asset !== focus) continue;
     const { asset, memory, metadata } = photo;
     const proposals: (ReviewCard & { confidence: number; support: Map<string, number> })[] = [];
     const add = (confidence: number, change: ReviewChange, title: string, evidence: string, references: string[] = []) => {
@@ -115,7 +119,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
     };
     if (photo.state === "ready") {
       const rotation = rotationSuggestion.safeParse(photo.rating?.rotation);
-      if (rotation.success && rotation.data.confidence >= .85) {
+      if (!photo.rotating && rotation.success && rotation.data.confidence >= .85) {
         const { turn, evidence } = rotation.data;
         add(1, { kind: "rotation", value: { turn, revision: photo.visual_revision } },
           turn === 180 ? "Turn this photo upright" : `Rotate ${turn === 90 ? "right" : "left"}`, evidence);
@@ -198,11 +202,11 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string) 
   return cards.sort((a, b) => b.confidence - a.confidence);
 }
 
-export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string) {
+export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string) {
   const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const [all, print] = await Promise.all([candidates(pool, owner, project), readBook(owner, project)]);
+  const [all, print] = await Promise.all([candidates(pool, owner, project, focus), focus ? null : readBook(owner, project)]);
   const reported = new Set<string>();
   for (const warning of print?.warnings.sort((left, right) => left.ppi - right.ppi) ?? []) {
     if (reported.has(warning.asset)) continue;
@@ -216,12 +220,15 @@ export async function photoReview(owner: string, project: string, after?: string
   const rank = (item: ReviewCard & { confidence: number }) => item.confidence ? 10 + item.confidence
     : item.title === "Full-size photo unavailable" ? 2 : item.title === "Low print resolution" ? 1 : 0;
   all.sort((left, right) => rank(right) - rank(left));
-  const assets = [...new Set(all.map(({ asset }) => asset))];
+  const scoped = focus ? all.filter(({ asset, change }) => asset === focus && change.kind !== "exception") : all;
+  const assets = [...new Set(scoped.map(({ asset }) => asset))];
   const remaining = new Set(assets.slice(after ? assets.indexOf(after) + 1 : 0));
-  const cards = all.filter(({ asset }) => remaining.has(asset));
+  const cards = scoped.filter(({ asset }) => remaining.has(asset));
   const alternative = prefer ? cards.find(({ asset, change }) => asset === prefer && change.kind !== "exception") : undefined;
   const requested = preferKey ? cards.find(({ asset, key }) => asset === prefer && key === preferKey) : undefined;
-  return { card: (requested ?? alternative ?? cards[0]) as ReviewCard | undefined, revision: book.revision, remaining: remaining.size };
+  return { card: (requested ?? alternative ?? cards[0]) as ReviewCard | undefined, revision: book.revision, remaining: remaining.size,
+    suggestions: cards.filter(({ change }) => change.kind !== "exception").length,
+    exceptions: cards.filter(({ change }) => change.kind === "exception").length };
 }
 
 export const reviewDecision = z.discriminatedUnion("decision", [
@@ -248,7 +255,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
   const pending = await transaction(async (tx) => {
     const book = await lockProject(tx, owner, project);
     if (book.revision !== input.revision) throw new BookError("REVIEW_CHANGED", "The book changed. Refresh this suggestion.", 409);
-    const card = (await candidates(tx, owner, project)).find(({ asset, key }) => asset === input.asset && key === input.key);
+    const card = (await candidates(tx, owner, project, input.asset)).find(({ asset, key }) => asset === input.asset && key === input.key);
     if (!card) throw new BookError("REVIEW_CHANGED", "This suggestion changed. Refresh to get the latest one.", 409);
     if (input.decision === "dismiss") {
       await tx.query("INSERT INTO photo_review_dismissal(project,asset,suggestion) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
