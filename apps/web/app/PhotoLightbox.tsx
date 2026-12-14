@@ -89,12 +89,12 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const venue = googlePlace?.asset === asset ? googlePlace.value : undefined;
   const livePlace = venue?.label;
-  const position = metadata?.place ?? venue?.point;
+  const position = venue?.point ?? metadata?.place;
   const where = metadata
     ? livePlace || metadata.label || (metadata.place ? "Camera location available"
       : metadata.googlePlaceId ? "Saved place" : !manualPlace && calendar ? "Place suggested from Calendar"
         : !manualPlace && detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
-    : place || "Place unknown";
+    : place || "";
   const reviewBooks = project ?? detail?.projects.map(({ id }) => id).join(",");
   const reviewProject = suggestions?.asset === asset ? suggestions.project : undefined;
   const suggestionCount = suggestions?.asset === asset ? suggestions.count : 0;
@@ -169,14 +169,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     })().catch(() => {});
     return () => abort.abort();
   }, [asset, metadata, collaborator]);
-  async function correct(fields: Record<string, unknown>) {
+  async function correct(fields: Record<string, unknown>, fromReference?: boolean) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
     setIssue("");
     try {
       const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ op: "correct", project, assets: [asset], fields }) });
+        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
       setVersion((value) => value + 1);
@@ -291,7 +291,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <h3>{detail.name}</h3>
           {project && detail.memory && <p><Link
             href={`/projects/${project}?view=memories&memory=${detail.memory.id}`}
-            onClick={() => navigate(close)}>Open memory <strong>{detail.memory.title}</strong></Link></p>}
+            onClick={() => navigate(close)}>Open memory</Link></p>}
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {position && <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}
@@ -348,9 +348,13 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           </div>}
           {!manualPlace && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
           <PlacePicker savedVenue={venue} focusSearch={manualPlace}
-            initial={(!manualPlace ? detail?.nearby : undefined) ?? { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place }}
-          save={(value) => void correct({ placeLabel: value.placeLabel, latitude: value.latitude ?? null,
-            longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null })} /></fieldset>}
+            initial={!manualPlace && detail?.nearby ? { ...detail.nearby, fromReference: true }
+              : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place,
+                fromReference: metadata.placeEvidence === "reference" }}
+          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null,
+            ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
+              : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
+                : { latitude: null, longitude: null }) }, value.fromReference)} /></fieldset>}
       </aside>}
       {children}
     </div>

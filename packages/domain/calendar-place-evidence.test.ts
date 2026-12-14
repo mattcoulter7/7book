@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { calendarCandidates, calendarWindow } from "./calendar-place-evidence";
-import { primaryTripRegion, rankMemoryPlaces, type PlaceEvidence } from "./memory-order";
+import { memoryDestinations, primaryTripRegion, rankMemoryPlaces, summarizeMemory, type PlaceEvidence } from "./memory-order";
 
 test("Calendar only uses timed events and keeps the overlapping event for a repeated venue", () => {
   const photo = normalizeMetadata({ "ExifIFD:DateTimeOriginal": "2025:06:01 12:00:00", "ExifIFD:OffsetTimeOriginal": "+10:00" });
@@ -41,4 +41,21 @@ test("place counts rank venues, and trip naming prefers the smallest well-repres
   assert.equal(primaryTripRegion(photos), "Trip to Daylesford");
   assert.equal(primaryTripRegion([garden, spa]), "Trip to Hepburn Shire");
   assert.equal(primaryTripRegion([garden, drive, drive, drive]), null);
+});
+
+test("memory destinations include unique named places and saved provider IDs without camera coordinates", () => {
+  const a = normalizeMetadata({}, { googlePlaceId: "garden", placeLabel: "Botanic Gardens" });
+  const b = normalizeMetadata({}, { placeLabel: "Cafe" });
+  const c = normalizeMetadata({}, { googlePlaceId: "garden" });
+  const d = normalizeMetadata({}, { googlePlaceId: "museum" });
+  assert.deepEqual(memoryDestinations([a, b, c, d]), [
+    { name: "Botanic Gardens", googlePlaceId: "garden", photos: 2 },
+    { name: "Cafe", googlePlaceId: null, photos: 1 },
+    { name: null, googlePlaceId: "museum", photos: 1 },
+  ]);
+  const memory = { id: "memory", position: 1, start_date: null, end_date: null, date_confirmed: false,
+    location: "An older description", location_confirmed: false, latitude: null, longitude: null };
+  const summary = summarizeMemory(memory, [a, b, c, d]);
+  assert.equal(summary.location, "Botanic Gardens, Cafe");
+  assert.equal(summary.place, null);
 });

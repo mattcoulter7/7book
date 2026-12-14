@@ -19,7 +19,7 @@ import { PlacePicker } from "../../PlacePicker";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
 import { useWorkspace, WorkspaceError, workspaceRequest } from "./workspace-client";
-import { DraftConflict } from "./InlineMemory";
+import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
 import { animateBoardLayout, boardElementAt, captureBoardLayout, keyboardOrderSpot, memoryTimeline, projectBoard, provisionalMemory, spotAt,
   type Board, type Point, type Source, type Spot, type Trip } from "./board-layout";
@@ -69,9 +69,11 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
   const source: Source = { kind: "memory", memory: memory.id };
   const drag = useDraggable({ id: memory.id, data: source, disabled: memory.id === provisionalMemory });
   const isPreview = memory.id === provisionalMemory;
+  const location = useMemoryPlaces(memory.destinations ?? []);
+  const title = location.text || memory.location || (location.hasUnnamed ? "Saved place" : memory.title);
   const count = memory.photos.filter((photo) => photo.position).length;
   const distance = showDistance ? memory.distance === null ? "Distance unknown" : distanceFormat.format(memory.distance) : "";
-  const context = [memory.day, memory.location, distance, photoTotal(memory.photos.length),
+  const context = [title !== memory.day ? memory.day : "", distance, photoTotal(memory.photos.length),
     memory.included ? "" : "Outside book"].filter(Boolean).join(" · ");
   const grouping = memory.grouping && memory.grouping !== memory.trip?.source ? groupingLabel[memory.grouping] : null;
   const Heading = memory.trip ? "h4" : "h3";
@@ -81,9 +83,9 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
     <div className="board-heading">
       {isPreview ? <div className="board-title"><Heading><Plus size={18} /> New memory</Heading></div> : <>
         {checked !== undefined ? <button type="button" className="check-circle memory-check" aria-pressed={checked}
-          aria-label={(checked ? "Deselect " : "Select ") + memory.title} onClick={toggleMemory}><Check size={17} /></button>
+          aria-label={(checked ? "Deselect " : "Select ") + title} onClick={toggleMemory}><Check size={17} /></button>
           : <button ref={drag.setActivatorNodeRef} className="icon-button order-grip" type="button"
-          aria-label={"Reorder " + memory.title} aria-describedby="board-keyboard-help" title="Drag to move" onKeyDown={(event) => keyboard(source, event)}
+          aria-label={"Reorder " + title} aria-describedby="board-keyboard-help" title="Drag to move" onKeyDown={(event) => keyboard(source, event)}
           {...drag.listeners}><GripVertical size={21} /></button>}
         <Link className="board-title" href={open} {...(memory.trip || placing || checked !== undefined ? {} : drag.listeners)}
           onClick={(event) => {
@@ -92,7 +94,8 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
           }}
           onNavigate={() => rememberMemoryNavigation(project, memory.id, "detail",
             document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null)}>
-          <Heading>{memory.title}</Heading>
+          <Heading><span ref={location.ref}>{title}</span></Heading>
+          {location.fromGoogle && <MapsAttribution />}
           {!compact && <small>{context}</small>}
         </Link>
         <small className="board-pick-count" aria-label={`${count} of ${memory.pick_count ?? 7} picked`}>{count}/{memory.pick_count ?? 7}</small>
@@ -334,25 +337,6 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
     if (!saved) {
       setRegroup({ error: "Check the grouping again before applying it." });
       router.refresh();
-    }
-  }
-
-  async function renameTrip(trip: Trip, title: string, revision: number, previous: string) {
-    const board = latest.current;
-    const saved = board.memories.find((memory) => memory.trip?.id === trip.id)?.trip?.title;
-    if (saved === title.trim()) return board.revision;
-    if (saved !== undefined && saved !== previous && board.revision > revision) throw new DraftConflict(saved, board.revision);
-    const expected = saved === previous ? Math.max(revision, board.revision) : revision;
-    try {
-      const result = await workspaceRequest(project, { type: "board", input: { op: "renameTrip", revision: expected, request: crypto.randomUUID(), trip: trip.id, title } });
-      router.refresh();
-      return Number(result.revision);
-    } catch (error) {
-      if (error instanceof WorkspaceError && error.code === "BOARD_CHANGED") {
-        router.refresh();
-        throw new WorkspaceError("Could not save. The timeline changed. Try again.");
-      }
-      throw error;
     }
   }
 
@@ -674,7 +658,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
         {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "#add-photos"}>Add photos to make a memory</Link></p>}
         <div data-board-list data-compact={compact} className={trips.length ? "memory-timeline" : compact ? "board-cards" : "board-rows"}>
           {timeline.map(({ trip, memories }) => trip ? <TripBranch key={trip.id} trip={trip} memories={memories}
-            revision={data.revision} rename={renameTrip} open={revealTrips || !closedTrips.includes(trip.id)} busy={revealTrips || busy}
+            open={revealTrips || !closedTrips.includes(trip.id)} busy={revealTrips || busy}
             toggle={() => setTripOpen(trip.id, closedTrips.includes(trip.id))}
             receiving={session?.spot?.kind === "order" && session.spot.trip === trip.id}
             addMemory={placePhotos ? () => put({ kind: "new", before: null, keepPosition: false, trip: trip.id }) : undefined}>

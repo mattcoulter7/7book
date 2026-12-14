@@ -151,6 +151,8 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
     offset: chosenDate?.offset ?? matching?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,
     placeSource: "latitude" in corrections ? "Your correction" : placeSources[0]?.source ?? null,
     label: typeof corrections.placeLabel === "string" ? corrections.placeLabel : null,
-    googlePlaceId: typeof corrections.googlePlaceId === "string" ? corrections.googlePlaceId : null, times, places: placeSources,
+    googlePlaceId: typeof corrections.googlePlaceId === "string" ? corrections.googlePlaceId : null,
+    placeEvidence: corrections.placeEvidence === "reference" || corrections.placeEvidence === "confirmed" ? corrections.placeEvidence : null,
+    times, places: placeSources,
   };
 }

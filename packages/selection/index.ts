@@ -116,8 +116,20 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
     people: new Set(photo.people?.map((term) => term.trim().normalize("NFC").toLowerCase()).filter(Boolean)),
     tags: new Set(photo.tags?.map((term) => term.trim().normalize("NFC").toLowerCase()).filter(Boolean)),
   }]));
+  const observedPeople = new Map([...subjects].map(([id, subject]) => [id, subject.people]));
+  const stackMembers = Map.groupBy(photos.filter((photo) => !photo.excluded), (photo) => photo.stack ?? photo.id);
+  for (const photo of photos) {
+    const current = subjects.get(photo.id)!;
+    if (current.people.size) continue;
+    const evidence = (stackMembers.get(photo.stack ?? photo.id) ?? []).flatMap((variant) =>
+      variant !== photo && duplicate(photo, variant) && observedPeople.get(variant.id)!.size
+        ? [observedPeople.get(variant.id)!] : []);
+    if (!evidence.length) continue;
+    const [first] = evidence;
+    if (evidence.every((people) => people.size === first.size && [...people].every((name) => first.has(name)))) current.people = first;
+  }
   const explanations = new Map<string, string>();
-  const calculations = new Map<string, { total: number; comparison: number; assessment: number; variety: number;
+  const calculations = new Map<string, { total: number; comparison: number; assessment: number; variety: number; people: number;
     shot: number; time: number; round: number; included: boolean }>();
   for (const item of selected) explanations.set(item.id, "Pinned by you");
   const stackOf = (photo: Candidate) => photo.stack ?? photo.id;
@@ -137,7 +149,9 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
   const timeWindow = (photo: Candidate) => photo.at != null && last - first >= 30 * 60_000
     ? Math.min(3, Math.floor(4 * (photo.at - first) / (last - first))) : null;
   while (selected.length < limit) {
-    const peopleSeen = new Set(selected.flatMap(({ id }) => [...subjects.get(id)!.people]));
+    const pickedPeople = selected.map(({ id }) => subjects.get(id)!.people);
+    const peopleSeen = new Set(pickedPeople.flatMap((person) => [...person]));
+    const soloPeople = new Set(pickedPeople.flatMap((people) => people.size === 1 ? [...people] : []));
     const tagsSeen = new Set(selected.flatMap(({ id }) => [...subjects.get(id)!.tags]));
     const ranked = photos.flatMap((photo) => {
       if (photo.excluded || used.has(stackOf(photo))) return [];
@@ -145,20 +159,25 @@ export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[]
       if (selected.some((item) => !apart.has(pairKey(item.id, photo.id)) && duplicate(item, photo))) return [];
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
-      const personNovelty = newSubjects(subjects.get(photo.id)?.people, peopleSeen);
+      const people = subjects.get(photo.id)!.people;
+      const unseenPeople = newSubjects(people, peopleSeen);
+      // A group shot represents its people without replacing a chance to feature
+      // each of them. Once a person has a solo photo, favour other portraits.
+      const newPortrait = people.size === 1 && [...people].every((person) => !soloPeople.has(person));
+      const personNovelty = unseenPeople === null ? null : Math.max(unseenPeople, newPortrait ? .85 : 0);
       const tagNovelty = newSubjects(subjects.get(photo.id)?.tags, tagsSeen);
-      const visualWeight = weights.visual + (personNovelty === null ? weights.people : 0) + (tagNovelty === null ? weights.tags : 0);
-      const diversity = visualWeight * novelty + weights.people * (personNovelty ?? 0) + weights.tags * (tagNovelty ?? 0);
+      const visualWeight = weights.visual + (!peopleSeen.size ? weights.people : 0) + (tagNovelty === null ? weights.tags : 0);
+      const peopleVariety = weights.people * (personNovelty ?? (peopleSeen.size ? .25 : 0)) * weights.diversity;
+      const variety = weights.diversity * (visualWeight * novelty + weights.tags * (tagNovelty ?? 0));
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
       const window = timeWindow(photo);
       const timeCoverage = window !== null && !selected.some((item) => timeWindow(item) === window);
       const comparison = curation?.size ? weights.relevance * weights.comparison * (curation.get(photo.id) ?? .32) : 0;
       const assessment = weights.relevance * (curation?.size ? weights.assessedPhoto : 1) * (photo.quality ?? .5);
-      const variety = weights.diversity * diversity;
       const shot = weights.shotType * coverage;
       const time = weights.captureTime * Number(timeCoverage);
-      const value = weights.relevance * relevance(photo) + variety + shot + time;
-      return [{ photo, value, coverage, calculation: { total: value, comparison, assessment, variety, shot, time,
+      const value = weights.relevance * relevance(photo) + variety + peopleVariety + shot + time;
+      return [{ photo, value, coverage, calculation: { total: value, comparison, assessment, variety, people: peopleVariety, shot, time,
         round: selected.length + 1, included: false } }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];

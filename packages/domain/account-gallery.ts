@@ -87,8 +87,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
     return { id: row.id, people: meta.people, upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
-      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
-      width: row.width, height: row.height, place: meta.label || (meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
+      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
         { label: "Finding dates and places", state: row.prepared ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
@@ -176,7 +176,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
   z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
-  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
+  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fromReference: z.boolean().optional(), fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
@@ -216,12 +216,13 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
   if (project) await touchBook(tx, project);
 }
 
-export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos) {
+export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, evidence?: "reference") {
   const assets = [...new Set(data.assets)].sort();
   const project = data.project ?? null;
   const current = await lockPhotoCorrections(tx, owner, assets, project);
   const { day, dateRange, capture, ...place } = data.fields;
-  const applied = day || dateRange || capture ? { ...place, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : place;
+  const placeFields = Object.keys(place).length ? { ...place, placeEvidence: evidence || data.fromReference ? "reference" : "confirmed" } : {};
+  const applied = day || dateRange || capture ? { ...placeFields, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : placeFields;
   const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
   await writePhotoCorrections(tx, owner, project, photos);
   const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos) VALUES ($1,$2,$3) RETURNING id",

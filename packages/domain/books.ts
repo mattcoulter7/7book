@@ -54,7 +54,7 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   book.size = bookSize(book.size);
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note"> & { chapter_confirmed: boolean }>(`SELECT
     m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
-    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,CASE WHEN m.note_printable THEN m.context_note END AS note
+    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,CASE WHEN m.note_printable THEN m.context_note END AS note
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
@@ -75,11 +75,11 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
       embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const stories = ordered.map(({ memory, day, end, location, place, places, tripName }) => ({
-    id: memory.id, title: memory.title, description: "", note: memory.note, chapter: (!memory.chapter_confirmed ? tripName : null) ?? memory.chapter,
+    id: memory.id, title: location || day || "Undated memory", description: "", note: memory.note, chapter: tripName ?? memory.chapter,
     accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
     coordinates: place, places: memory.location_confirmed ? place && places.some((item) => distanceKm(place, item) > .2)
-      ? [{ ...place, name: location || null, photos: 1 }, ...places.filter((item) => distanceKm(place, item) > .2)] : []
+      ? [{ ...place, name: memory.location || null, photos: 1 }, ...places.filter((item) => distanceKm(place, item) > .2)] : places
       : places.filter((item) => item.name || !location && places.length > 1),
     photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));

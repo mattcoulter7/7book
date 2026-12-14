@@ -86,7 +86,7 @@ async function main() {
     assert.equal(await page.getByRole("dialog", { name: "Photo viewer" }).count(), 0);
 
     await page.goto(review + "&photo=" + moving);
-    await page.getByRole("heading", { name: "Move to Walk through the dunes", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Move to 2025-06-04", exact: true }).waitFor();
     const link = page.getByRole("link", { name: /View destination memory/ });
     const popup = page.waitForEvent("popup");
     await link.click();
@@ -101,7 +101,7 @@ async function main() {
     assert.equal(await page.locator(`[data-memory-card="${memories.at(-1)}"]`).count(), 0);
     await page.goto(review + "&photo=" + moving);
     await page.getByRole("button", { name: "Undo", exact: true }).click();
-    await page.getByRole("heading", { name: "Move to Walk through the dunes", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Move to 2025-06-04", exact: true }).waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(origin + "/profile");

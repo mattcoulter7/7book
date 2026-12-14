@@ -92,7 +92,8 @@ export async function listMemories(actor: string, project: string, editor = fals
       ORDER BY a.created_at,a.id LIMIT 501`, [project, owner]),
   ]);
   const ordered = memories.rows.length ? orderMemories(memories.rows, await memoryEvidence(tx, project), memories.rows[0].memory_order)
-    .map(({ memory: { memory_order: _order, ...memory }, day, location }) => ({ ...memory, start_date: day, location,
+    .map(({ memory: { memory_order: _order, ...memory }, day, location, destinations }) => ({ ...memory, start_date: day, location, destinations,
+      title: location || day || "Undated memory",
       context_note: editor ? "" : memory.context_note })) : [];
   return { memories: ordered, exceptions: exceptions.rows.slice(0, 500), moreExceptions: exceptions.rows.length > 500 };
   });

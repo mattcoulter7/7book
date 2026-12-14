@@ -16,10 +16,35 @@ export type MemoryPosition = {
   location: string; location_confirmed: boolean; latitude: number | null; longitude: number | null;
   trip?: string | null;
   place_regions?: string[];
+  google_place_id?: string | null;
 };
 type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
 export type MemoryPlace = Place & { name: string | null; photos: number; regions: string[] };
+export type Destination = { name: string | null; googlePlaceId: string | null; photos: number };
+
+export function memoryDestinations(evidence: PlaceEvidence[], confirmed?: Destination) {
+  const named = new Map<string, Destination>();
+  const labelKey = (value: string) => value.trim().normalize("NFC").toLowerCase();
+  const knownIds = new Map(evidence.flatMap(({ label, googlePlaceId, placeConflict }) => label && googlePlaceId && !placeConflict
+    ? [[labelKey(label), googlePlaceId] as const] : []));
+  function add(name: string | null, googlePlaceId: string | null, photos: number) {
+    if (!name && !googlePlaceId) return;
+    const id = googlePlaceId || (name && knownIds.get(labelKey(name))) || null;
+    const key = id ? "id:" + id : "name:" + labelKey(name!);
+    const previous = named.get(key);
+    named.set(key, { name: previous?.name || name, googlePlaceId: id, photos: (previous?.photos ?? 0) + photos });
+  }
+  if (confirmed) add(confirmed.name, confirmed.googlePlaceId, confirmed.photos);
+  for (const photo of evidence) {
+    if (!photo.placeConflict) add(photo.label || placeEvidence(photo)?.name || null, photo.googlePlaceId, 1);
+  }
+  return [...named.values()].sort((a, b) => b.photos - a.photos || (a.name ?? a.googlePlaceId ?? "").localeCompare(b.name ?? b.googlePlaceId ?? ""));
+}
+
+export function destinationNames(places: Destination[]) {
+  return [...new Set(places.flatMap(({ name }) => name || []))].join(", ");
+}
 
 export function nearbyCapture(left: Evidence, right: Evidence) {
   if (!left.localDate || !right.localDate || left.dateConflict || right.dateConflict) return false;
@@ -104,7 +129,7 @@ export function primaryTripRegion(evidence: PlaceEvidence[], representative: { r
     const place = placeEvidence(photo);
     return place?.regions.length ? [{ regions: place.regions, photos: 1 }] : [];
   })];
-  const mapped = evidence.filter((photo) => placeEvidence(photo)).length;
+  const mapped = evidence.filter((photo) => !photo.placeConflict && (photo.place || photo.googlePlaceId || photo.label || placeEvidence(photo))).length;
   const votesNeeded = Math.ceil(Math.max(mapped, regions.reduce((sum, place) => sum + place.photos, 0)) * .7);
   const votes = new Map<string, { count: number; specificity: number }>();
   for (const path of regions) for (const [index, name] of path.regions.entries()) {
@@ -137,17 +162,20 @@ export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[
   const inferred = !memory.location_confirmed && closest && places.every(({ place }) => distanceKm(closest, place) <= 2)
     ? point(closest.latitude, closest.longitude, true) : null;
   const nearbyLocation = inferred && places.length >= 2 && places.every(({ place }) => distanceKm(inferred, place) <= .2) ? inferred : null;
-  const labels = [...new Set(evidence.flatMap(({ label, placeConflict }) => label && !placeConflict ? [label] : []))];
   const ranked = rankMemoryPlaces(evidence);
   const mainVenue = ranked.find(({ name }) => name);
   const mode = ranked.length > 1 && ranked[0].photos > places.length / 2 ? ranked[0] : undefined;
   const primary = mainVenue ?? mode ?? inferred;
   const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true)
     : primary ? point(primary.latitude, primary.longitude, true) : null;
-  const location = memory.location_confirmed ? memory.location : mainVenue?.name ?? (labels.length === 1 ? labels[0] : memory.location);
-  const venueIds = Map.groupBy(evidence.flatMap(({ googlePlaceId }) => googlePlaceId ? [googlePlaceId] : []), (id) => id);
-  const googlePlaceId = memory.location_confirmed ? null : [...venueIds].sort((a, b) => b[1].length - a[1].length)[0]?.[0] ?? null;
-  return { day, end, time, place, googlePlaceId, inferred: Boolean(inferred || mainVenue), location, nearbyLocation, places: ranked };
+  const destinations = memoryDestinations(evidence, memory.location_confirmed ? {
+    name: memory.location || null, googlePlaceId: memory.google_place_id ?? null, photos: 0,
+  } : undefined);
+  const location = destinationNames(destinations) || (destinations.length ? "" : memory.location);
+  const googlePlaceId = memory.location_confirmed ? memory.google_place_id ?? null : destinations[0]?.googlePlaceId ?? null;
+  const venuePoint = !googlePlaceId || memory.location_confirmed ? place
+    : rankMemoryPlaces(evidence.filter((photo) => photo.googlePlaceId === googlePlaceId))[0] ?? null;
+  return { day, end, time, place, googlePlaceId, venuePoint, inferred: Boolean(inferred || mainVenue), location, nearbyLocation, places: ranked, destinations };
 }
 
 export function orderMemories<T extends MemoryPosition>(memories: T[], evidence: Map<string, PlaceEvidence[]>, order: MemoryOrder) {
@@ -171,12 +199,15 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
       return memory.place_regions?.length && known && !known.regions.length
         ? [{ regions: memory.place_regions, photos: known.photos }] : [];
     });
-    return [id, { tripName: primaryTripRegion(photos, representative), tripPlaces: rankMemoryPlaces(photos) }];
+    const tripDestinations = memoryDestinations(photos);
+    const main = tripDestinations[0];
+    return [id, { tripName: primaryTripRegion(photos, representative) ?? (main?.name ? `Trip to ${main.name}` : null),
+      tripPlaces: rankMemoryPlaces(photos), tripDestinations }];
   }));
   const seen = new Set<string>();
   return ordered.flatMap((item) => {
     const trip = item.memory.trip;
-    if (!trip) return [{ ...item, tripName: null, tripPlaces: [] as MemoryPlace[] }];
+    if (!trip) return [{ ...item, tripName: null, tripPlaces: [] as MemoryPlace[], tripDestinations: [] as Destination[] }];
     if (seen.has(trip)) return [];
     seen.add(trip);
     return trips.get(trip)!.map((summary) => ({ ...summary, ...details.get(trip)! }));

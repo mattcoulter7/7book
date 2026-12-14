@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
 import type { GooglePlace, openGooglePlaceMap } from "./google-place-map";
 
-type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null };
+type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean };
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
@@ -32,6 +32,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const map = useRef<MapHandle>(null);
   const start = useRef(chosen ?? centre);
   const existingPin = useRef(chosen);
+  const fromReference = useRef(initial?.fromReference);
   const coordinates = useRef(0);
   const search = useRef(0);
   const searchTimer = useRef<number>(undefined);
@@ -81,6 +82,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         const [longitude, latitude] = data.centre;
         const handle = await openGooglePlaceMap(data.googleMapsBrowserKey, target, start.current ?? { latitude, longitude },
           start.current ? 15 : 9, (position) => {
+            fromReference.current = false;
             search.current++;
             setResults([]); setSearchStatus(""); setLabel(""); setAddress(""); setPlaceId(null); setCredit([]); setBoundary(undefined);
             setChosen(position); setPlacePoint(position);
@@ -110,6 +112,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   useEffect(() => { if (ready && focusSearch) searchInput.current?.focus({ preventScroll: true }); }, [ready, focusSearch]);
 
   function select(item: GooglePlace) {
+    fromReference.current = false;
     ++search.current;
     ++coordinates.current;
     setLookingUp(false);
@@ -119,7 +122,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setAddress([item.name, item.address].filter(Boolean).join(" · "));
     setPlaceId(item.id ?? null);
     setCredit(item.attributions);
-    setLabel(query.trim() === item.name ? query.trim() : "");
+    setLabel(query.trim().normalize("NFC").toLocaleLowerCase() === item.name.normalize("NFC").toLocaleLowerCase() ? query.trim() : "");
     const position = { latitude: item.location.lat(), longitude: item.location.lng() };
     setChosen(position);
     setPlacePoint(null);
@@ -225,7 +228,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
       }}>Search the visible map</button>}
     </div> : <div className="photo-actions">
       <button type="button" disabled={lookingUp || (purpose ? !placePoint : !placePoint && !placeId && !label.trim())}
-        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId })}>{purpose ? "Sort by distance" : "Use this place"}</button>
+        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, fromReference: fromReference.current })}>{purpose ? "Sort by distance" : "Use this place"}</button>
       {!purpose && (initial?.placeLabel || initial?.googlePlaceId || existingPoint(initial)) && <button type="button" className="quiet"
         onClick={() => save({ placeLabel: "", latitude: undefined, longitude: undefined, googlePlaceId: null })}>Clear place</button>}
     </div>}

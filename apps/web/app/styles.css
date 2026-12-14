@@ -446,6 +446,8 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .photo-review article { display: grid; grid-template-columns: minmax(0, 2fr) minmax(215px, 1fr); background: var(--cream);
   border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
 .photo-review .review-picture { width: 100%; min-height: 130px; border: 0; border-radius: 0; background: var(--ink); color: var(--paper); padding: 0; }
+.google-place-attribution { font-family: Roboto, system-ui, sans-serif; font-size: 12px; font-weight: 400; color: #1f1f1f; white-space: nowrap; }
+.memory-heading-content #memory-edit-title, .board-title h3, .board-title h4, .timeline-trip-info h3 { overflow-wrap: anywhere; }
 .review-picture img { width: 100%; max-height: min(65dvh, 700px); display: block; object-fit: contain; }
 .review-choice { padding: clamp(12px, 3vw, 27px); display: grid; align-content: center; gap: 10px; min-width: 0; }
 .review-choice :is(h3,p) { margin: 0; overflow-wrap: anywhere; }

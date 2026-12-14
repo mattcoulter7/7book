@@ -7,6 +7,6 @@ export const pickWeights = {
   assessedPhoto: 0.15,
 } as const;
 
-export const diversityWeights = { visual: 0.6, people: 0.2, tags: 0.2 } as const;
+export const diversityWeights = { visual: 0.4, people: 0.5, tags: 0.1 } as const;
 export const defaultPickWeights = { ...pickWeights, ...diversityWeights };
 export type PickWeights = { [Signal in keyof typeof defaultPickWeights]: number };

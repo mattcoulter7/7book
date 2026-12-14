@@ -38,12 +38,15 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const lookup = place?.lookup;
   const coordinate = place?.value.latitude !== undefined && place.value.longitude !== undefined
     ? { latitude: place.value.latitude, longitude: place.value.longitude } : undefined;
+  const savedId = place?.value.googlePlaceId;
   const matched = places?.key === cardScope ? places : undefined;
   const option = matched?.options[matched.index];
   const label = option?.label || (address?.key === cardScope ? address?.label : undefined);
   const position = option?.point ?? coordinate ?? (lookup?.atPin ? lookup.near : undefined);
-  const map = position ? "https://www.google.com/maps/search/?" + new URLSearchParams({
-    api: "1", query: position.latitude + "," + position.longitude, ...(option?.id ? { query_place_id: option.id } : {}),
+  const mapId = option?.id ?? savedId;
+  const map = position || mapId ? "https://www.google.com/maps/search/?" + new URLSearchParams({
+    api: "1", query: position ? position.latitude + "," + position.longitude : label || place?.value.placeLabel || "Saved place",
+    ...(mapId ? { query_place_id: mapId } : {}),
   }) : undefined;
 
   useEffect(() => {
@@ -55,7 +58,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   useEffect(() => {
     if (!card || card.change.kind !== "place") return;
     const { lookup, value } = card.change;
-    if (!lookup && (value.placeLabel || value.latitude === undefined || value.longitude === undefined)) return;
+    if (!lookup && (value.placeLabel || !value.googlePlaceId && (value.latitude === undefined || value.longitude === undefined))) return;
     let active = true;
     void (async () => {
       const { googleMapsKey, googlePlaceOptions, googlePlaceLabel } = await import("../../google-place-map");
@@ -66,8 +69,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         const found = key ? await googlePlaceOptions(key, lookup) : [];
         const options = found.filter(({ id }) => !rejected.has(id));
         if (active) setPlaces({ key: cardScope, options, index: 0, unavailable: !key });
-      } else if (key && value.latitude !== undefined && value.longitude !== undefined) {
-        const label = await googlePlaceLabel(key, { latitude: value.latitude, longitude: value.longitude });
+      } else if (key) {
+        const label = await googlePlaceLabel(key, coordinate, value.googlePlaceId);
         if (active) setAddress({ key: cardScope, label });
       }
     })().catch(() => { if (active && lookup) setPlaces({ key: cardScope, options: [], index: 0, unavailable: true }); });
@@ -119,6 +122,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           return;
         }
         if (result.undo) remember({ ...result.undo, asset: card.asset, key: card.key });
+        if (decision === "apply") skip.current = undefined;
         next = result.next;
         query.set("prefer", card.asset);
         if (decision === "dismiss" && place) query.set("placeFirst", "1");
@@ -132,7 +136,9 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         query.set("preferKey", applied.key);
       }
       if (card && decision === "skip") skip.current = card.asset;
-      if (keepFocus && card && picked === onlyPicked) { query.set("prefer", card.asset); query.set("preferKey", card.key); }
+      if (keepFocus && card && card.change.kind !== "exception" && picked === onlyPicked) {
+        query.set("prefer", card.asset); query.set("preferKey", card.key);
+      }
       if (skip.current) query.set("after", skip.current);
       next ??= await workspaceRequest(project, undefined, "?" + query) as Review;
       setReview(next);
@@ -151,6 +157,16 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (printOnly || details || busy || review.suggestions || skip.current) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible" && !active.current) void advance(undefined, false, true);
+    };
+    const timer = window.setTimeout(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
+  }, [review, busy, details, printOnly]);
 
   return <section className="workspace-content photo-review">
     <div className="section-heading">
@@ -186,6 +202,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       </button>
       <div className="review-choice">
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
+        {label && <small className="google-place-attribution" translate="no">Google Maps</small>}
         {option?.address && option.address !== option.label && <p>{option.address}</p>}
         {map && <div className="review-place-pin">
           <a href={map} target="_blank" rel="noreferrer">Check pin on Google Maps</a>
@@ -209,7 +226,9 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         </div>}
         <div className="photo-actions">
           {card.change.kind === "exception"
-            ? <button type="button" onClick={(event) => open(card.asset, event.currentTarget)}>Open photo</button>
+            ? card.title === "Place unknown" || card.title === "Photo locations disagree"
+              ? <button type="button" onClick={(event) => open(card.asset, event.currentTarget, "place")}>Pick a place</button>
+              : <button type="button" onClick={(event) => open(card.asset, event.currentTarget)}>Open photo</button>
             : (!lookup || option?.id) && <button type="button" disabled={busy} onClick={() => void advance("apply")}>Apply suggestion</button>}
           {lookup && matched?.unavailable && <button type="button" className="quiet" disabled={busy}
             onClick={(event) => open(card.asset, event.currentTarget, "place")}>Pick a place</button>}
@@ -233,6 +252,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     {details && <PhotoLightbox asset={details.asset} available={details.asset !== card?.asset || card.thumbnail} project={project}
       label={details.panel ? "Photo to review" : "Reference photo"} returnFocus={opener.current} reviewing
       initialPanel={details.panel} manualPlace={details.panel === "place"}
+      onCorrection={() => { skip.current = undefined; }}
       close={() => { setDetails(undefined); void advance(undefined, false, true); }} />}
   </section>;
 }
