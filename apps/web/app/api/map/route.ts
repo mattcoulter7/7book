@@ -1,8 +1,8 @@
 import { requireAccount } from "@7book/domain/auth";
-import { distanceKm } from "@7book/clustering";
 import { point } from "@7book/clustering/metadata";
+import { resolvePhotoPlace, searchPhotoPlaces } from "@7book/domain/photo-place";
 import { mapRegions } from "@7book/book/map-source";
-import { interactiveWorld, mapPlaces, regionPlaces } from "@7book/book/regional-map";
+import { interactiveWorld } from "@7book/book/regional-map";
 
 export async function GET(request: Request) {
   if (!await requireAccount(request.headers).catch(() => null)) return new Response(null, { status: 401 });
@@ -20,21 +20,22 @@ export async function GET(request: Request) {
     }
     return new Response(response.body, { status: 206, headers: outgoing });
   }
-  const regions = await mapRegions();
   if (url.searchParams.has("q")) {
-    const query = (url.searchParams.get("q") ?? "").trim().slice(0, 80);
-    return Response.json(query.length < 2 ? [] : mapPlaces(query, regions), { headers });
+    const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
+    const near = url.searchParams.has("lat") && url.searchParams.has("lon")
+      ? point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true) : null;
+    return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, near ?? undefined, request.signal, false, url.searchParams.has("area")), { headers });
   }
   if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
     const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
     if (!coordinate) return Response.json(null, { headers });
-    const nearest = regionPlaces(regions).map((place) => ({ place, distance: distanceKm(coordinate, place) }))
-      .reduce<{ place: { placeLabel: string }; distance: number } | null>((closest, item) =>
-        item.distance <= 2 && (!closest || item.distance < closest.distance) ? item : closest, null);
-    return Response.json(nearest?.place ?? null, { headers });
+    const match = await resolvePhotoPlace(coordinate, request.signal);
+    return Response.json(match ? { ...coordinate, placeLabel: match.name } : null, { headers });
   }
+  const regions = await mapRegions();
   const [w, s, e, n] = regions[0].bounds;
   const detailed = { type: "FeatureCollection", features: regions.flatMap((region) => region.features) };
   return Response.json({ world: interactiveWorld, local: detailed, centre: [(w + e) / 2, (s + n) / 2],
-    attribution: [...new Set(regions.map((region) => region.attribution))].join(" · "), tiles: Boolean(process.env.MAP_PMTILES_URL) }, { headers });
+    attribution: [...new Set(regions.map((region) => region.attribution))].join(" · "), tiles: Boolean(process.env.MAP_PMTILES_URL),
+    googleMapsBrowserKey: process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null }, { headers });
 }

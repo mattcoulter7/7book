@@ -9,7 +9,8 @@ import { getProject } from "@7book/domain/projects";
 import { editStory, regenerateNames, storyAction } from "@7book/domain/stories";
 import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
-import { editSharing, sharingAction } from "@7book/domain/sharing";
+import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
+import { pool } from "@7book/db";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -40,14 +41,15 @@ export async function GET(request: Request, { params }: Context) {
   try {
     const user = await requireAccount(request.headers);
     const project = id.parse((await params).id);
-    if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+    const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
     const memory = query.get("memory");
     if (memory) {
-      const result = await readMemory(user.id, project, id.parse(memory));
+      const result = await readMemory(user.id, project, id.parse(memory), !own);
       if (!result) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
       return Response.json(result, { headers: { "cache-control": "private, no-store" } });
     }
+    if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     return Response.json(await readLibrary(user.id, project, id.optional().parse(query.get("after") ?? undefined)),
       { headers: { "cache-control": "private, no-store" } });
   } catch (error) { return failure(error); }
@@ -76,7 +78,7 @@ export async function POST(request: Request, { params }: Context) {
     if (data.type === "board") return Response.json(await editBoard(user.id, project, data.input));
     if (data.type === "assign") return Response.json({ memory: await assignPhotos(user.id, project, data.input) });
     if (data.type === "textFit") {
-      if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      if (!await getProject(user.id, project) && !await editableProjectOwner(pool, user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       const { title, description, location, start, end, picks } = data.input;
       const dates = start && end && start !== end ? start + " – " + end : start || end || "";
       checkStoryFit({ id: data.memory, title: title || "Untitled memory", description, location, dates }, picks);

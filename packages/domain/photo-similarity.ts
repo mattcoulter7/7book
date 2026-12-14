@@ -79,7 +79,11 @@ export async function readPhotoSimilarity(owner: string, assets: string[]) {
       SELECT a.id,a.name,e.embedding,row_number() OVER (ORDER BY a.id) AS position,count(*) OVER ()::int AS total
       FROM asset a JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$3
       JOIN asset_embedding e ON e.asset=a.id AND e.preprocess_version=$3 AND e.space=$4 AND e.input_checksum=d.checksum
-      WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.deleted_at IS NULL AND a.state='ready'
+      WHERE a.id=ANY($2::uuid[]) AND a.deleted_at IS NULL AND a.state='ready' AND (a.owner=$1 OR EXISTS (
+        SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND p.owner=a.owner
+        JOIN app_profile author ON author.id=p.owner AND author.enabled
+        JOIN project_share s ON s.project=p.id AND s.viewer=$1 AND s.role='edit'
+        WHERE pa.asset=a.id AND pa.owner=a.owner AND pa.included AND p.archived_at IS NULL AND NOT p.library_import))
     )
     SELECT id,name,embedding::text,total FROM comparable
     WHERE (position-1) % greatest(1,ceil(total::numeric/$5::int)::int)=0 ORDER BY position LIMIT $5`,

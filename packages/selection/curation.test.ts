@@ -57,3 +57,16 @@ test("fallback uses timestamps and shot types with similar independent ratings",
   assert.equal(result.picks.length, 7);
   assert.ok(result.picks.some(({ asset }) => asset === detail.id));
 });
+
+test("a configured count keeps pins and favours new people and subjects", () => {
+  const photos: Candidate[] = [
+    { id: "pin", stack: "first", quality: 1, people: ["Alex"], tags: ["boats"] },
+    { id: "repeat", stack: "first", quality: 1, people: ["Alex"], tags: ["boats"] },
+    { id: "same", quality: .7, people: ["alex"], tags: ["Boats"] },
+    { id: "different", quality: .67, people: ["Sam"], tags: ["pier"] },
+  ];
+  const pins = [{ asset: "pin", pinned: true }];
+  const result = suggest(photos, pins, [], undefined, 2);
+  assert.deepEqual(result.picks.map(({ asset }) => asset), ["different", "pin"]);
+  assert.equal(result.hero, "pin");
+});

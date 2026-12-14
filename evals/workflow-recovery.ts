@@ -13,7 +13,7 @@ import { lock } from "../packages/ai";
 type State = { state: string; attempt: number; generation: number; lease_token: string | null; wait: number };
 const grade = { grade: 2, evidence: "Visible detail in the fixture" };
 const assessment = { axes: { impact: grade, composition: grade, lightColour: grade, technical: grade, timing: grade },
-  positive: "Visible detail", limitation: null, sceneTags: [], shotType: "wide", uncertainty: "medium",
+  positive: "Visible detail", limitation: null, tags: [], shotType: "wide", uncertainty: "medium",
   technicalFlags: [], observation: "A fixture photograph", period: "unknown" };
 const version = "recovery-fixture-" + randomUUID();
 let mode: "limit" | "hold" | "denied" | "unavailable" | "ready" = "limit";

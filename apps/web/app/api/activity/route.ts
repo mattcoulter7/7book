@@ -41,7 +41,7 @@ export async function GET(request: Request) {
 }
 
 const cancellation = z.union([z.strictObject({ asset: id }), z.strictObject({ project: id, upload: id }),
-  z.strictObject({ project: id, batch: id })]);
+  z.strictObject({ project: id, batch: id }), z.strictObject({ reassessment: id })]);
 export async function POST(request: Request) {
   try {
     requireOrigin(request);

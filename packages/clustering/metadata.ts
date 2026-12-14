@@ -55,18 +55,21 @@ function wallAt(at: number, zone: string) {
   return format.format(at).replace(" ", "T");
 }
 
-function inferInstant(wall: string, place: Place, gps: DateCandidate | null) {
-  const zone = lookupTimezone(place.latitude, place.longitude);
+export function captureInstantInZone(wall: string, zone: string, gpsTime = NaN) {
   const stamp = Date.parse(wall + "Z");
+  if (!Number.isFinite(stamp)) return null;
   const offsets = new Set([-36, 0, 36].map((hours) => {
     const at = Math.trunc(stamp / 1000) * 1000 + hours * 3_600_000;
     return Date.parse(wallAt(at, zone) + "Z") - at;
   }));
   const possible = [...offsets].map((offset) => stamp - offset).filter((at) => wallAt(at, zone) === wall.slice(0, 19));
-  const gpsTime = gps?.instant ? Date.parse(gps.instant) : NaN;
   const matched = possible.filter((at) => Math.abs(at - gpsTime) < 15 * 60_000);
   const at = matched.length === 1 ? matched[0] : possible.length === 1 ? possible[0] : undefined;
   return at === undefined ? null : { zone, instant: new Date(at).toISOString() };
+}
+
+function inferInstant(wall: string, place: Place, gps: DateCandidate | null) {
+  return captureInstantInZone(wall, lookupTimezone(place.latitude, place.longitude), gps?.instant ? Date.parse(gps.instant) : NaN);
 }
 
 function localizeTakeoutTime(time: DateCandidate, zone: string): DateCandidate {

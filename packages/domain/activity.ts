@@ -22,11 +22,14 @@ function photoThroughput() {
 export async function readActivity(owner: string, project?: string) {
   const { rows } = await pool.query<{ id: string; kind: string; state: string; attempt: number; asset: string | null;
     started_at: Date | null; finished_at: Date | null; project: string | null; upload: string | null; name: string | null;
+    memory: string | null; can_open_book: boolean; archive_book: boolean; asset_ready: boolean; reassess: boolean;
     batch: string | null; batch_started: Date | null; batch_book: string | null; current_total: number; reason: string | null }>(`WITH activity AS (
     SELECT t.id,t.kind,t.state,t.attempt,t.started_at,t.finished_at,(t.payload->>'asset') AS asset,t.created_at,t.payload->>'upload' AS upload,
-      coalesce(a.name,u.name,CASE WHEN t.kind='suggest' THEN m.title END) AS name,coalesce(b.client_key,source.client_key) AS batch,
-      coalesce(p.id,u.project,source.project)::text AS project,t.error AS reason,t.available_at,
-      coalesce(b.created_at,source.created_at) AS batch_started,upload_book.title AS batch_book
+      coalesce(a.name,u.name,m.title) AS name,coalesce(b.client_key,source.client_key) AS batch,
+      coalesce(p.id,u.project,source.project,task_book.id)::text AS project,t.error AS reason,t.available_at,
+      coalesce(b.created_at,source.created_at) AS batch_started,upload_book.title AS batch_book,m.id::text AS memory,
+      coalesce(p.archived_at,upload_book.archived_at,task_book.archived_at) IS NULL AND NOT coalesce(p.library_import,upload_book.library_import,task_book.library_import,false) AS can_open_book,
+      coalesce(upload_book.library_import,false) AS archive_book,coalesce(a.state='ready',false) AS asset_ready,t.payload ? 'reassess' AS reassess
     FROM processing_task t
     LEFT JOIN asset a ON a.id=(t.payload->>'asset')::uuid
     LEFT JOIN upload_session u ON u.id=(t.payload->>'upload')::uuid
@@ -37,20 +40,22 @@ export async function readActivity(owner: string, project?: string) {
     LEFT JOIN project upload_book ON upload_book.id=coalesce(u.project,source.project)
     LEFT JOIN memory_story_draft d ON d.id=(t.payload->>'draft')::uuid
     LEFT JOIN memory m ON m.id=coalesce(d.memory,(t.payload->>'memory')::uuid) LEFT JOIN project p ON p.id=m.project
+    LEFT JOIN project task_book ON t.kind='group' AND task_book.id=(t.payload->>'project')::uuid AND task_book.owner=a.owner
     WHERE coalesce(a.owner,u.owner,p.owner)=$1
       AND ($2::uuid IS NULL OR u.project=$2 OR p.id=$2 OR t.payload->>'project'=$2::text OR EXISTS(
         SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
       AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest')
       AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day')
       AND (a.id IS NULL OR a.deleted_at IS NULL)
-    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL,r.created_at,NULL,NULL
+    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL,r.created_at,NULL,NULL,NULL,false,false,a.state='ready',false
       FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
       WHERE r.owner=$1 AND r.state='waiting' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
     UNION ALL SELECT e.id,'export',e.state,e.attempt,NULL,
       CASE WHEN e.state IN ('done','failed') THEN coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at) END,NULL,
-      coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,NULL,NULL,e.project::text,e.issue,e.created_at,NULL,NULL
-      FROM export_job e WHERE e.owner=$1 AND e.expires_at>now() AND ($2::uuid IS NULL OR e.project=$2)
+      coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,p.title,NULL,e.project::text,e.issue,e.created_at,NULL,NULL,NULL,
+      p.archived_at IS NULL,false,false,false
+      FROM export_job e JOIN project p ON p.id=e.project WHERE e.owner=$1 AND e.expires_at>now() AND ($2::uuid IS NULL OR e.project=$2)
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
       WHERE state IN ('pending','running','blocked','credit')) AS current_total
@@ -70,9 +75,14 @@ export async function readActivity(owner: string, project?: string) {
     ) SELECT asset,ahead FROM ranked WHERE asset=ANY($1::text[])`, [waiting]);
     for (const { asset, ahead } of positions) estimates.set(asset, { ahead, perMinute: rate, minutes: Math.max(1, Math.ceil((ahead + 1) / rate)) });
   }
-  return rows.map((row) => ({ id: row.id, asset: row.asset, upload: row.upload, name: row.name, batch: row.batch,
+  return rows.map((row) => ({ id: row.id, asset: row.asset, upload: row.upload, name: row.name, batch: row.batch, reassess: row.reassess,
+    link: row.asset && row.asset_ready ? { href: `/photos?photo=${row.asset}`, label: "Open photo" }
+      : row.project && row.can_open_book ? row.memory ? { href: `/projects/${row.project}?view=memories&memory=${row.memory}`, label: "Open memory" }
+        : row.kind === "export" ? { href: `/projects/${row.project}?view=book#export`, label: "Open export" }
+          : { href: `/projects/${row.project}`, label: "Open book" }
+      : row.archive_book ? { href: "/photos", label: "Open photos" } : null,
     batchStarted: row.batch_started, batchBook: row.batch_book,
-    label: stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
+    label: row.reassess ? "Reassessing photo" : stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
     cancelable: row.state === "credit" || ["pending", "running", "blocked"].includes(row.state) &&
       ["complete", "prepare", "group", "vision", "embedding", "suggest"].includes(row.kind) && Boolean(row.asset || row.upload),
     status: row.state === "running" ? "In progress" : row.state === "failed"

@@ -1,9 +1,11 @@
 import { BookError } from "../contracts";
+import { defaultPickWeights, type PickWeights } from "./pick-weights";
 
 export type Candidate = {
   id: string; stack?: string; at?: number | null; excluded?: boolean;
   hash?: string | null; vector?: number[] | null; quality?: number | null; type?: string;
   variantKeys?: string[];
+  people?: string[]; tags?: string[];
 };
 export type Override = { left: string; right: string; together: boolean };
 export type Pick = { asset: string; pinned: boolean };
@@ -84,8 +86,8 @@ export function stacks(photos: Candidate[], overrides: Override[], detect = true
   return Object.fromEntries(membership);
 }
 
-export function validateSelection(picks: Pick[], hero: string | null, candidates: Candidate[]) {
-  if (picks.length > 7) throw new BookError("SELECTION_LIMIT", "Replace a selected photo to make room for this one.", 409);
+export function validateSelection(picks: Pick[], hero: string | null, candidates: Candidate[], limit = 7) {
+  if (picks.length > limit) throw new BookError("SELECTION_LIMIT", "Replace a selected photo to make room for this one.", 409);
   if (hero && !picks.some((pick) => pick.asset === hero)) throw new BookError("INVALID_HERO", "Choose a hero from the selected photos.");
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   const used = new Set<string>();
@@ -98,34 +100,50 @@ export function validateSelection(picks: Pick[], hero: string | null, candidates
   }
 }
 
+function newSubjects(values: Set<string> | undefined, seen: Set<string>) {
+  if (!values?.size || !seen.size) return null;
+  return [...values].filter((value) => !seen.has(value)).length / values.size;
+}
+
 export function suggest(photos: Candidate[], pins: Pick[], overrides: Override[],
-  curation?: ReadonlyMap<string, number>) {
-  validateSelection(pins, null, photos);
+  curation?: ReadonlyMap<string, number>, limit = 7, weights: PickWeights = defaultPickWeights) {
+  validateSelection(pins, null, photos, limit);
   const apart = new Set(overrides.filter((pair) => !pair.together).map((pair) => pairKey(pair.left, pair.right)));
   const byId = new Map(photos.map((photo) => [photo.id, photo]));
   const selected = pins.map((pin) => byId.get(pin.asset)!);
+  const subjects = new Map(photos.map((photo) => [photo.id, {
+    people: new Set(photo.people?.map((term) => term.trim().normalize("NFC").toLowerCase()).filter(Boolean)),
+    tags: new Set(photo.tags?.map((term) => term.trim().normalize("NFC").toLowerCase()).filter(Boolean)),
+  }]));
   const explanations = new Map<string, string>();
   for (const item of selected) explanations.set(item.id, "Pinned by you");
   const stackOf = (photo: Candidate) => photo.stack ?? photo.id;
   const used = new Set(selected.map(stackOf));
   const relevance = (photo: Candidate) => curation?.size
-    ? 0.85 * (curation.get(photo.id) ?? 0.32) + 0.15 * (photo.quality ?? 0.5)
+    ? weights.comparison * (curation.get(photo.id) ?? 0.32) + weights.assessedPhoto * (photo.quality ?? 0.5)
     : photo.quality ?? 0.5;
   const times = photos.flatMap((photo) => !photo.excluded && photo.at != null ? [photo.at] : []);
   const first = times.reduce((min, at) => Math.min(min, at), Infinity);
   const last = times.reduce((max, at) => Math.max(max, at), -Infinity);
   const timeWindow = (photo: Candidate) => photo.at != null && last - first >= 30 * 60_000
     ? Math.min(3, Math.floor(4 * (photo.at - first) / (last - first))) : null;
-  while (selected.length < 7) {
+  while (selected.length < limit) {
+    const peopleSeen = new Set(selected.flatMap(({ id }) => [...subjects.get(id)!.people]));
+    const tagsSeen = new Set(selected.flatMap(({ id }) => [...subjects.get(id)!.tags]));
     const ranked = photos.flatMap((photo) => {
       if (photo.excluded || used.has(stackOf(photo))) return [];
       if (selected.some((item) => !apart.has(pairKey(item.id, photo.id)) && duplicate(item, photo))) return [];
       const similarities = selected.flatMap((item) => item.vector && photo.vector ? [similarity(item.vector, photo.vector)] : []);
       const novelty = similarities.length ? Math.max(0, Math.min(1, (1 - Math.max(...similarities)) / 0.3)) : 0.5;
+      const personNovelty = newSubjects(subjects.get(photo.id)?.people, peopleSeen);
+      const tagNovelty = newSubjects(subjects.get(photo.id)?.tags, tagsSeen);
+      const visualWeight = weights.visual + (personNovelty === null ? weights.people : 0) + (tagNovelty === null ? weights.tags : 0);
+      const diversity = visualWeight * novelty + weights.people * (personNovelty ?? 0) + weights.tags * (tagNovelty ?? 0);
       const coverage = photo.type && photo.type !== "unknown" && !selected.some((item) => item.type === photo.type) ? 1 : 0;
       const window = timeWindow(photo);
       const timeCoverage = window !== null && !selected.some((item) => timeWindow(item) === window);
-      const value = 0.73 * relevance(photo) + 0.15 * novelty + 0.06 * coverage + 0.06 * Number(timeCoverage);
+      const value = weights.relevance * relevance(photo) + weights.diversity * diversity + weights.shotType * coverage
+        + weights.captureTime * Number(timeCoverage);
       return [{ photo, value, coverage }];
     }).sort((a, b) => b.value - a.value || a.photo.id.localeCompare(b.photo.id));
     const next = ranked[0];

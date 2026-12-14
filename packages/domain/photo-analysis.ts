@@ -15,12 +15,12 @@ import { queueGrouping } from "./memory-grouping";
 export { queueAnalysis } from "./analysis-queue";
 
 type Stage = "vision" | "embedding";
-const payload = z.object({ asset: id, checksum: z.string().regex(/^[0-9a-f]{64}$/) });
+const payload = z.object({ asset: id, checksum: z.string().regex(/^[0-9a-f]{64}$/), reassess: z.boolean().optional() });
 const vectorSchema = z.object({ vector: z.array(z.number()).length(768) }).refine(({ vector }) =>
   Math.abs(Math.hypot(...vector) - 1) < 0.0001);
 
 export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal?: AbortSignal) {
-  const { asset, checksum } = payload.parse(task.payload);
+  const { asset, checksum, reassess } = payload.parse(task.payload);
   const legacy = stage === "vision" && task.input_key.includes(":" + legacyEditorialVersion + ":");
   const kind = legacy ? legacyRubric : rubric;
   const modelVersion = legacy ? legacyEditorialVersion : editorialVersion;
@@ -31,19 +31,19 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
     FROM asset_derivative d JOIN asset a ON a.id=d.asset
     WHERE a.id=$1 AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND d.purpose='analysis' AND d.checksum=$2 AND d.preprocess_version=$3`,
   [asset, checksum, lock.preprocessingVersion, stage, kind, modelVersion, embeddingSpace]);
-  if (!file || file.cached) return transaction(async (tx) => {
+  if (!file || file.cached && !reassess) return transaction(async (tx) => {
     if (!await lockIngestionTask(tx, task)) return;
-    if (file) await finishHostedAnalysis(tx, asset, checksum, stage);
-    else await failHostedAnalysis(tx, asset, checksum);
+    if (file && !reassess) await finishHostedAnalysis(tx, asset, checksum, stage);
+    else if (!reassess) await failHostedAnalysis(tx, asset, checksum);
     await finishIngestionTask(tx, task);
   });
   if (hosted) {
-    const admission = legacy ? "ineligible" : await beginHostedAnalysis(task, asset, checksum);
+    const admission = legacy ? "ineligible" : await beginHostedAnalysis(task, asset, checksum, reassess);
     if (admission === "paused") return releaseIngestionTask(task, 300, false);
     if (admission === "ineligible") {
       await transaction(async (tx) => {
         if (!await lockIngestionTask(tx, task)) return;
-        await failHostedAnalysis(tx, asset, checksum);
+        if (!reassess) await failHostedAnalysis(tx, asset, checksum);
         await tx.query(`UPDATE processing_task SET state='failed',error='Photo processing is paused.',
           lease_token=NULL,lease_until=NULL WHERE id=$1`, [task.id]);
       });
@@ -78,11 +78,38 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
     await transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
-        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [asset, kind, modelVersion, checksum, assessment, elapsedMs]);
-      if (!legacy) await finishHostedAnalysis(tx, asset, checksum, stage);
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (asset,kind,version,input_checksum) DO UPDATE
+        SET result=excluded.result,elapsed_ms=excluded.elapsed_ms,created_at=now() WHERE $7`,
+      [asset, kind, modelVersion, checksum, assessment, elapsedMs, Boolean(reassess)]);
+      const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
+        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
+      for (const book of books) await queueGrouping(tx, book.project, asset);
+      await tx.query(`UPDATE memory SET automatic_title_attempted=false WHERE automatic_picks AND NOT protected AND NOT title_manual
+        AND title='Untitled memory' AND EXISTS (SELECT 1 FROM selection_item WHERE memory=memory.id AND asset=$1)
+        AND NOT EXISTS (SELECT 1 FROM memory_story_draft WHERE memory=memory.id AND state='pending')`, [asset]);
+      if (!legacy && !reassess) await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });
   }
+}
+
+export async function reassessPhotos(owner: string, assets: string[], project?: string) {
+  const selected = [...new Set(assets)];
+  const { rowCount } = await pool.query(`INSERT INTO processing_task(kind,input_key,payload,owner)
+    SELECT 'vision',a.id::text||':'||$4||':'||d.checksum||':reassess',jsonb_build_object('asset',a.id,'checksum',d.checksum,'reassess',true),a.owner
+    FROM asset a JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
+    WHERE a.id=ANY($2::uuid[]) AND a.owner=$1 AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+      AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL
+        WHERE pa.project=$3 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
+      AND EXISTS (SELECT 1 FROM asset_analysis aa WHERE aa.asset=a.id AND aa.result ? 'score')
+      AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='vision' AND t.payload->>'asset'=a.id::text
+        AND NOT t.payload ? 'reassess' AND t.state IN ('pending','running','blocked'))
+      AND (NOT $6 OR EXISTS (SELECT 1 FROM photo_processing_request r WHERE r.owner=$1 AND r.asset=a.id AND r.state='consumed'))
+    ORDER BY a.id ON CONFLICT (kind,input_key) DO UPDATE SET state='pending',attempt=0,available_at=now(),error=NULL,
+      created_at=now(),started_at=NULL,finished_at=NULL,dispatched_at=NULL,payload=excluded.payload
+    WHERE processing_task.state IN ('done','failed','canceled')`,
+  [owner, selected, project ?? null, editorialVersion, lock.preprocessingVersion, hosted]);
+  return { queued: rowCount ?? 0, skipped: selected.length - (rowCount ?? 0) };
 }
 
 export async function retryPhoto(owner: string, project: string, asset: string, mode: "retry" | "rate") {

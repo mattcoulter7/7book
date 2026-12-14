@@ -1,0 +1,34 @@
+import { BookError } from "@7book/contracts";
+import { photoSearch } from "@7book/contracts/photo-search";
+import { requireAccount, requireOrigin } from "@7book/domain/auth";
+import { readPhotoSearch } from "@7book/domain/photo-search";
+
+export async function POST(request: Request) {
+  const headers = { "cache-control": "private, no-store" };
+  try {
+    requireOrigin(request);
+    const user = await requireAccount(request.headers);
+    const reader = request.body?.getReader();
+    if (!reader) return Response.json({ message: "Enter a photo search." }, { status: 400, headers });
+    const decoder = new TextDecoder();
+    let size = 0, body = "";
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) break;
+      size += result.value.length;
+      if (size > 180_000) { await reader.cancel(); return Response.json({ message: "This search area is too detailed." }, { status: 413, headers }); }
+      body += decoder.decode(result.value, { stream: true });
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(body + decoder.decode()); }
+    catch { return Response.json({ message: "Check the photo search and try again." }, { status: 400, headers }); }
+    const input = photoSearch.safeParse(parsed);
+    if (!input.success || input.data.visual && !input.data.text) {
+      return Response.json({ message: "Check the photo search and try again." }, { status: 400, headers });
+    }
+    return Response.json(await readPhotoSearch(user.id, input.data, request.signal), { headers });
+  } catch (error) {
+    if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status, headers });
+    throw error;
+  }
+}

@@ -31,7 +31,7 @@ export function MemoryList({ project, revision, memories, exceptions, moreExcept
           {memory.photo && <Image src={`/api/photos/${memory.photo}/thumbnail`} alt="" width={320} height={240} unoptimized loading="lazy" />}
           <div className="memory-card-copy"><h3>{memory.title}</h3>
             <p>{[memory.start_date, memory.location].filter(Boolean).join(" · ")}</p>
-            <span className="pill">{!memory.included ? "Excluded" : memory.selection_accepted ? `${memory.picked}/7 picks` : "Review picks"} · {memory.total} photos</span>
+            <span className="pill">{!memory.included ? "Excluded" : memory.selection_accepted ? `${memory.picked}/${memory.pick_count} picks` : "Review picks"} · {memory.total} photos</span>
           </div>
         </Link>
       </li>)}</ul> : <div className="empty-block"><p>Photos with capture time and location can form suggested memories. You can group the rest yourself.</p>

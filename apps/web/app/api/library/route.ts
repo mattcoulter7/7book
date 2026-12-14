@@ -45,7 +45,7 @@ export async function POST(request: Request) {
       body += decoder.decode(chunk.value, { stream: true });
     }
     const input = JSON.parse(body + decoder.decode());
-    if (size > updateLimit && input?.op !== "attach" && input?.op !== "undoAttach") {
+    if (size > updateLimit && input?.op !== "attach" && input?.op !== "undoAttach" && input?.op !== "reassess") {
       throw new BookError("TOO_LARGE", "This photo update is too large.", 413);
     }
     if (input?.op === "sidecar") return Response.json(await receiveSidecar(user.id, id.parse(input.project), input));

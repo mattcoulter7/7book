@@ -36,7 +36,7 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
   const confirmationButton = useRef<HTMLButtonElement>(null);
   const lastBatchButton = useRef<HTMLButtonElement | null>(null);
   const transferring = uploads.count - uploads.failed;
-  const groups = [...Map.groupBy(items, (item) => item.asset ?? item.upload ?? item.id)];
+  const groups = [...Map.groupBy(items, (item) => item.reassess ? item.id : item.asset ?? item.upload ?? item.id)];
   const rows = [
     ...groups.map(([id, steps]) => {
       const item = steps.find((step) => step.cancelable) ?? steps[0];
@@ -49,7 +49,7 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
 
   const batches = new Map<string, Batch>();
   for (const item of items) {
-    if (!item.cancelable || !item.batch || !item.project) continue;
+    if (item.reassess || !item.cancelable || !item.batch || !item.project) continue;
     const key = item.project + "/" + item.batch;
     if (!batches.has(key)) batches.set(key, { project: item.project, batch: item.batch, name: item.name ?? "Photos",
       book: item.batchBook, started: item.batchStarted, local: [] });
@@ -115,18 +115,19 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
         }
         const { id, item, steps, estimate } = row;
         const issue = steps.find(needsAttention);
-        const target = item.asset ? { asset: item.asset } : item.upload && item.project ? { upload: item.upload, project: item.project } : null;
+        const target = item.reassess ? { reassessment: item.id } : item.asset ? { asset: item.asset }
+          : item.upload && item.project ? { upload: item.upload, project: item.project } : null;
         return <li key={id}>
           <div className="activity-item">
             {item.asset && <img src={`/api/photos/${item.asset}/thumbnail`} width={38} height={38} loading="lazy" alt="" />}
-            {steps.length === 1 ? <span>{item.name ?? item.label}<small>{item.status === item.label ? item.status : `${item.label} · ${item.status}`}</small>
-              {item.export && item.project && <Link href={"/projects/" + item.project + "?view=book#export"} onClick={close}>Open export</Link>}</span>
+            {steps.length === 1 ? <span>{item.name ?? item.label}<small>{item.status === item.label ? item.status : `${item.label} · ${item.status}`}</small></span>
               : <details><summary>{item.name ?? item.label} · {(issue ?? item).status}</summary>
                 <ul>{steps.map((step) => <li key={step.id}>{step.label} · {step.status}</li>)}</ul>
               </details>}
             {item.cancelable && target && <StopButton disabled={canceling} label={`Cancel ${item.asset ? "processing" : "upload"} for ${item.name ?? "this photo"}`}
               onClick={() => void cancel(() => stopActivity(target))} />}
           </div>
+          {item.link && <Link href={item.link.href} onClick={close}>{item.link.label}</Link>}
           {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"} · {estimate.perMinute} photos/min across 7book</small>}
           {item.status === "Waiting for credits" && <Link href="/billing">Top up credits</Link>}
         </li>;

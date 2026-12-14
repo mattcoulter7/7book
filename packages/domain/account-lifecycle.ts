@@ -2,6 +2,7 @@ import { BookError } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
 import { hosted, lockBilling } from "./credits";
 import { notify } from "./notifications";
+import { disconnectGoogleCalendar } from "./google-calendar";
 
 export async function checkAccountInactivity() {
   if (!hosted) return;
@@ -36,13 +37,14 @@ export async function checkAccountInactivity() {
 
 export async function requestAccountClosure(owner: string, confirm: string) {
   if (!hosted || confirm !== "close") throw new BookError("CONFIRM_CLOSURE", "Confirm the account closure request to continue.", 400);
-  return transaction(async (tx) => {
+  await transaction(async (tx) => {
     await lockBilling(tx, owner);
     const { rows: [request] } = await tx.query<{ id: string }>(`INSERT INTO account_data_request(owner,kind,execute_after)
       VALUES ($1,'close',now()) ON CONFLICT(owner,kind) WHERE state='requested' DO UPDATE
       SET owner=excluded.owner RETURNING id`, [owner]);
     await notify(tx, owner, "closure", "account-close:" + request.id);
   });
+  await disconnectGoogleCalendar(owner);
 }
 
 export async function cancelAccountClosure(owner: string) {

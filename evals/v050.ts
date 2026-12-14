@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { chromium, firefox, webkit, type Page } from "playwright";
+import { authenticate, origin, seed } from "./wave31-fixture";
+import { pool, transaction } from "@7book/db";
+import { embeddingSpace, lock } from "@7book/ai";
+import { editorialVersion, previousEditorialVersion, rubric } from "@7book/ai/editorial";
+import { regenerateNames, runStory } from "@7book/domain/stories";
+import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
+import type { IngestionTask } from "@7book/domain/task-state";
+
+const evidence = ".local/v050-evidence";
+const venue = "Royal Botanic Gardens Victoria - Melbourne Gardens";
+const restaurant = "Fixture Garden Cafe";
+const coordinate = { latitude: -37.8304, longitude: 144.9796 };
+
+async function main() {
+  await mkdir(evidence, { recursive: true });
+  const fixture = await seed();
+  const [memory] = fixture.memories;
+  const assets = fixture.assets.slice(6, 13);
+  const bookPath = `/projects/${fixture.project}`;
+  const memoryPath = `${bookPath}?view=memories&memory=${memory}`;
+  const endpoint = `${bookPath.replace("/projects", "/api/projects")}/workspace`;
+  const guest = randomUUID(), guestToken = randomUUID(), email = `${guest}@example.test`;
+  const checksum = createHash("sha256").update(assets[0]).digest("hex");
+  const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [fixture.project]);
+  await transaction(async (tx) => {
+    await tx.query(`INSERT INTO app_profile(id,issuer,subject,display_name,onboarded,verified_email)
+      VALUES ($1::uuid,'v050-fixture',$1::text,'Garden editor',true,$2)`, [guest, email]);
+    await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,true,null,now(),now())', [guest, "Garden editor", email]);
+    await tx.query(`INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$1,now()+interval '2 hours',now(),now())`, [guest, guestToken]);
+    await tx.query("UPDATE memory SET automatic_picks=true,location='',context_note='Private fixture note' WHERE id=$1", [memory]);
+    await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=ANY($2::uuid[])", [fixture.project, assets, coordinate]);
+    await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+      SELECT asset,'analysis',preprocess_version,storage_key,width,height,$2 FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [assets[0], checksum]);
+    await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms) VALUES ($1,$2,$3,$4,$5,0)`,
+    [assets[0], rubric, previousEditorialVersion, checksum, { score: 64, shotType: "wide", sceneTags: ["garden"] }]);
+    for (const [index, asset] of assets.entries()) {
+      const key = index ? createHash("sha256").update(asset).digest("hex") : checksum;
+      if (index) await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+        SELECT asset,'analysis',preprocess_version,storage_key,width,height,$2 FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [asset, key]);
+      const vector = Array.from({ length: 768 }, (_, dimension) => Number(dimension === index));
+      await tx.query("INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding) VALUES ($1,$2,$3,$4,$5::vector)",
+        [asset, embeddingSpace, lock.preprocessingVersion, key, JSON.stringify(vector)]);
+    }
+  });
+
+  let providerCalls = 0;
+  const server = createServer((request, response) => {
+    const url = new URL(request.url!, "http://localhost");
+    const place = { name: venue, display_name: `${venue}, Melbourne`, category: "leisure", type: "garden",
+      lat: String(coordinate.latitude), lon: String(coordinate.longitude), address: { city: "Melbourne" } };
+    response.setHeader("Content-Type", "application/json");
+    if (url.pathname === "/reverse") response.end(JSON.stringify(place));
+    else if (url.pathname === "/search") response.end(JSON.stringify([{ ...place, name: restaurant, display_name: `${restaurant}, Melbourne`, category: "amenity", type: "cafe" }]));
+    else {
+      providerCalls++;
+      const grade = { grade: 3, evidence: "Garden fixture" };
+      const assessment = { axes: { impact: grade, composition: grade, lightColour: grade, technical: grade, timing: grade },
+        positive: "Clear foreground.", limitation: null, tags: ["garden", "flower bed"], shotType: "wide", uncertainty: "low",
+        technicalFlags: [], observation: "A garden bed surrounds the path.", venueText: null, period: "day" };
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(assessment) } }] }));
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(43150, "127.0.0.1", resolve);
+  });
+  process.env.MAP_REVERSE_GEOCODER_URL = "http://127.0.0.1:43150/reverse";
+  process.env.LITELLM_URL = "http://127.0.0.1:43150";
+  process.env.LITELLM_KEY = "v050-fixture";
+
+  const browser = await chromium.launch();
+  try {
+    const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await authenticate(ownerContext, fixture.token);
+    await authenticate(guestContext, guestToken);
+    const page = await ownerContext.newPage();
+    const editor = await guestContext.newPage();
+    const post = (tab: Page, data: unknown) => tab.request.post(origin + endpoint, { headers: { origin }, data });
+    const readMemory = async (tab: Page) => (await tab.request.get(origin + endpoint + `?memory=${memory}`)).json();
+    await page.goto(origin + memoryPath);
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByLabel("Find by sign-in email").fill(email);
+    await page.getByRole("button", { name: "Find person" }).click();
+    await page.getByRole("button", { name: "Give view access" }).click();
+    await page.getByText("This person can now view the book.").waitFor();
+    await editor.goto(origin + memoryPath);
+    await editor.getByText("Shared with you · Can view").waitFor();
+    const op = (revision: number, title: string) => ({ type: "memory", memory, input: { op: "story", fields: { revision, title } } });
+    assert.equal((await post(editor, op(1, "Viewer draft"))).status(), 404);
+    await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("edit");
+    await page.getByText("Access updated.").waitFor();
+    await page.screenshot({ path: `${evidence}/sharing.png` });
+    await editor.reload();
+    await editor.getByText("Shared with you · Can edit").waitFor();
+    const edited = await readMemory(editor);
+    assert.equal(edited.memory.context_note, "");
+    assert.equal((await editor.request.get(`${origin}/api/photos/${assets[0]}/preview`)).status(), 200);
+    assert.equal((await editor.request.get(`${origin}/api/photos/${fixture.assets[525]}/preview`)).status(), 404);
+    assert.equal((await post(editor, { type: "book", input: { op: "export", revision: 1, request: randomUUID(),
+      expectedCover: null, manualReview: true, acceptResolution: true } })).status(), 404);
+    await editor.screenshot({ path: `${evidence}/editor-mobile.png` });
+
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Photos per spread").selectOption("2");
+    await page.getByText("2/2 picked").waitFor();
+    await page.reload();
+    await page.getByText("2/2 picked").waitFor();
+    assert.equal((await readMemory(page)).picks.length, 2);
+    await page.getByText("How picks are suggested", { exact: true }).click();
+    await page.getByText("62.05%", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Similar photos", exact: true }).click();
+    const graph = page.getByRole("region", { name: "Photo similarity map" });
+    const photoPoints = graph.locator(".similarity-bin");
+    await graph.getByText("7 photos on the map", { exact: false }).waitFor();
+    const position = () => photoPoints.evaluateAll((items) => items.map((item) => (item as HTMLElement).style.transform));
+    const before = await position();
+    await graph.getByRole("slider", { name: "Selection radius" }).press("End");
+    await photoPoints.first().focus();
+    assert.deepEqual(await position(), before);
+    await graph.getByRole("button", { name: "Zoom in" }).click();
+    assert.notDeepEqual(await position(), before);
+    const map = graph.getByRole("group", { name: "Photos on the map" });
+    await map.focus();
+    const zoomed = await position();
+    await page.keyboard.press("ArrowLeft");
+    assert.notDeepEqual(await position(), zoomed);
+    await page.keyboard.press("Home");
+    assert.deepEqual(await position(), before);
+    await map.scrollIntoViewIfNeeded();
+    const bounds = (await map.boundingBox())!;
+    await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 70, bounds.y + bounds.height / 2 + 32, { steps: 6 });
+    await page.waitForFunction((before) => Array.from(document.querySelectorAll<HTMLElement>(".similarity-bin"))
+      .some((item, index) => item.style.transform !== before[index]), before);
+    assert.notDeepEqual(await position(), before);
+    await graph.screenshot({ path: `${evidence}/map-pan-in-flight.png` });
+    await page.mouse.up();
+    await graph.getByRole("button", { name: "Reset map view" }).click();
+    for (const [width, height] of [[390, 844], [768, 1024], [1024, 768], [1440, 900], [1920, 1080]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => document.fonts.ready);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ?
+        [...document.querySelectorAll<HTMLElement>("body *")].filter((item) => item.getBoundingClientRect().right > innerWidth + 1 &&
+          !item.closest(".similarity-plot, [data-photo-strip]")).map((item) => `${item.tagName}.${item.className}`).slice(0, 15) : []);
+      if (overflow.length) await page.screenshot({ path: `${evidence}/map-overflow-${width}.png` });
+      assert.deepEqual(overflow, [], `Horizontal overflow at ${width} CSS pixels`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      await graph.screenshot({ path: `${evidence}/map-${width}.png` });
+    }
+
+    assert.equal((await regenerateNames(owner, fixture.project, [memory])).queued, 1);
+    const { rows: [story] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=gen_random_uuid()
+      WHERE id=(SELECT t.id FROM processing_task t JOIN memory_story_draft d ON d.id::text=t.input_key
+        WHERE t.kind='story' AND d.memory=$1 AND t.state='pending' ORDER BY t.created_at DESC LIMIT 1) RETURNING *`, [memory]);
+    await runStory(story);
+    assert.equal((await readMemory(page)).memory.title, venue);
+    assert.equal(providerCalls, 0);
+    assert.equal((await post(editor, op((await readMemory(editor)).memory.revision, "Our garden day"))).status(), 200);
+    assert.equal((await regenerateNames(owner, fixture.project, [memory])).queued, 0);
+    await editor.reload();
+    await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
+    await editor.getByRole("button", { name: venue }).tap();
+    await editor.getByRole("searchbox", { name: "Find a place" }).fill(restaurant);
+    await editor.getByRole("button", { name: new RegExp(restaurant) }).tap();
+    await editor.getByRole("button", { name: "Save place", exact: true }).tap();
+    await editor.getByRole("button", { name: restaurant, exact: true }).waitFor();
+    await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
+    await page.getByText("Access updated.").waitFor();
+    assert.equal((await post(editor, op((await readMemory(page)).memory.revision, "Old editor draft"))).status(), 404);
+    await page.getByRole("button", { name: "Remove access for Garden editor" }).click();
+    assert.equal((await editor.reload())?.status(), 404);
+
+    const results = await page.request.get(`${origin}/api/map?q=Garden%20Cafe&lat=-37.8304&lon=144.9796`);
+    assert.ok((await results.json()).some(({ placeLabel }: { placeLabel: string }) => placeLabel === restaurant));
+    await page.goto(origin + `/photos?photo=${assets[0]}`);
+    await page.getByRole("dialog", { name: "Photo viewer" }).waitFor();
+    await page.keyboard.press("Escape");
+    const tile = page.locator(`[data-gallery-photo="${assets[0]}"]`);
+    await tile.hover();
+    await tile.getByRole("button", { name: "Select photo" }).click();
+    await page.getByRole("button", { name: "Reassess photos", exact: true }).click();
+    await page.getByRole("button", { name: "Reassess 1 photo", exact: true }).click();
+    await page.getByText("1 queued for a new assessment.").waitFor();
+    const activity = await page.request.get(`${origin}/api/activity`);
+    assert.ok((await activity.json()).some((item: { reassess: boolean; link?: { href: string } }) => item.reassess && item.link?.href === `/photos?photo=${assets[0]}`));
+    const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=gen_random_uuid()
+      WHERE kind='vision' AND input_key=$1 AND state='pending' RETURNING *`, [`${assets[0]}:${editorialVersion}:${checksum}:reassess`]);
+    await runPhotoAnalysis(task, "vision");
+    assert.equal(providerCalls, 1);
+    assert.equal((await pool.query("SELECT result->>'score' AS score FROM asset_analysis WHERE asset=$1 AND version=$2", [assets[0], editorialVersion])).rows[0].score, "75");
+
+    for (const engine of [firefox, webkit]) {
+      const other = await engine.launch();
+      try {
+        const context = await other.newContext({ viewport: { width: engine.name() === "webkit" ? 390 : 1440, height: 900 }, hasTouch: true });
+        await authenticate(context, fixture.token);
+        const sample = await context.newPage();
+        await sample.goto(origin + memoryPath);
+        await sample.getByRole("button", { name: "Similar photos", exact: true }).click();
+        const map = sample.getByRole("region", { name: "Photo similarity map" });
+        await map.getByRole("button", { name: "Zoom in" }).tap();
+        await map.screenshot({ path: `${evidence}/map-${engine.name()}.png` });
+      } finally { await other.close(); }
+    }
+    assert.ok((await readFile(`${evidence}/map-390.png`)).byteLength > 0);
+    console.log("Share roles and revocation, persisted count, fixed map, verified venue title, custom title and bulk reassessment passed.");
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

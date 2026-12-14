@@ -140,10 +140,8 @@ export function AppShell({ name, external, hosted, children }: { name: string; e
         {profile && <div className="profile-menu" id="profile-menu">
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
-          {hosted && <>
-            <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
-            <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>
-          </>}
+          <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
+          {hosted && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
           <button className="quiet" type="button" onClick={() => {
             setProfile(false);
             if (open) { activityOpener.current = profileToggle.current; panel.current?.focus({ preventScroll: true }); }

@@ -10,6 +10,9 @@ import { lockProject, touchBook } from "./memories";
 import { refreshMetadata, regroupAsset } from "./metadata";
 import { queueGrouping } from "./memory-grouping";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
+import { reassessPhotos } from "./photo-analysis";
+import { editorialVersion } from "@7book/ai/editorial";
+import { calendarApplies, memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -36,7 +39,7 @@ type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "confl
   comparison_cached: boolean; rating_cached: boolean; previous_rating: boolean;
 };
 
-export async function readAccountGallery(owner: string, project?: string, excludeAttached = false) {
+export async function readAccountGallery(owner: string, project?: string, excludeAttached = false, assets?: string[]) {
   const { rows } = await pool.query<GalleryRow>(`SELECT p.revision,g.* FROM (SELECT $2::uuid AS id) scope
     LEFT JOIN project p ON p.id=scope.id AND p.owner=$1 AND p.archived_at IS NULL
     LEFT JOIN LATERAL (SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,ma.stack,
@@ -47,7 +50,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     thumb.asset IS NOT NULL AS thumbnail,a.processing_canceled_at IS NOT NULL AS canceled,
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
     EXISTS(SELECT 1 FROM asset_embedding b WHERE b.asset=a.id) AS comparison_cached,
-    editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.kind<>'instagram_worthiness_v3',false) AS previous_rating,
+    editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.version<>$6,false) AS previous_rating,
     coalesce(uses.projects,'{}') AS projects, source.upload
     FROM asset a LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
@@ -58,7 +61,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       ORDER BY created_at DESC LIMIT 1) rating ON true
     LEFT JOIN LATERAL (SELECT state,attempt FROM processing_task t WHERE t.kind='embedding' AND t.payload->>'asset'=a.id::text
       ORDER BY created_at DESC LIMIT 1) embedding ON true
-    LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,kind FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
+    LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,version FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) editorial ON true
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text) AS projects FROM project_asset f JOIN project p ON p.id=f.project
       WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
@@ -66,9 +69,10 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       FROM imported_photo_name origin JOIN import_batch b ON b.id=origin.batch AND b.owner=a.owner
       WHERE origin.asset=a.id AND ($2::uuid IS NULL OR $3)
       ORDER BY b.created_at,b.id LIMIT 1) source ON true
-    WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
+    WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($7::uuid[] IS NULL OR a.id=ANY($7))
+      AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
     ORDER BY a.id LIMIT $5) g ON true WHERE scope.id IS NULL OR p.id IS NOT NULL`,
-  [owner, project ?? null, excludeAttached, lock.preprocessingVersion, galleryPhotoLimit]);
+  [owner, project ?? null, excludeAttached, lock.preprocessingVersion, galleryPhotoLimit, editorialVersion, assets ?? null]);
   if (!rows.length) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   function step(cached: boolean, state: string | null, attempt: number | null, earlier = false): Status {
     if (state === "blocked") return "blocked";
@@ -109,7 +113,21 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
     WHERE a.owner=$1 AND a.id=$2 AND a.deleted_at IS NULL`, [owner, asset, project ?? null]);
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;
-  return { ...rest, metadata: normalizeMetadata(raw ?? {}, overrides ?? {}) };
+  const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
+  const nearby = project && !metadata.place && !metadata.label && metadata.placeSource !== "Your correction"
+    ? await transaction(async (tx) => {
+      const { rows: [memory] } = await tx.query<MemoryPosition>(`SELECT m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,
+        m.location,m.location_confirmed,m.latitude,m.longitude FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND ma.asset=$1
+        JOIN project p ON p.id=m.project WHERE m.project=$2 AND p.owner=$3 AND p.archived_at IS NULL`, [asset, project, owner]);
+      if (!memory) return null;
+      const context = summarizeMemory(memory, (await memoryEvidence(tx, project, memory.id)).get(memory.id) ?? []);
+      const place = memory.location_confirmed ? context.place : context.nearbyLocation;
+      return place ? { ...place, placeLabel: context.location } : null;
+    }) : null;
+  const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
+    ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string }>(`SELECT name,latitude,longitude,state
+      FROM google_calendar_photo_place WHERE owner=$1 AND asset=$2 AND state IN ('matched','suggested')`, [owner, asset])).rows[0] ?? null : null;
+  return { ...rest, metadata, nearby, calendar };
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
@@ -122,6 +140,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("undoCorrection"), change: id }),
   z.object({ op: z.literal("trash"), assets: ids }),
   z.object({ op: z.literal("undoTrash"), change: id }),
+  z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
   z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
@@ -161,6 +180,7 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
 
 export async function updateGallery(owner: string, raw: unknown) {
   const data = galleryAction.parse(raw);
+  if (data.op === "reassess") return reassessPhotos(owner, data.assets, data.project);
   if (data.op === "note") {
     return transaction(async (tx) => {
       await tx.query(`SELECT p.id FROM project p JOIN project_asset pa ON pa.project=p.id

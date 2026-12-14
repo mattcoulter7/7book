@@ -257,6 +257,13 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
+      {context.places.filter(({ name }) => name).length > 1 && <ul className="memory-places">
+        {context.places.flatMap(({ name, latitude, longitude, photos }) => name
+          ? [<li key={`${name}-${latitude}-${longitude}`}><button type="button" className="quiet"
+              onClick={() => void save({ location: name, locationConfirmed: true, coordinates: { latitude, longitude } })}>
+              {name} · {photos} {photos === 1 ? "photo" : "photos"}
+            </button></li>] : [])}
+      </ul>}
       <PlacePicker initial={{ ...context.place, placeLabel: context.location }} save={(value) => void save({
         location: value.placeLabel, locationConfirmed: true,
         coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude },
@@ -265,8 +272,8 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
   </div>;
 }
 
-export function MemoryStory({ project, detail, picks, include, extra }: {
-  project: string; detail: Detail; picks: number; include: () => void; extra?: React.ReactNode;
+export function MemoryStory({ project, detail, picks, include, extra, collaborator }: {
+  project: string; detail: Detail; picks: number; include: () => void; extra?: React.ReactNode; collaborator?: boolean;
 }) {
   const { memory, draft } = detail;
   const router = useRouter();
@@ -366,7 +373,7 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
 
   return <div className="memory-heading-content">
     <div className="memory-heading-tools">
-      <div className="cloud-anchor" ref={cloud} onKeyDown={(event) => {
+      {!collaborator && <div className="cloud-anchor" ref={cloud} onKeyDown={(event) => {
         if (event.key === "Escape" && noteOpen) { event.stopPropagation(); setNoteOpen(false); trigger.current?.focus(); }
       }}>
         <button ref={trigger} type="button" className="icon-button thought-cloud" aria-expanded={noteOpen} aria-controls="private-memory-note"
@@ -381,10 +388,10 @@ export function MemoryStory({ project, detail, picks, include, extra }: {
             Include this note in the book
           </button>}
           {draft?.state === "pending" ? <div className="photo-actions"><span role="status">Naming this memory…</span><button className="quiet" onClick={() => void story("discard")}>Cancel</button></div>
-            : <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate name</button>}
-          {draft?.state === "failed" && <p role="status">Couldn’t suggest a name.</p>}
+            : !memory.title_manual && memory.grouping !== "theme" && <button type="button" className="quiet" disabled={busy} onClick={() => void story("request")}><Sparkles size={17} /> Regenerate name</button>}
+          {draft?.state === "failed" && <p role="status">Couldn’t identify the place. Choose a place or edit the memory name.</p>}
         </div>
-      </div>
+      </div>}
       <details className="memory-more">
         <summary className="icon-button" aria-label="Memory options" title="Memory options"><MoreHorizontal size={23} /></summary>
         <div className="private-note memory-menu">

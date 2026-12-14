@@ -31,8 +31,15 @@ async function releasePhotoCredits(tx: Tx, owner: string, assets: string[]) {
   for (const row of rows) if (row.reservation) await settleCredit(tx, owner, row.reservation, false);
 }
 
-export async function cancelActivity(owner: string, target: { asset: string } | { project: string; upload: string } | { project: string; batch: string }) {
+export type ActivityTarget = { asset: string } | { reassessment: string } | { project: string; upload: string } | { project: string; batch: string };
+export async function cancelActivity(owner: string, target: ActivityTarget) {
   return transaction(async (tx) => {
+    if ("reassessment" in target) {
+      const { rowCount } = await tx.query(`UPDATE processing_task SET state='canceled',lease_token=NULL,lease_until=NULL,error=NULL,finished_at=now()
+        WHERE id=$1 AND owner=$2 AND kind='vision' AND payload->>'reassess'='true' AND state IN ('pending','running','blocked')`,
+      [target.reassessment, owner]);
+      return Boolean(rowCount);
+    }
     if ("asset" in target) {
       const canceled = await cancelPhotoWork(tx, owner, target.asset);
       if (canceled) await releasePhotoCredits(tx, owner, [target.asset]);

@@ -61,7 +61,7 @@ export async function runCuration(task: IngestionTask, signal: AbortSignal) {
       await releaseIngestionTask(task, 300, false);
       return null;
     }
-    const order = await rankMemoryPhotos(cards, assets.length, phase, signal).catch((error: unknown) => {
+    const order = await rankMemoryPhotos(cards, assets.length, phase, signal, input.pickCount).catch((error: unknown) => {
       if (error instanceof z.ZodError) throw new Error("Photo comparison returned incomplete data.");
       throw error;
     });
@@ -93,7 +93,7 @@ export async function runCuration(task: IngestionTask, signal: AbortSignal) {
   if (!spread) return finish();
   const scores = new Map([...preliminary].map(([asset, score]) => [asset, 0.30 + 0.16 * score]));
   for (const [asset, score] of curationScores([spread])) {
-    const endorsed = Number(spread.forward.indexOf(asset) < 7) + Number(spread.reverse.indexOf(asset) < 7);
+    const endorsed = Number(spread.forward.indexOf(asset) < input.pickCount) + Number(spread.reverse.indexOf(asset) < input.pickCount);
     scores.set(asset, 0.39 + 0.42 * score + 0.085 * endorsed);
   }
 

@@ -11,6 +11,7 @@ import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { MemoryOrder } from "@7book/domain/memory-order";
 import { photoDragType, PhotoGallery } from "../../PhotoGallery";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { PlacePicker } from "../../PlacePicker";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
@@ -90,7 +91,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
           <Heading>{memory.title}</Heading>
           {!compact && <small>{context}</small>}
         </Link>
-        <small className="board-pick-count" aria-label={count + " of 7 picked"}>{count}/7</small>
+        <small className="board-pick-count" aria-label={`${count} of ${memory.pick_count ?? 7} picked`}>{count}/{memory.pick_count ?? 7}</small>
         {checked === undefined && !placing && options}
       </>}
     </div>
@@ -100,7 +101,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
   </article>;
 }
 
-export function MemoryBoard({ project, initial }: { project: string; initial: Board }) {
+export function MemoryBoard({ project, initial, collaborator }: { project: string; initial: Board; collaborator?: boolean }) {
   const router = useRouter();
   const [view, setView] = useState<"compact" | "expanded" | null>(null);
   const [optimistic, setOptimistic] = useState<Board | null>(null);
@@ -110,6 +111,8 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
   const [session, setSession] = useState<Session | null>(null);
   const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [matches, setMatches] = useState<PhotoMatches | null>(null);
+  const [viewingMatch, setViewingMatch] = useState(false);
   const [notice, setNotice] = useState<{ message: string; change?: string; memory?: string; before?: Board } | null>(null);
   const [library, setLibrary] = useState<Awaited<ReturnType<typeof readAccountGallery>> | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -140,7 +143,10 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
   const trips = timeline.flatMap(({ trip }) => trip ?? []);
   const revealTrips = Boolean(session || placePhotos);
   const ordered = [...data.tray, ...data.memories.flatMap((memory) => memory.photos)];
-  const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : ordered;
+  const ranks = matches && new Map(matches.ids.map((id, index) => [id, index]));
+  const matched = ranks ? ordered.filter(({ id }) => ranks.has(id)) : [];
+  if (matches?.visual && ranks) matched.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
+  const viewerPhotos = viewStack ? ordered.filter(({ id }) => viewStack.includes(id)) : viewingMatch ? matched : ordered;
   const compact = view !== "expanded";
   const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 7 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }));
@@ -552,9 +558,11 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
             onClick={() => { capture(); const next = compact ? "expanded" : "compact"; setView(next); localStorage.setItem("7book-board-view", next); }}>
             <span aria-hidden="true" data-expanded={!compact}><Grid2X2 size={21} /><List size={22} /></span>
           </button>
-          <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
+          {!collaborator && <button className="icon-button" type="button" aria-label={library ? "Close library" : "Add from library"}
             title={library ? "Close library" : "Add from library"} aria-expanded={Boolean(library)} disabled={libraryLoading}
-            onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>
+            onClick={() => void toggleLibrary()}>{library ? <X size={21} /> : <Images size={21} />}</button>}
+          {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} compact version={data.revision}
+            visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
         </div></div>
         {regroup && <RegroupPanel state={regroup} revision={data.revision} busy={busy} applying={applyingRegroup}
           refresh={() => void previewRegroup()} apply={(revision) => void applyRegroup(revision)} close={closeRegroup} />}
@@ -562,14 +570,14 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
           <span role="status">{selectedCount} selected</span>
           <button type="button" className="quiet" disabled={busy || selectedCount === data.memories.length}
             onClick={() => setSelectedMemories(data.memories.map(({ id }) => id))}>Select all</button>
-          <button type="button" className="quiet" disabled={busy || !selectedCount} onClick={() => {
+          {!collaborator && <button type="button" className="quiet" disabled={busy || !selectedCount} onClick={() => {
             void mutate({ type: "storyBatch", memories: selectedCount === data.memories.length ? "all" : selectedMemories }, ({ queued, skipped }) => {
               setSelectedMemories(null);
               const count = Number(queued);
               setNotice({ message: (count ? `Renaming ${count} ${count === 1 ? "memory" : "memories"}.` : "No memories queued.") +
-                (Number(skipped) ? ` ${skipped} need a photo pick or a note first.` : "") });
+                (Number(skipped) ? ` ${skipped} kept their name or need more place information.` : "") });
             });
-          }}><Sparkles size={17} /> Regenerate names</button>
+          }}><Sparkles size={17} /> Regenerate names</button>}
         </div>}
         {sortPanel && <div className="chip-panel board-order" id="memory-order" aria-label="Book order">
           <p>This order is used in your book.</p>
@@ -587,7 +595,13 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
               if (latitude !== undefined && longitude !== undefined) void setOrder({ kind: "distance", origin: { latitude, longitude, label: placeLabel } });
             }} />}
         </div>}
-        <SimilarityView assets={ordered.map(({ id }) => id)} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
+        {!!matched.length && <div aria-label="Matching photos"><PhotoStrip>{matched.map(({ id, name }) =>
+          <button type="button" className="suggestion-photo" key={id} aria-label={"Open " + name} onClick={() => {
+            setViewStack(null); setViewingMatch(true); setViewing(id);
+          }}><img src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" /></button>)}</PhotoStrip></div>}
+        <SimilarityView assets={(matches ? matched : ordered).map(({ id }) => id)} openPhoto={(id, opener) => {
+          opener.focus(); setViewingMatch(Boolean(matches)); setViewing(id);
+        }} />
         {error && <p role="alert" className="board-feedback">{error}</p>}
         {notice && !session && !placePhotos && <div className="board-toast photo-actions" role="status"><span>{notice.message}</span>
           {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
@@ -624,9 +638,9 @@ export function MemoryBoard({ project, initial }: { project: string; initial: Bo
         {session?.input === "library" && <div className="board-native-surface" data-native-drag-surface aria-hidden="true" />}
       </section>
     </div>
-    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name}
+    {viewerIndex >= 0 && <PhotoLightbox project={project} asset={viewerPhotos[viewerIndex].id} label={viewerPhotos[viewerIndex].name} collaborator={collaborator}
       onCorrection={() => router.refresh()}
-      close={() => { setViewing(null); setViewStack(null); }}
+      close={() => { setViewing(null); setViewStack(null); setViewingMatch(false); }}
       previous={viewerIndex ? () => setViewing(viewerPhotos[viewerIndex - 1].id) : undefined}
       next={viewerIndex < viewerPhotos.length - 1 ? () => setViewing(viewerPhotos[viewerIndex + 1].id) : undefined}>
       {viewStack && <div className="lightbox-info" aria-label="Photo stack"><PhotoStrip>{viewerPhotos.map((photo) =>

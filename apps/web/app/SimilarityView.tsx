@@ -1,17 +1,18 @@
 "use client";
 
-import { Check, Circle, ScatterChart } from "lucide-react";
+import { Check, Circle, Home, Minus, Plus, ScatterChart } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 import type { readPhotoSimilarity } from "@7book/domain/photo-similarity";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
-import { arrangePhotos, drawConnections, makeRoomForPhoto, type Position } from "./similarity-layout";
+import { arrangePhotos, drawConnections, zoomCamera, type Camera, type Position } from "./similarity-layout";
 
 type Plot = Awaited<ReturnType<typeof readPhotoSimilarity>>;
 type PhotoAttributes = Pick<GalleryPhoto, "id" | "score" | "member" | "keeper">;
 type OpenPhoto = (id: string, opener: HTMLButtonElement) => void;
 type FilterPhotos = (assetIds: string[] | null) => void;
 const viewportCenter = { x: .5, y: .5 };
+const initialCamera = { x: 0, y: 0, scale: 1 };
 const directions: Record<string, Position> = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
 };
@@ -24,10 +25,12 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   const [anchor, setAnchor] = useState<string>();
   const [center, setCenter] = useState<Position>();
   const [filtered, setFiltered] = useState(false);
+  const [camera, setCamera] = useState<Camera>(initialCamera);
   const chart = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const markers = useRef(new Map<string, HTMLButtonElement>());
-  const previous = useRef(new Map<string, Position>());
+  const pointers = useRef(new Map<number, Position>());
+  const dragged = useRef(false);
   const filter = useRef(onFilter);
   const diagramHint = useId();
   const radiusLabel = useId();
@@ -37,12 +40,14 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   const defaultAnchor = useMemo(() => points.reduce((nearest, point) =>
     Math.hypot(point.x - .5, point.y - .5) < Math.hypot(nearest.x - .5, nearest.y - .5) ? point : nearest).id, [points]);
   const active = anchor && placed.positions.has(anchor) ? anchor : center ? undefined : defaultAnchor;
-  const layout = useMemo(() => makeRoomForPhoto(placed, size, active), [placed, size, active]);
+  const positions = useMemo(() => new Map([...placed.positions].map(([id, position]) => [id, {
+    x: position.x * camera.scale + camera.x, y: position.y * camera.scale + camera.y,
+  }])), [placed, camera]);
   const circleCenter = center ?? viewportCenter;
-  const origin = layout.positions.get(active ?? "") ?? { x: circleCenter.x * size.width, y: circleCenter.y * size.height };
-  const range = Math.min(size.width, size.height) * radius / 100;
+  const origin = placed.positions.get(active ?? "") ?? { x: circleCenter.x * size.width, y: circleCenter.y * size.height };
+  const range = Math.max(0, Math.min(size.width, size.height) - placed.markerSize - 12) * radius / 100;
   const nearby = points.map((point) => {
-    const position = layout.positions.get(point.id);
+    const position = placed.positions.get(point.id);
     const distance = position ? Math.hypot(position.x - origin.x, position.y - origin.y) : Infinity;
     return { point, distance };
   }).filter(({ distance }) => distance <= range).sort((a, b) => a.distance - b.distance).map(({ point }) => point);
@@ -60,7 +65,17 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
     const observer = new ResizeObserver(resize);
     observer.observe(node);
     resize();
-    return () => observer.disconnect();
+    function wheel(event: WheelEvent) {
+      if (event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      const bounds = node.getBoundingClientRect();
+      const amount = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1);
+      setCamera((current) => zoomCamera(current, Math.exp(-amount * .002), {
+        x: event.clientX - bounds.left, y: event.clientY - bounds.top,
+      }));
+    }
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => { observer.disconnect(); node.removeEventListener("wheel", wheel); };
   }, []);
 
   useLayoutEffect(() => {
@@ -75,36 +90,25 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
     if (!size.width || !size.height) return;
     const element = canvas.current!;
     const ratio = window.devicePixelRatio || 1;
-    element.width = size.width * ratio;
-    element.height = size.height * ratio;
+    const width = Math.round(size.width * ratio);
+    const height = Math.round(size.height * ratio);
+    if (element.width !== width) element.width = width;
+    if (element.height !== height) element.height = height;
     const context = element.getContext("2d");
-    context?.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const start = new Map(previous.current);
-    const motion = matchMedia("(prefers-reduced-motion: reduce)");
-    const started = performance.now();
-    let frame = 0;
-    function render(now: number) {
-      const progress = motion.matches ? 1 : Math.min(1, (now - started) / 260);
-      const ease = 1 - (1 - progress) ** 3;
-      for (const [id, target] of layout.positions) {
-        const from = start.get(id) ?? layout.anchors.get(id) ?? target;
-        const position = { x: from.x + (target.x - from.x) * ease, y: from.y + (target.y - from.y) * ease };
-        previous.current.set(id, position);
-        const marker = markers.current.get(id);
-        if (marker) marker.style.transform = `translate3d(${position.x}px, ${position.y}px, 0) translate(-50%, -50%)`;
-      }
-      if (context) drawConnections(context, points, previous.current, size);
-      if (progress < 1) frame = requestAnimationFrame(render);
-    }
-    render(started);
-    return () => cancelAnimationFrame(frame);
-  }, [layout, points, size]);
+    if (!context) return;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    drawConnections(context, points, positions, size);
+  }, [positions, points, size]);
+
+  function zoom(factor: number) {
+    setCamera((current) => zoomCamera(current, factor, { x: size.width / 2, y: size.height / 2 }));
+  }
 
   function moveFocus(id: string, direction: Position) {
-    const from = layout.positions.get(id);
+    const from = positions.get(id);
     if (!from) return;
     let nearest: { id: string; distance: number } | undefined;
-    for (const [candidate, position] of layout.positions) {
+    for (const [candidate, position] of positions) {
       const x = position.x - from.x;
       const y = position.y - from.y;
       if (x * direction.x + y * direction.y <= 0) continue;
@@ -112,7 +116,7 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
       if (!nearest || distance < nearest.distance) nearest = { id: candidate, distance };
     }
     const next = points[(points.findIndex((point) => point.id === id) + 1) % points.length];
-    markers.current.get(nearest?.id ?? next.id)?.focus();
+    markers.current.get(nearest?.id ?? next.id)?.focus({ preventScroll: true });
   }
 
   function attributes(id: string) {
@@ -126,25 +130,75 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
 
   return <>
     <p id={diagramHint}>{points.length} {points.length === 1 ? "photo" : "photos"} on the map{plot.comparable > points.length
-      ? ` · Sample of ${plot.comparable} comparable photos` : ""}. Lines connect each photo to its closest matches. Move the circle to explore a group.</p>
-    <div className="similarity-plot" ref={chart} aria-describedby={diagramHint} role="group" aria-label="Photos on the map"
-      onClick={(event) => {
+      ? ` · Sample of ${plot.comparable} comparable photos` : ""}. Drag or use arrow keys to pan. Scroll or pinch to zoom. Select a spot to explore nearby photos.</p>
+    <div className="similarity-plot" ref={chart} tabIndex={0} aria-describedby={diagramHint} role="group" aria-label="Photos on the map"
+      onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
+        const direction = directions[event.key];
+        if (direction) setCamera((current) => ({ ...current, x: current.x - direction.x * 48, y: current.y - direction.y * 48 }));
+        else if (["+", "="].includes(event.key)) zoom(1.4);
+        else if (event.key === "-") zoom(1 / 1.4);
+        else if (event.key === "Home") setCamera(initialCamera);
+        else return;
+        event.preventDefault();
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        if (!pointers.current.size) dragged.current = false;
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      }}
+      onPointerMove={(event) => {
+        const previous = pointers.current.get(event.pointerId);
+        if (!previous) return;
+        const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
+        const x = event.clientX - previous.x, y = event.clientY - previous.y;
+        if (!dragged.current && !other && Math.hypot(x, y) < 5) return;
+        dragged.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (!other) setCamera((current) => ({ ...current, x: current.x + x, y: current.y + y }));
+        else {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const before = Math.hypot(other.x - previous.x, other.y - previous.y);
+          const after = Math.hypot(other.x - event.clientX, other.y - event.clientY);
+          const origin = { x: (other.x + previous.x) / 2 - bounds.left, y: (other.y + previous.y) / 2 - bounds.top };
+          setCamera((current) => {
+            const next = zoomCamera(current, before > 0 ? after / before : 1, origin);
+            return { ...next, x: next.x + x / 2, y: next.y + y / 2 };
+          });
+        }
+      }}
+      onPointerUp={(event) => { pointers.current.delete(event.pointerId); }}
+      onPointerCancel={(event) => { pointers.current.delete(event.pointerId); }}
+      onPointerLeave={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) pointers.current.delete(event.pointerId);
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget || dragged.current) return;
         const bounds = event.currentTarget.getBoundingClientRect();
-        setCenter({ x: (event.clientX - bounds.left) / bounds.width, y: (event.clientY - bounds.top) / bounds.height });
+        setCenter({ x: (event.clientX - bounds.left - camera.x) / (bounds.width * camera.scale),
+          y: (event.clientY - bounds.top - camera.y) / (bounds.height * camera.scale) });
         setAnchor(undefined);
       }}>
       <canvas ref={canvas} className="similarity-connections" aria-hidden="true" />
-      <div className="similarity-radius" aria-hidden="true" style={{ left: origin.x, top: origin.y, width: range * 2, height: range * 2 }} />
-      {points.map(({ id, name, x, y }) => {
+      <div className="similarity-radius" aria-hidden="true" style={{ left: origin.x * camera.scale + camera.x, top: origin.y * camera.scale + camera.y,
+        width: range * camera.scale * 2, height: range * camera.scale * 2 }} />
+      {points.map(({ id, name }) => {
         const { pick, colour, details } = attributes(id);
+        const { x, y } = positions.get(id)!;
         return <button type="button" key={id} className="similarity-bin" tabIndex={id === focused ? 0 : -1}
           ref={(node) => { if (node) markers.current.set(id, node); else markers.current.delete(id); }}
           data-nearby={nearbyIds.has(id)} data-anchor={id === active} data-rated={Boolean(colour)}
           aria-label={`View ${name} · ${details}`} title={`${name} · ${details}`}
-          style={{ "--map-marker-size": `${layout.markerSize}px`, "--map-score": colour,
-            transform: `translate3d(${x * size.width}px, ${y * size.height}px, 0) translate(-50%, -50%)` } as CSSProperties}
-          onFocus={() => setAnchor(id)} onClick={(event) => { setAnchor(id); openPhoto(id, event.currentTarget); }}
+          style={{ "--map-marker-size": `${placed.markerSize}px`, "--map-score": colour,
+            transform: `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)` } as CSSProperties}
+          onFocus={() => {
+            setAnchor(id);
+            const padding = placed.markerSize / 2 + 6;
+            if (x < padding || x > size.width - padding || y < padding || y > size.height - padding) {
+              setCamera((current) => ({ ...current, x: current.x + size.width / 2 - x, y: current.y + size.height / 2 - y }));
+            }
+          }} onClick={(event) => { setAnchor(id); openPhoto(id, event.currentTarget); }}
           onKeyDown={(event) => {
             const direction = directions[event.key];
             if (direction) { event.preventDefault(); moveFocus(id, direction); }
@@ -162,6 +216,11 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
       {inBook && <><span><Check size={14} aria-hidden="true" /> Picked</span><span><Circle size={12} aria-hidden="true" /> Not picked</span></>}
     </div>
     <div className="similarity-controls">
+      <div className="photo-actions" role="group" aria-label="Map zoom">
+        <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={camera.scale <= 1} onClick={() => zoom(1 / 1.4)}><Minus size={18} /></button>
+        <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={camera.scale >= 8} onClick={() => zoom(1.4)}><Plus size={18} /></button>
+        <button type="button" className="icon-button" aria-label="Reset map view" title="Reset map view" onClick={() => setCamera(initialCamera)}><Home size={18} /></button>
+      </div>
       <div className="similarity-range">
         <label htmlFor={radiusLabel}>Selection radius</label>
         <input id={radiusLabel} type="range" min="5" max="150" value={radius} onChange={(event) => setRadius(event.currentTarget.valueAsNumber)} />
@@ -185,7 +244,7 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
 export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFilter }: {
   assets: string[]; photos?: PhotoAttributes[]; inBook?: boolean; openPhoto: OpenPhoto; onFilter?: FilterPhotos;
 }) {
-  const key = assets.join(",");
+  const key = [...assets].sort().join(",");
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -208,6 +267,7 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
           if (!stop.signal.aborted) {
             setPlot((current) => current?.key === key && current.signature === signature ? current : { key, signature, data });
             setFailed(false);
+            if (data.points.length) return;
           }
         } catch { if (!stop.signal.aborted) setFailed(true); }
       }
@@ -220,13 +280,16 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
 
   if (!assets.length) return null;
   return <div className="similarity-view">
-    <button type="button" ref={trigger} className="quiet" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+    <button type="button" ref={trigger} className="quiet" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => {
+      if (!open) { setPlot(undefined); setFailed(false); }
+      setOpen(!open);
+    }}>
       <ScatterChart size={18} /> Similar photos
     </button>
     {open && <section id={id} className="similarity-panel" aria-label="Photo similarity map" onKeyDown={(event) => {
       if (event.key === "Escape") { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
     }}>
-      {result?.points.length ? <PhotoMap plot={result} photos={photos} inBook={inBook} openPhoto={openPhoto} onFilter={onFilter} />
+      {result?.points.length ? <PhotoMap key={key} plot={result} photos={photos} inBook={inBook} openPhoto={openPhoto} onFilter={onFilter} />
         : <p role="status">{failed ? "Could not open the similarity map. We’ll try again."
           : result ? "Photos will appear here as 7book finds similarities." : "Opening the similarity map…"}</p>}
     </section>}

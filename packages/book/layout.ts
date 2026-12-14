@@ -190,7 +190,10 @@ export function layoutMemory(story: Story, number: number, strict = false): [Pag
 function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
   const left = blank(2, "Memory map", "#e5efe4");
   const right = blank(3, "Places in this book", "#e5efe4");
-  const mapped = stories.flatMap((story, index) => story.coordinates ? [{ ...story.coordinates, index: index + 1,
+  const mapped = stories.flatMap((story, index) => story.places?.length ? story.places.map((place) => ({
+    ...place, index: index + 1, label: place.name || story.title,
+    key: `${place.name ?? story.id}:${place.latitude.toFixed(2)}:${place.longitude.toFixed(2)}`,
+  })) : story.coordinates ? [{ ...story.coordinates, index: index + 1, photos: 1,
     label: story.location || story.title, key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
   const map = regionalMap(mapped, undefined, regions);
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
@@ -208,7 +211,7 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
     if (!coordinate) continue;
     const [x, y] = coordinate;
     const overlap = markers.find((marker) => Math.hypot(marker.x - x, marker.y - y) < 18);
-    if (overlap) overlap.ids.push(item.index);
+    if (overlap) { if (!overlap.ids.includes(item.index)) overlap.ids.push(item.index); }
     else markers.push({ x, y, ids: [item.index] });
   }
   for (const mark of markers) {
@@ -218,9 +221,10 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
     left.text.push({ x: mark.x - measure(label, 8, "body") / 2, y: mark.y + 3, size: 8, text: label, font: "body", color: "#ffffff" });
   }
   const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
-  const entries = groups.slice(0, 40);
+  const countPhotos = (group: (typeof mapped)) => group.reduce((sum, item) => sum + item.photos, 0);
+  const entries = groups.sort((a, b) => countPhotos(b) - countPhotos(a)).slice(0, 40);
   for (const [index, group] of entries.entries()) {
-    const membership = group.map((item) => item.index);
+    const membership = [...new Set(group.map((item) => item.index))];
     const label = group[0].label;
     const x = index < 20 ? 48 : 365;
     const maximum = 275;
@@ -228,7 +232,7 @@ function mapSpread(stories: Story[], regions: MapRegion[]): Page[] {
     right.text.push({ x, y: 115 + (index % 20) * 18, size: 11, font: "body", text: lines(display, maximum, 11, "body")[0] +
       (measure(display, 11, "body") > maximum ? "…" : "") });
   }
-  const missing = stories.length - mapped.length;
+  const missing = stories.length - new Set(mapped.map((item) => item.index)).size;
   right.text.push({ x: 48, y: 513, size: 12, font: "body", text: missing + " memories without map coordinates" });
   if (groups.length > entries.length) {
     right.text.push({ x: 48, y: 489, size: 11, font: "body", text: (groups.length - entries.length) + " additional locations plotted" });

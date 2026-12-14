@@ -16,7 +16,7 @@ const UploadContext = createContext<((project: string) => Uploader) | null>(null
 const emptyUploads: UploadSummary = { count: 0, failed: 0, bytes: 0, total: 0, files: [] };
 const UploadStatus = createContext(emptyUploads);
 
-export async function stopActivity(target: { asset: string } | { project: string; upload: string } | { project: string; batch: string }) {
+export async function stopActivity(target: import("@7book/domain/cancel-activity").ActivityTarget) {
   const response = await fetch("/api/activity", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(target) });
   if (!response.ok) throw new Error("Could not cancel. Try again from Activity.");
   return await response.json() as { canceled: boolean };

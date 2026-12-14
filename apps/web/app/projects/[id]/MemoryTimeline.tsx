@@ -10,7 +10,7 @@ export const photoTotal = (count: number) => `${count} ${count === 1 ? "photo" :
 const memoryTotal = (count: number) => `${count} ${count === 1 ? "memory" : "memories"}`;
 export const groupingLabel: Record<NonNullable<BoardMemory["grouping"]>, string> = {
   time: "Grouped by time", place: "Grouped by place", similarity: "Grouped by similar photos", manual: "Grouped by you",
-  uncertain: "Check this grouping",
+  uncertain: "Check this grouping", theme: "Recurring theme",
 };
 
 export function TripBranch({ trip, memories, open, toggle, busy, revision, rename, addMemory, children }: {
@@ -40,6 +40,11 @@ export function TripBranch({ trip, memories, open, toggle, busy, revision, renam
         <img key={id} src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" />)}</div>}
     </div>
     <div id={section} hidden={!open} className="timeline-trip-children" data-trip-children={trip.id}>
+      {open && Boolean(trip.places?.filter(({ name }) => name).length) && <details className="trip-places">
+        <summary>Places in this trip</summary>
+        <ul>{trip.places?.flatMap(({ name, latitude, longitude, photos }) => name
+          ? [<li key={`${name}-${latitude}-${longitude}`}>{name} · {photoTotal(photos)}</li>] : [])}</ul>
+      </details>}
       {open && children}
       {open && addMemory && <button type="button" className="quiet" aria-label={"New memory in " + trip.title} onClick={addMemory}>
         <Plus size={18} aria-hidden="true" /> New memory here
@@ -71,7 +76,7 @@ export function TripDestination({ memory, trips, busy, move }: {
   </details>;
 }
 
-export type RegroupPreview = { revision: number; planKey: string; trips: number; memories: number; photos: number; preserved: number; review: number };
+export type RegroupPreview = { revision: number; planKey: string; trips: number; memories: number; themes?: number; photos: number; preserved: number; review: number };
 export type RegroupState = { pending: true } | { preview: RegroupPreview } | { error: string };
 
 export function RegroupPanel({ state, revision, busy, applying, refresh, apply, close }: {
@@ -93,6 +98,7 @@ export function RegroupPanel({ state, revision, busy, applying, refresh, apply, 
     {"error" in state && <p role="alert">{state.error}</p>}
     {preview && <>
       <p role="status">{photoTotal(preview.photos)} checked · {memoryTotal(preview.memories)} in the proposed timeline · {preview.trips} proposed {preview.trips === 1 ? "trip" : "trips"}.</p>
+      {Boolean(preview.themes) && <p>{preview.themes} recurring {preview.themes === 1 ? "theme brings" : "themes bring"} together single photos from different days.</p>}
       {preview.preserved > 0 && <p>Photo assignments stay the same in {memoryTotal(preview.preserved)} with existing edits.</p>}
       {preview.review > 0 && <p>{preview.review} to review in Unsorted or marked memories.</p>}
     </>}

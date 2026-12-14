@@ -7,8 +7,8 @@ export const curationVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vis
   + ":memory-curation1:prep" + lock.preprocessingVersion;
 
 export async function curationInput(db: Pick<Tx, "query">, memory: string) {
-  const { rows } = await db.query<{ id: string; thumbnail: string; checksum: string }>(`SELECT a.id,
-    t.storage_key AS thumbnail,t.checksum FROM memory m
+  const { rows } = await db.query<{ id: string; thumbnail: string; checksum: string; pick_count: number }>(`SELECT a.id,
+    t.storage_key AS thumbnail,t.checksum,m.pick_count FROM memory m
     JOIN project p ON p.id=m.project AND p.archived_at IS NULL
     JOIN app_profile actor ON actor.id=p.owner AND actor.enabled
     JOIN memory_asset ma ON ma.memory=m.id AND NOT ma.excluded
@@ -23,8 +23,10 @@ export async function curationInput(db: Pick<Tx, "query">, memory: string) {
         WHERE d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
       )
     ) ORDER BY a.id`, [memory, lock.preprocessingVersion, hosted]);
-  const snapshot = createHash("sha256").update(JSON.stringify([curationVersion, rows.map(({ id, checksum }) => [id, checksum])])).digest("hex");
-  return { rows, snapshot };
+  const pickCount = rows[0]?.pick_count ?? 7;
+  const version = pickCount === 7 ? curationVersion : `${curationVersion}:picks${pickCount}`;
+  const snapshot = createHash("sha256").update(JSON.stringify([version, rows.map(({ id, checksum }) => [id, checksum])])).digest("hex");
+  return { rows, snapshot, pickCount };
 }
 
 export async function savedCuration(tx: Tx, memory: string, snapshot: string) {
