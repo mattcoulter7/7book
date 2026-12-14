@@ -218,7 +218,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
         const age = Math.abs(photo.day! - peer.day!);
         const closeness = similarity(vector(photo), vector(peer));
         if (needsPlace && age <= 3 && closeness >= .78 && peer.anchor) {
-          addPlace(.80 + .17 * closeness - .035 * age, peer.metadata.place, peer.metadata.label ?? "",
+          addPlace(.80 + .17 * closeness - .007 * age, peer.metadata.place, peer.metadata.label ?? "",
             age === 0 ? "A visually similar photo from the same day was taken here." : "A visually similar photo from a nearby day was taken here.",
             peer.asset, peer.metadata.googlePlaceId);
         }

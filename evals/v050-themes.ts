@@ -61,7 +61,7 @@ async function main() {
     await authenticate(context, fixture.token);
     const page = await context.newPage();
     await page.goto(`${origin}/projects/${project}?view=memories`);
-    await page.getByRole("heading", { name: "Our own memory", exact: true }).waitFor();
+    await page.locator(`[data-memory-card="${edited}"]`).getByRole("heading", { name: "Crown", exact: true }).waitFor();
     assert.equal(await page.getByText("Recurring theme", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "Regroup photos", exact: true }).tap();
     await page.getByRole("button", { name: "Apply regrouping", exact: true }).waitFor();
@@ -69,7 +69,7 @@ async function main() {
     await page.getByRole("button", { name: "Apply regrouping", exact: true }).tap();
     await page.getByText("Automatic memories regrouped.").waitFor();
     await page.reload();
-    await page.getByRole("heading", { name: "Our own memory", exact: true }).waitFor();
+    await page.locator(`[data-memory-card="${edited}"]`).getByRole("heading", { name: "Crown", exact: true }).waitFor();
     const regrouped = await state();
     assert.ok(regrouped.every(({ grouping }) => grouping !== "theme"));
     assert.deepEqual(regrouped.find(({ id }) => id === edited)?.assets, photos.slice(6, 8).toSorted());

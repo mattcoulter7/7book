@@ -122,7 +122,8 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setAddress([item.name, item.address].filter(Boolean).join(" · "));
     setPlaceId(item.id ?? null);
     setCredit(item.attributions);
-    setLabel(query.trim().normalize("NFC").toLocaleLowerCase() === item.name.normalize("NFC").toLocaleLowerCase() ? query.trim() : "");
+    const typedName = query.trim().normalize("NFC").toLocaleLowerCase() === item.name.normalize("NFC").toLocaleLowerCase() ? query.trim() : "";
+    setLabel(item.id && item.id === initial?.googlePlaceId ? initial.placeLabel || typedName : typedName);
     const position = { latitude: item.location.lat(), longitude: item.location.lng() };
     setChosen(position);
     setPlacePoint(null);

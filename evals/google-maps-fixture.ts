@@ -98,7 +98,10 @@ class Marker {
 class Place {
   constructor({ id }) { this.id = id; }
   async fetchFields() {
-    if (this.id === 'fixture-nimbo') return { place: { id: this.id, displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot } };
+    if (this.id === 'fixture-nimbo') {
+      window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
+      return { place: { id: this.id, displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot } };
+    }
     if (this.id !== 'fixture-cafe') throw new Error('Unknown fixture place');
     window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
     return { place: { id: this.id, displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot } };

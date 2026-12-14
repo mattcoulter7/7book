@@ -169,12 +169,11 @@ async function main() {
     assert.equal((await post(editor, op((await readMemory(editor)).memory.revision, "Our garden day"))).status(), 200);
     assert.equal((await regenerateNames(owner, fixture.project, [memory])).queued, 0);
     await editor.reload();
-    await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
-    await editor.getByRole("button", { name: venue }).tap();
+    await editor.getByRole("heading", { name: venue, exact: true }).waitFor();
+    await editor.getByRole("button", { name: "Edit place", exact: true }).tap();
     await editor.getByRole("textbox", { name: "Place name" }).fill(restaurant);
     await editor.getByRole("button", { name: "Use this place", exact: true }).tap();
-    await editor.getByRole("button", { name: restaurant, exact: true }).waitFor();
-    await editor.getByRole("heading", { name: "Our garden day" }).waitFor();
+    await editor.getByRole("heading", { name: restaurant, exact: true }).waitFor();
     await page.reload();
     await page.getByRole("button", { name: "Share", exact: true }).click();
     await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
