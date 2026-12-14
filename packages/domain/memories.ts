@@ -12,6 +12,7 @@ import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
 import { layoutMemory } from "@7book/book/layout";
+import { bookFormats, bookSize } from "@7book/book/formats";
 import type { PhotoFit } from "@7book/book/types";
 import { editableProjectOwner } from "./sharing";
 import { detachBookPhotos } from "./photo-removal";
@@ -101,7 +102,7 @@ export async function readMemory(actor: string, project: string, memory: string,
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const owner = editor ? await editableProjectOwner(tx, actor, project) : actor;
     if (!owner) return null;
-    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null }>(`SELECT ${memoryColumns},p.photo_fit,t.title AS chapter
+    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null; size: string }>(`SELECT ${memoryColumns},p.photo_fit,p.size,t.title AS chapter
       FROM memory m JOIN project p ON p.id=m.project LEFT JOIN memory_trip t ON t.id=m.trip
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3`, [memory, project, owner]);
     if (!record) return null;
@@ -126,7 +127,7 @@ export async function readMemory(actor: string, project: string, memory: string,
     });
     const dates = [context.day, context.end !== context.day ? context.end : null].filter(Boolean).join(" – ");
     const cropFrames = layoutMemory({ ...record, location: context.location, coordinates: context.place, dates, photos: geometry,
-      photoFit: record.photo_fit, note: record.note_printable ? record.context_note : undefined }, 1)
+      photoFit: record.photo_fit, note: record.note_printable ? record.context_note : undefined }, 1, false, bookFormats[bookSize(record.size)])
       .flatMap((page) => page.frames).filter((frame) => frame.crop.w < frame.width - 1 || frame.crop.h < frame.height - 1);
     return { memory: record, context, photos, picks, suggestion, draft: draft ?? null, cropFrames };
   });

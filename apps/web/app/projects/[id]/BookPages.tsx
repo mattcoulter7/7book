@@ -3,29 +3,32 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { memo, useEffect, useId, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { PrintPage } from "../../../../../packages/book/PrintPage";
-import { HEIGHT, WIDTH, type Page } from "../../../../../packages/book/types";
+import type { Page, Scene } from "../../../../../packages/book/types";
+import type { BookDimensions } from "../../../../../packages/book/formats";
 import { curlStrips, type Curl } from "./page-curl";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
 const PageArtwork = memo(PrintPage);
-const sheet = (page?: Page, id?: string, sharedSource?: (asset: string) => string) => page &&
-  <PageArtwork id={id} page={page} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
+const sheet = (dimensions: BookDimensions, page?: Page, id?: string, sharedSource?: (asset: string) => string) => page &&
+  <PageArtwork id={id} page={page} dimensions={dimensions} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
 const spreadLabel = (pages: Page[]) => [...new Set(pages.map((page) => page.label === "Title" ? "Cover" : page.label))].join(" · ");
 
-function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: Page; back?: Page; sharedSource?: (asset: string) => string }) {
+function TurningLeaf({ turn, dimensions, front, back, sharedSource }: {
+  turn: Curl; dimensions: BookDimensions; front?: Page; back?: Page; sharedSource?: (asset: string) => string;
+}) {
   const id = useId();
   const width = turn.width / stripCount;
   const overlap = 1.5;
   return <div className="book-turn" aria-hidden="true" data-page-turn={turn.progress.toFixed(3)}>
     <svg className="book-turn-defs" width="0" height="0"><defs>
-      {sheet(front, id + "-front", sharedSource)}
-      {sheet(back, id + "-back", sharedSource)}
+      {sheet(dimensions, front, id + "-front", sharedSource)}
+      {sheet(dimensions, back, id + "-back", sharedSource)}
     </defs></svg>
     {curlStrips(turn, stripCount).map((strip) => {
       const page = strip.back ? back : front;
@@ -35,7 +38,7 @@ function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: 
       return <div className="book-turn-strip" key={strip.index} style={{ width: width + overlap, height: turn.height,
         background: page.background, transform: strip.transform, zIndex: Math.round(strip.depth * 1000) }}>
         <div className={strip.back ? "reversed" : ""} style={{ width: width + overlap, left: -edge, transformOrigin: width / 2 + edge + "px center" }}>
-          <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} style={{ width: turn.width, left: -index * width + edge }}>
+          <svg viewBox={`0 0 ${dimensions.width} ${dimensions.height}`} style={{ width: turn.width, left: -index * width + edge }}>
             <use href={"#" + id + (strip.back ? "-back" : "-front")} />
           </svg>
           <span style={{ opacity: Math.max(.025, strip.shade) }} />
@@ -45,9 +48,11 @@ function TurningLeaf({ turn, front, back, sharedSource }: { turn: Curl; front?: 
   </div>;
 }
 
-export function BookPages({ pages, requested, memory, project, zoom, shared }: {
-  pages: Page[]; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
+export function BookPages({ scene, requested, memory, project, zoom, shared }: {
+  scene: Scene; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
 }) {
+  const { pages, width, height } = scene;
+  const dimensions = useMemo(() => ({ width, height }), [width, height]);
   const sharedSource = useMemo(() => shared ? (asset: string) => `/api/projects/${project}/shared-photo/${asset}` : undefined, [project, shared]);
   const spreads = useMemo(() => {
     const result: Page[][] = [];
@@ -80,8 +85,8 @@ export function BookPages({ pages, requested, memory, project, zoom, shared }: {
       animation.current = 0;
       gesture.current = null;
     };
-  }, [zoom]);
-  useEffect(() => { setTurn(null); }, [zoom]);
+  }, [zoom, dimensions]);
+  useEffect(() => { setTurn(null); }, [zoom, dimensions]);
 
   const page = spread?.[0];
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
@@ -161,16 +166,17 @@ export function BookPages({ pages, requested, memory, project, zoom, shared }: {
     </div>
     {page ? <>
       <div ref={stage} className="book-spread" aria-label="Book pages" onPointerDown={start}
+        style={{ "--book-page-ratio": width / height } as CSSProperties}
         onPointerMove={(event) => { const curl = dragCurl(event); if (curl) setTurn(curl); }}
         onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
         onLostPointerCapture={(event) => finish(event, false)}>
         <div className="book-open" style={{ transform: `translateX(${offset}%)` }}>
-          <div className="print-sheet book-leaf">{sheet(target && !forward ? left(target) : left(spread), undefined, sharedSource)}</div>
-          <div className="print-sheet book-leaf">{sheet(target && forward ? right(target) : right(spread), undefined, sharedSource)}</div>
+          <div className="print-sheet book-leaf">{sheet(dimensions, target && !forward ? left(target) : left(spread), undefined, sharedSource)}</div>
+          <div className="print-sheet book-leaf">{sheet(dimensions, target && forward ? right(target) : right(spread), undefined, sharedSource)}</div>
           {turn && <>
             <div aria-hidden="true" className="book-curl-shadow" style={{ opacity: shadow * .76,
               transform: `translate(${turn.direction * Math.cos(turn.progress * Math.PI) * 34}%, ${turn.pull * .4}px)` }} />
-            <TurningLeaf turn={turn} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} sharedSource={sharedSource} />
+            <TurningLeaf turn={turn} dimensions={dimensions} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} sharedSource={sharedSource} />
           </>}
         </div>
       </div>

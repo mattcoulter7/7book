@@ -167,9 +167,10 @@ details > summary { width: fit-content; }
 .editor-footer { position: sticky; z-index: 2; bottom: 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px; background: var(--paper); border: 1px solid var(--border); border-radius: 14px; box-shadow: 2px 3px 0 var(--ink); }
 .preview-section { min-width: 0; grid-template-columns: minmax(0, 1fr); overflow: auto; }
 .book-spread { position: relative; isolation: isolate; overflow: clip; overflow-clip-margin: 10px;
-  width: 100%; aspect-ratio: 5 / 2; margin: 12px auto; touch-action: pan-y; user-select: none; }
+  width: 100%; max-width: calc(140dvh * var(--book-page-ratio)); aspect-ratio: calc(2 * var(--book-page-ratio));
+  margin: 12px auto; touch-action: pan-y; user-select: none; }
 .book-open { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.book-leaf { aspect-ratio: 5 / 4; position: relative; }
+.book-leaf { aspect-ratio: var(--book-page-ratio); position: relative; }
 .book-leaf:empty { box-shadow: none; }
 .book-leaf:has(svg) { background: var(--paper); }
 .book-leaf:first-child:has(svg)::after, .book-leaf:nth-child(2):has(svg)::after {
@@ -187,7 +188,7 @@ details > summary { width: fit-content; }
 .book-curl-shadow { position: absolute; inset: 0 16%; z-index: 2; pointer-events: none;
   background: radial-gradient(ellipse at center, #272238b8, #27223829 49%, transparent 72%); }
 .preview-dialog { box-sizing: border-box; width: min(97vw, 1480px); max-width: none; max-height: 96dvh; padding: clamp(8px, 2vw, 22px); }
-.preview-dialog .book-spread { max-width: min(100%, 178dvh); }
+.preview-dialog .book-spread { max-width: calc(155dvh * var(--book-page-ratio)); }
 .preview-dialog::backdrop { background: #272238a8; }
 .spread-index button[aria-current="page"] { font-weight: 800; background: var(--paper); }
 .print-nav { justify-content: flex-start; min-width: 0; }

@@ -27,6 +27,8 @@ Book review presents one photo or memory decision at a time, starting with sugge
 
 Each printed photo page belongs to one memory. Use ratings to size the photos and allow edge-to-edge images when the crop and resolution hold up. Keep placement and pagination in the shared preview and export layout. Use small location and trip captions. Memory titles identify the editable content in the workspace.
 
+Choose book size from one autosaving dropdown beside the book's other page settings. Keep the current proof visible while saving and update the preview and print warnings together. Exports retain the dimensions and layout they were created with. Show the matching VistaPrint size and page-image handoff near the downloads. Leave the choice of binding, review of bleed and final order in the print provider's editor.
+
 Trips accept a dragged memory at the header or between its memories. Show the destination and insertion before release. Keyboard pickup uses Up and Down to reorder, Right to enter a trip, Left to leave it, and Enter to commit. A committed move supports undo.
 
 Photo sharing offers selected photos, the library, or photos of a linked person. Explain when the grant covers future photos. Book access grants access to the photos currently in that book. Check access again when a shared photo is requested. Keep private notes, unlinked People labels and exact camera locations out of a recipient’s photo library. Use the recipient’s linked profile to offer Me in People search, and let owners open a Google photo map from their gallery.

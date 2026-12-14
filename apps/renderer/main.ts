@@ -9,7 +9,7 @@ import { pool, transaction } from "@7book/db";
 import { hosted } from "@7book/domain/credits";
 import { notify } from "@7book/domain/notifications";
 import { deleteBlobPrefix, headBlob, readBlob, temporaryDirectory } from "@7book/storage";
-import { printDocument } from "../../packages/book/PrintDocument";
+import { chromiumSheet, printDocument } from "../../packages/book/PrintDocument";
 import { fontHashes } from "../../packages/book/fonts";
 import type { Scene } from "../../packages/book/types";
 
@@ -20,10 +20,13 @@ const stop = new AbortController();
 process.once("SIGINT", () => stop.abort());
 process.once("SIGTERM", () => stop.abort());
 
-async function rendererScript(directory: string, chunks: string[], firstSide: "left" | "right") {
+async function rendererScript(directory: string, chunks: string[], scene: Scene) {
+  const sheet = chromiumSheet(scene);
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.env.PYTHON_BIN ?? "python", ["apps/renderer/pages.py", directory, ...chunks], {
-      stdio: "inherit", env: { ...process.env, SEVEN_PDF_FIRST_SIDE: firstSide },
+      stdio: "inherit", env: { ...process.env, SEVEN_PDF_FIRST_SIDE: scene.pages[0].side,
+        SEVEN_PDF_WIDTH: String(scene.width), SEVEN_PDF_HEIGHT: String(scene.height), SEVEN_PDF_PAGES: String(scene.pages.length),
+        SEVEN_PDF_SHEET_WIDTH: String(sheet.width), SEVEN_PDF_SHEET_HEIGHT: String(sheet.height) },
     });
     child.once("error", reject);
     child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("Page export failed")));
@@ -107,14 +110,14 @@ async function render(job: Job) {
         }
       } finally { await browser.close(); }
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
-    await rendererScript(temp.path, chunks, scene.pages[0].side);
+    await rendererScript(temp.path, chunks, scene);
     await transaction(async (tx) => {
       const { rowCount } = await tx.query("SELECT 1 FROM export_job WHERE id=$1 AND state='running' AND lease_token=$2 FOR UPDATE", [job.id, job.lease_token]);
       if (!rowCount) return;
       await temp!.publish(target);
       published = true;
       await tx.query(`UPDATE export_job SET state='done',artifact=$2,lease_token=NULL,lease_until=NULL WHERE id=$1`,
-        [job.id, { key: target, pages: scene.pages.length, completedAt: new Date().toISOString() }]);
+        [job.id, { key: target, pages: scene.pages.length, pageImages: true, completedAt: new Date().toISOString() }]);
       if (hosted) await notify(tx, job.owner, "book_ready", "export-ready:" + job.id);
     });
   } catch (error) {

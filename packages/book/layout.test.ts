@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { bookFormats, bookSize, type BookSize } from "./formats";
 import { layoutBook, layoutMemory } from "./layout";
 import { ACCENTS, INK, PAPER, type AssetGeometry, type Story } from "./types";
 import { suggestCover } from "../domain/books";
@@ -82,6 +83,8 @@ test("collages give compatible strong photos more room and fitting preserves pix
   assert.ok(fitted.frames.every((frame) => Math.abs(frame.crop.w - frame.width) < .01 && Math.abs(frame.crop.h - frame.height) < .01));
   const [weighted] = layoutMemory({ ...story, photos: [{ ...photos[0], score: 85 }, { ...photos[0], id: "low-rated", score: 35 }] }, 2);
   assert.ok(weighted.frames[0].w * weighted.frames[0].h > weighted.frames[1].w * weighted.frames[1].h);
+  const [mixed] = layoutMemory({ ...story, photos: [{ ...photos[1], score: 85 }, { ...photos[0], score: 45 }] }, 2, false, bookFormats["28x21"]);
+  assert.ok(mixed.frames[0].w * mixed.frames[0].h > mixed.frames[1].w * mixed.frames[1].h);
 });
 
 test("cover and closing can be excluded independently without breaking facing spreads", () => {
@@ -93,6 +96,32 @@ test("cover and closing can be excluded independently without breaking facing sp
     assert.equal(pages[0].side, cover ? "right" : "left");
     assert.equal(pages.at(-1)?.label === "Closing", closing);
   }
+});
+
+test("each physical format reflows photos, captions, covers and the map within its trim", () => {
+  const cover = { ...photos[1], score: 94 };
+  const travel = { ...memory, coordinates: { latitude: -37.814, longitude: 144.963 }, chapter: "By the coast",
+    location: "Royal Botanic Gardens Victoria · Melbourne Gardens", note: "The photo we took after walking down to the garden." };
+  for (const [size, format] of Object.entries(bookFormats)) {
+    const scene = layoutBook("Our favourite days in Melbourne", 3, [travel], true, true, cover, undefined,
+      { cover: true, closing: true, size: size as BookSize });
+    const { width, height } = scene;
+    assert.equal(scene.format, size);
+    assert.deepEqual([width, height], [format.width, format.height]);
+    if (size !== "legacy") assert.deepEqual([width, height].map((points) => Math.round(points * 25.4 / 72)), size.split("x").map((cm) => Number(cm) * 10));
+    assert.ok(scene.pages.some((page) => page.mapSource));
+    assert.deepEqual(scene.pages.filter((page) => page.memory).flatMap((page) => page.frames.map(({ asset }) => asset)), travel.photos.map(({ id }) => id));
+    for (const page of scene.pages) {
+      const boxes = [...page.frames, ...page.rectangles, ...page.overlays ?? [], ...page.text.flatMap(({ bounds }) => bounds ? [bounds] : [])];
+      for (const box of boxes) {
+        assert.ok(box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0);
+        assert.ok(box.x + box.w <= width + .0001 && box.y + box.h <= height + .0001, `${size} ${page.label}`);
+      }
+      for (const frame of page.frames) assert.equal(frame.ppi, Math.floor(72 * Math.min(frame.crop.w / frame.w, frame.crop.h / frame.h)));
+    }
+  }
+  assert.equal(bookSize("10x8"), "legacy");
+  assert.equal(bookSize("toString"), "legacy");
 });
 
 test("paper, accents and keyboard focus meet the intended contrast targets", () => {

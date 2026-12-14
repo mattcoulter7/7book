@@ -73,7 +73,7 @@ export default async function ProjectPage({ params, searchParams }: {
       <Link href="/" className="back-link">← My books</Link>
       <h1>{shared.title}</h1>
       <p>Shared with you · Can view</p>
-      <BookPages pages={shared.pages} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
+      <BookPages scene={shared} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
       <SharedPhotos project={key.data} photos={photos} />
     </section>;
   }

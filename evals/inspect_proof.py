@@ -37,9 +37,9 @@ def inspect(root: Path):
                 assert any(key in descriptor for key in ("/FontFile", "/FontFile2", "/FontFile3")), font.BaseFont
                 embedded_fonts.add(str(font.BaseFont).split("+")[-1])
             with closing(rasterizer[index]) as raster_page, closing(raster_page.get_textpage()) as textpage:
-                text = unicodedata.normalize("NFC", textpage.get_text_range())
+                text = " ".join(unicodedata.normalize("NFC", textpage.get_text_range()).split())
                 for line in expected["text"]:
-                    assert unicodedata.normalize("NFC", line["text"]) in text, (index + 1, line["text"], text)
+                    assert " ".join(unicodedata.normalize("NFC", line["text"]).split()) in text, (index + 1, line["text"], text)
                 with closing(raster_page.render(scale=1)) as bitmap:
                     rendered = bitmap.to_pil().convert("RGB")
                     rendered.save(root / f"page-{index + 1:02}.png")

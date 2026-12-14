@@ -1,6 +1,6 @@
 export const WIDTH = 720;
 export const HEIGHT = 576;
-export const STYLE = "7book-v4";
+export const STYLE = "7book-v5";
 export const PAPER = "#fff8ee";
 export const INK = "#272238";
 export const ACCENTS = ["#ff795f", "#f7d66b", "#b7b0ed", "#b8ddc9"];
@@ -26,5 +26,6 @@ export type Page = {
   paths?: ScenePath[]; dots?: SceneDot[];
   mapSource?: { version: string; bounds: [number, number, number, number] };
 };
-export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[] };
+export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[];
+  format?: import("./formats").BookSize };
 export type Warning = { page: number; asset: string; ppi: number; level: "note" | "warning" | "strong" };
