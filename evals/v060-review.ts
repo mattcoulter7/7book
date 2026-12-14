@@ -176,10 +176,13 @@ async function main() {
     await page.locator("#book-pages svg[role=img]").first().waitFor();
     await page.locator("#book-pages").scrollIntoViewIfNeeded();
     await capture(page, "flexible-book-pages-1440");
-    await page.getByRole("button", { name: "Sunrise by the water · Walk through the dunes", exact: true }).click();
+    await page.getByRole("button", { name: "Coastal Coffee · Mornington Peninsula", exact: true }).click();
     const edits = page.getByLabel("Edit the displayed memories", { exact: true });
-    assert.match((await edits.getByRole("link", { name: "Edit Sunrise by the water" }).getAttribute("href")) ?? "", new RegExp(firstMemory));
-    assert.match((await edits.getByRole("link", { name: "Edit Walk through the dunes" }).getAttribute("href")) ?? "", new RegExp(secondMemory));
+    const links = edits.getByRole("link");
+    await links.nth(1).waitFor();
+    const targets = await links.evaluateAll((items) => items.map((item) => new URL((item as HTMLAnchorElement).href).searchParams.get("memory")));
+    assert.deepEqual(targets, [firstMemory, secondMemory]);
+    await edits.getByRole("link", { name: "Edit Coastal Coffee", exact: true }).waitFor();
 
     await page.goto(path);
     await page.getByRole("button", { name: "Share", exact: true }).click();
