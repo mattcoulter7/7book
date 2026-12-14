@@ -241,7 +241,9 @@ async function verifyBoard(page: Page, fixture: Awaited<ReturnType<typeof seed>>
   await visit(page, url);
   await first.waitFor();
   await page.locator('[data-board-view="expanded"]').waitFor();
-  assert.deepEqual(await order(), fixture.memories);
+  const emptyMemory = fixture.memories.at(-1)!;
+  assert.deepEqual(await order(), fixture.memories.filter((id) => id !== emptyMemory));
+  assert.equal(await memory(page, emptyMemory).count(), 0);
   for (const width of process.argv.includes("--motion-only") ? [] : matrix) {
     await page.setViewportSize(widths(width));
     await first.locator("img").first().evaluate((image: HTMLImageElement) => image.decode());
