@@ -46,7 +46,7 @@ async function check(engine: BrowserType, widths: number[]) {
     }));
     const page = await context.newPage();
     const book = origin + "/projects/" + project;
-    const workspace = "/api/projects/" + project + "/workspace";
+    const workspace = origin + "/api/projects/" + project + "/workspace";
     const focused = book + "?view=review&photo=" + candidate;
     const suggestions = async (asset: string) => (await page.request.get(workspace + "?review=1&focus=" + asset)).json();
     assert.equal((await suggestions(candidate)).suggestions, 0);
@@ -69,7 +69,10 @@ async function check(engine: BrowserType, widths: number[]) {
     const pin = page.getByRole("link", { name: "Check pin on Google Maps" });
     assert.match((await pin.getAttribute("href"))!, /query_place_id=fixture-cafe/);
     await page.getByRole("button", { name: "Open reference photo 1" }).waitFor();
-    if (engine === chromium) await page.screenshot({ path: evidence + "/resolved-suggestion.png" });
+    if (engine === chromium) {
+      await page.getByRole("article", { name: "Photo to review" })
+        .screenshot({ path: evidence + "/resolved-suggestion.png" });
+    }
     await page.getByRole("button", { name: "Apply suggestion", exact: true }).click();
     await page.getByText("Change applied.").waitFor();
     assert.equal((await suggestions(candidate)).suggestions, 0);
@@ -84,6 +87,7 @@ async function check(engine: BrowserType, widths: number[]) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
       await page.goto(board);
       const card = page.locator(`[data-memory-card="${memory}"]`);
+      await card.scrollIntoViewIfNeeded();
       await card.getByRole("heading", { name: "Coast Jetty, " + venue, exact: true }).waitFor();
       await page.getByRole("heading", { name: "Trip to Coast Jetty", exact: true }).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
@@ -98,10 +102,12 @@ async function check(engine: BrowserType, widths: number[]) {
   } finally { await browser.close(); }
 }
 
-try {
+async function main() {
   await mkdir(evidence, { recursive: true });
   await check(chromium, [390, 768, 1024, 1440, 1920]);
   await check(firefox, [1440]);
   await check(webkit, [390]);
   console.log("Saved Places, refreshed suggestions, reference provenance, Undo and memory headings passed");
-} finally { await pool.end(); }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

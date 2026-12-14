@@ -557,7 +557,7 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
 
   await section.getByRole("heading", { name: "Trip to Dune Trail", exact: true }).waitFor();
   await section.getByText("Places in this trip", { exact: true }).click();
-  await section.getByText("Coast Jetty ? 11 photos", { exact: true }).waitFor();
+  await section.getByText("Coast Jetty \u00b7 11 photos", { exact: true }).waitFor();
   assert.equal(await section.getByRole("button", { name: /Edit trip title/ }).count(), 0);
 
   await memory(page, third).getByRole("button", { name: /Reorder/ }).focus();

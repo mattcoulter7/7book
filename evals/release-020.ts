@@ -147,7 +147,7 @@ export async function verifyRelease020(page: Page) {
   await page.reload();
   await order([near, far, unknown]);
 
-  await example(near).getByRole("link", { name: /Near Melbourne/ }).click();
+  await example(near).getByRole("link", { name: /2026-09-25/ }).click();
   const hero = page.locator(".memory-hero-photo img");
   await hero.waitFor();
   await hero.evaluate((node: HTMLImageElement) => node.decode());
