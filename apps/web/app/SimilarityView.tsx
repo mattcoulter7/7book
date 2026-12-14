@@ -243,8 +243,8 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   </>;
 }
 
-export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFilter }: {
-  assets: string[]; photos?: PhotoAttributes[]; inBook?: boolean; openPhoto: OpenPhoto; onFilter?: FilterPhotos;
+export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFilter, areaFiltered = false }: {
+  assets: string[]; photos?: PhotoAttributes[]; inBook?: boolean; areaFiltered?: boolean; openPhoto: OpenPhoto; onFilter?: FilterPhotos;
 }) {
   const key = [...assets].sort().join(",");
   const id = useId();
@@ -280,7 +280,7 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
     return () => { stop.abort(); window.clearTimeout(timer); };
   }, [key, open]);
 
-  if (!assets.length) return null;
+  if (!assets.length && !areaFiltered) return null;
   return <div className="similarity-view">
     <button type="button" ref={trigger} className="quiet" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => {
       if (!open) { setPlot(undefined); setFailed(false); }
@@ -292,7 +292,7 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
       if (event.key === "Escape") { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
     }}>
       {result?.points.length ? <PhotoMap key={key} plot={result} photos={photos} inBook={inBook} openPhoto={openPhoto} onFilter={onFilter} />
-        : <p role="status">{failed ? "Could not open the similarity map. We’ll try again."
+        : <p role="status">{!key ? "There are no photos to compare in this map area." : failed ? "Could not open the similarity map. We’ll try again."
           : result ? "Photos will appear here as 7book finds similarities." : "Opening the similarity map…"}</p>}
     </section>}
   </div>;

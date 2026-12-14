@@ -4,6 +4,7 @@ export function googleMapsFixture({
   latitude = -37.83,
   longitude = 144.98,
   overlays = false,
+  secondPlace = "",
 } = {}) {
   return `(() => {
 const maps = window.google.maps;
@@ -88,22 +89,31 @@ class Marker {
 class Place {
   constructor({ id }) { this.id = id; }
   async fetchFields() {
+    if (this.id === 'fixture-nimbo') return { place: { id: this.id, displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot } };
     if (this.id !== 'fixture-cafe') throw new Error('Unknown fixture place');
     window.googlePlaceResolved = (window.googlePlaceResolved || 0) + 1;
     return { place: { id: this.id, displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot } };
   }
+  static async searchNearby(input) {
+    window.googleNearbyRequest = input;
+    const second = ${JSON.stringify(secondPlace)};
+    return { places: [{ id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot },
+      ...(second ? [{ id: 'fixture-nearby', displayName: second, formattedAddress: '26 Fixture Walk', location: spot }] : [])] };
+  }
   static async searchByText(input) {
     window.googlePlaceQuery = input;
-    return { places: [{ id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot, attributions: [] }] };
+    return { places: [
+      ...(input.textQuery === 'Nimbo' ? [{ id: 'fixture-nimbo', displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot }] : []),
+      { id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot, attributions: [] }] };
   }
 }
 class Geocoder {
   async geocode(input) {
     window.googleGeocodeRequest = input;
-    return { results: [{ formatted_address: '24 Fixture Walk, Fixture Bay' }] };
+    return { results: [{ formatted_address: '24 Fixture Walk, Fixture Bay', place_id: 'fixture-address' }] };
   }
 }
-maps.importLibrary = async () => ({ Map, Marker, Place, Geocoder, LatLngBounds, Size,
+maps.importLibrary = async () => ({ Map, Marker, SearchNearbyRankPreference: { DISTANCE: "DISTANCE" }, Place, Geocoder, LatLngBounds, Size,
   OverlayView: ${overlays} ? OverlayView : undefined, LatLng: ${overlays} ? LatLng : undefined });
 resolve();
 })();`;

@@ -51,8 +51,8 @@ async function main() {
       [asset, rubric, editorialVersion, { score }]);
     }
     for (const [asset, latitude] of [[panorama, -38.31], [portrait, -38.3101], [square, -38.3102], [wide, -37.9]] as const) {
-      await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2", [project, asset,
-        { latitude, longitude: 144.93, placeLabel: asset === wide ? "Hill lookout" : "Coastal Coffee" }]);
+      await tx.query("UPDATE asset_metadata SET raw=raw||$2 WHERE asset=$1", [asset,
+        { "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.93 }]);
     }
     await tx.query(`UPDATE memory SET location='Coastal Coffee',location_confirmed=true,latitude=-38.31,longitude=144.93 WHERE id=$1`, [memories[0]]);
   });
@@ -66,7 +66,7 @@ async function main() {
   assert.deepEqual(pano.map(({ side }) => side), ["left", "right"]);
   const url = `${origin}/projects/${project}`;
   const bookUrl = (page: number) => `${url}?view=book&page=${page}#book-pages`;
-  const reviewUrl = url + "?view=review";
+  const reviewUrl = url + "?view=review&photo=" + full;
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -102,7 +102,7 @@ async function main() {
     assert.deepEqual(restored.overrides, {});
     await capture(desktop, "suggestion-undone-1440");
     await review.getByRole("button", { name: "Try another suggestion" }).click();
-    await review.getByRole("heading", { name: "Hill lookout" }).waitFor();
+    await review.getByRole("heading", { name: "-37.90000, 144.93000" }).waitFor();
     assert.equal(await references.count(), 1);
 
     for (const [name, number] of [["full-page", hero.number], ["facing-panorama", pano[0].number], ["mixed-collage", collage.number]] as const) {

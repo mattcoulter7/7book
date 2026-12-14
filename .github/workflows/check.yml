@@ -91,6 +91,7 @@ jobs:
           npm run start -- --hostname 127.0.0.1 --port 3001 > .local/v050-google.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
           node --import tsx evals/v050-google-maps.ts
+          node --import tsx evals/location-review.ts
           node --import tsx evals/audience-map-history.ts
           node --import tsx evals/v050-calendar.ts
       - uses: actions/upload-artifact@v4
@@ -103,6 +104,7 @@ jobs:
             .local/upload-batch-evidence/
             .local/v050-evidence/
             .local/review-and-spreads-evidence/
+            .local/location-review-evidence/
             .local/audience-map-history-evidence/
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png

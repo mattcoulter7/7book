@@ -239,19 +239,18 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
   const [googlePlace, setGooglePlace] = useState("");
   useEffect(() => {
     setGooglePlace("");
-    if (!memory.google_place_id) return;
+    const placeId = memory.google_place_id ?? (context.location ? null : context.googlePlaceId);
+    if (!placeId && (context.location || !context.place)) return;
     const abort = new AbortController();
     void (async () => {
-      const response = await fetch("/api/map", { signal: abort.signal });
-      if (!response.ok) return;
-      const { googleMapsBrowserKey } = await response.json();
-      if (!googleMapsBrowserKey || abort.signal.aborted) return;
-      const { googlePlaceLabel } = await import("../../google-place-map");
-      const label = await googlePlaceLabel(googleMapsBrowserKey, undefined, memory.google_place_id ?? undefined);
+      const { googleMapsKey, googlePlaceLabel } = await import("../../google-place-map");
+      const key = await googleMapsKey();
+      if (!key || abort.signal.aborted) return;
+      const label = await googlePlaceLabel(key, context.place ?? undefined, placeId ?? undefined);
       if (!abort.signal.aborted) setGooglePlace(label);
     })().catch(() => {});
     return () => abort.abort();
-  }, [memory.google_place_id]);
+  }, [memory.google_place_id, context.googlePlaceId, context.location, context.place?.latitude, context.place?.longitude]);
   async function save(fields: object) {
     const persist = (expected: number) => workspaceRequest(project, { type: "memory", memory: memory.id,
       input: { op: "story", fields: { revision: expected, ...fields } } });
@@ -275,7 +274,7 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
       <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
         <CalendarDays size={16} /> {context.day || "Pick a day"}</button>
       <button type="button" className="quiet chip" aria-expanded={panel === "place"} onClick={() => setPanel(panel === "place" ? null : "place")}>
-        <MapPin size={16} /> {googlePlace || context.location || (context.inferred ? "Place from photos" : memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
+        <MapPin size={16} /> {googlePlace || context.location || (context.place ? context.place.latitude.toFixed(4) + ", " + context.place.longitude.toFixed(4) : memory.location_confirmed ? "Place unknown" : "Pick a place")}</button>
       {googlePlace && <small translate="no">Google Maps</small>}
     </div>
     {panel === "date" && <form className="chip-panel" onSubmit={(event) => {

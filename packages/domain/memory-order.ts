@@ -21,6 +21,12 @@ type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
 export type MemoryPlace = Place & { name: string | null; photos: number; regions: string[] };
 
+export function independentLocation(raw: RawMetadata, overrides: RawMetadata) {
+  const corrections = raw["7book:Corrections"] as RawMetadata | undefined;
+  return !["latitude", "longitude", "placeLabel", "googlePlaceId"].some((field) =>
+    Object.hasOwn(overrides, field) || corrections && Object.hasOwn(corrections, field));
+}
+
 export function calendarApplies(raw: RawMetadata, overrides: RawMetadata, metadata: Evidence) {
   if (metadata.dateConflict || metadata.placeConflict || metadata.placeSource === "Your correction" || metadata.label) return false;
   if (!Object.keys(overrides).length) return true;
@@ -36,7 +42,7 @@ export function placeEvidence(photo: PlaceEvidence) {
     regions: calendar?.regions ?? [] } : null;
 }
 
-export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string) {
+export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string, independent = false) {
   const { rows } = await tx.query<{ memory: string; raw: RawMetadata | null; overrides: RawMetadata }>(`SELECT ma.memory,md.raw,pa.overrides
     FROM memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
     JOIN memory assigned ON assigned.id=ma.memory
@@ -44,7 +50,7 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string, t
     LEFT JOIN asset_metadata md ON md.asset=a.id
     WHERE ma.project=$1 AND NOT ma.excluded AND ($2::uuid IS NULL OR ma.memory=$2)
       AND ($3::uuid IS NULL OR assigned.trip=$3) ORDER BY ma.asset`, [project, memory ?? null, trip ?? null]);
-  return Map.groupBy(rows.map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
+  return Map.groupBy(rows.filter(({ raw, overrides }) => !independent || independentLocation(raw ?? {}, overrides)).map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
     ({ memory, ...normalizeMetadata(raw ?? {}, overrides) })), (row) => row.memory);
 }
 
@@ -124,13 +130,15 @@ export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[
   const nearbyLocation = inferred && places.length >= 2 && places.every(({ place }) => distanceKm(inferred, place) <= .2) ? inferred : null;
   const labels = [...new Set(evidence.flatMap(({ label, placeConflict }) => label && !placeConflict ? [label] : []))];
   const ranked = rankMemoryPlaces(evidence);
-  const mainVenue = ranked[0]?.name ? ranked[0] : undefined;
+  const mainVenue = ranked.find(({ name }) => name);
   const mode = ranked.length > 1 && ranked[0].photos > places.length / 2 ? ranked[0] : undefined;
   const primary = mainVenue ?? mode ?? inferred;
   const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true)
     : primary ? point(primary.latitude, primary.longitude, true) : null;
   const location = memory.location_confirmed ? memory.location : mainVenue?.name ?? (labels.length === 1 ? labels[0] : memory.location);
-  return { day, end, time, place, inferred: Boolean(inferred || mainVenue), location, nearbyLocation, places: ranked };
+  const venueIds = Map.groupBy(evidence.flatMap(({ googlePlaceId }) => googlePlaceId ? [googlePlaceId] : []), (id) => id);
+  const googlePlaceId = memory.location_confirmed ? null : [...venueIds].sort((a, b) => b[1].length - a[1].length)[0]?.[0] ?? null;
+  return { day, end, time, place, googlePlaceId, inferred: Boolean(inferred || mainVenue), location, nearbyLocation, places: ranked };
 }
 
 export function orderMemories<T extends MemoryPosition>(memories: T[], evidence: Map<string, PlaceEvidence[]>, order: MemoryOrder) {

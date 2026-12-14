@@ -71,7 +71,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
   const isPreview = memory.id === provisionalMemory;
   const count = memory.photos.filter((photo) => photo.position).length;
   const distance = showDistance ? memory.distance === null ? "Distance unknown" : distanceFormat.format(memory.distance) : "";
-  const context = [memory.day, memory.location || (memory.inferred ? "Place from photos" : ""), distance, photoTotal(memory.photos.length),
+  const context = [memory.day, memory.location, distance, photoTotal(memory.photos.length),
     memory.included ? "" : "Outside book"].filter(Boolean).join(" · ");
   const grouping = memory.grouping && memory.grouping !== memory.trip?.source ? groupingLabel[memory.grouping] : null;
   const Heading = memory.trip ? "h4" : "h3";

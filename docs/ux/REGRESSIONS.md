@@ -49,4 +49,7 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-043 | Background rotation could overwrite another edit | Check the source revision before applying. Show the edit in the photo history and verify it can be undone without dropping newer changes. |
 | UX-044 | An audience-selected cover missed a person | Use all selected people to filter the cover picker and verify the exported cover uses the same photo. An audience change grants no sharing access. |
 
+| UX-045 | Photos previously corrected from a suggestion became evidence for correcting other photos | Keep copied locations out of the reference pool. Show the actual proposed pin and strongest similar reference first. Verify whole-stack correction, Undo, unrelated book edits and the manual picker after dismissal in `evals/location-review.ts`. |
+| UX-046 | The similarity graph ignored the Google Maps viewport and both map panels overflowed the gallery | Open both maps together, pan across the bounds and verify the plotted photos match the gallery area at desktop and phone widths in `evals/location-review.ts`. |
+
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

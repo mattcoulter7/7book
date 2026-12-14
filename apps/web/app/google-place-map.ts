@@ -28,17 +28,62 @@ function configure(key: string) {
   }
 }
 
-export async function googlePlaceLabel(key: string, position?: Point, placeId?: string) {
-  configure(key);
-  if (placeId) {
-    const { Place } = await importLibrary("places");
-    const { place } = await new Place({ id: placeId }).fetchFields({ fields: ["displayName", "formattedAddress"] });
-    return place.displayName || place.formattedAddress || "";
-  }
-  if (!position) return "";
+let mapConfig: Promise<string | null> | undefined;
+export function googleMapsKey() {
+  return mapConfig ??= fetch("/api/map?config=1").then(async (response) => {
+    if (!response.ok) throw new Error("Map unavailable");
+    const { googleMapsBrowserKey } = await response.json();
+    return googleMapsBrowserKey ?? null;
+  }).catch((error) => { mapConfig = undefined; throw error; });
+}
+
+export type PlaceOption = { id: string; label: string; address: string; point: Point };
+const pendingLookups = new Map<string, Promise<PlaceOption[]>>();
+
+async function reversePlaces(position: Point): Promise<PlaceOption[]> {
   const { Geocoder } = await importLibrary("geocoding");
   const { results } = await new Geocoder().geocode({ location: coordinate(position), fulfillOnZeroResults: true });
-  return results[0]?.formatted_address ?? "";
+  return results.slice(0, 1).flatMap((result) => result.formatted_address ? [{
+    id: result.place_id, label: result.formatted_address, address: "", point: position,
+  }] : []);
+}
+
+export function googlePlaceOptions(key: string, { text, near, atPin }: { text?: string; near?: Point; atPin?: boolean }) {
+  configure(key);
+  const lookup = JSON.stringify([text, near, atPin]);
+  const current = pendingLookups.get(lookup);
+  if (current) return current;
+  const value = (async () => {
+    const option = (place: google.maps.places.Place): PlaceOption[] => place.id && place.displayName && place.location
+      ? [{ id: place.id, label: place.displayName, address: place.formattedAddress ?? "", point: point(place.location) }] : [];
+    if (text) {
+      const { Place } = await importLibrary("places");
+      const { places } = await Place.searchByText({ textQuery: text, maxResultCount: 6, fields: ["id", "displayName", "formattedAddress", "location"],
+        locationBias: near ? { center: coordinate(near), radius: atPin ? 1_000 : 25_000 } : undefined });
+      const matches = places.flatMap(option);
+      if (matches.length || !atPin) return matches;
+    }
+    if (!near) return [];
+    if (!atPin) return reversePlaces(near);
+    const [address, nearby] = await Promise.allSettled([reversePlaces(near), (async () => {
+      const { Place, SearchNearbyRankPreference } = await importLibrary("places");
+      const { places } = await Place.searchNearby({ fields: ["id", "displayName", "formattedAddress", "location"],
+        locationRestriction: { center: coordinate(near), radius: 30 }, rankPreference: SearchNearbyRankPreference.DISTANCE,
+        maxResultCount: 5 });
+      return places.flatMap(option);
+    })()]);
+    if (address.status === "rejected" && nearby.status === "rejected") throw address.reason;
+    const options = [...(nearby.status === "fulfilled" ? nearby.value : []), ...(address.status === "fulfilled" ? address.value : [])];
+    return [...new Map(options.map((place) => [place.id, place])).values()];
+  })().finally(() => pendingLookups.delete(lookup));
+  pendingLookups.set(lookup, value);
+  return value;
+}
+
+export async function googlePlaceLabel(key: string, position?: Point, placeId?: string) {
+  if (placeId) return (await googleVenue(key, placeId)).label;
+  if (!position) return "";
+  return (await googlePlaceOptions(key, { near: position }))[0]?.label ?? "";
 }
 
 async function readVenue(key: string, placeId: string) {
