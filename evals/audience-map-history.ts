@@ -22,12 +22,14 @@ async function capture(page: Page, name: string) {
 async function main() {
   await mkdir(evidence, { recursive: true });
   const { project, token, assets, memories } = await seed();
-  const [cover, northern, subject] = [assets[2], assets[3], assets[7]];
+  const [cover, northern, subject, standout] = [assets[2], assets[3], assets[7], assets[0]];
   const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
   await transaction(async (tx) => {
     await tx.query("UPDATE project_asset SET included=false WHERE project=$1 AND NOT asset=ANY($2::uuid[])", [project, assets.slice(0, 45)]);
     await tx.query("UPDATE project SET map=true WHERE id=$1", [project]);
     await tx.query("UPDATE memory SET location_confirmed=true,location='Fixture Google Café',latitude=-37.83,longitude=144.98 WHERE id=$1", [memories[0]]);
+    await tx.query(`UPDATE asset_metadata SET raw=raw||$2 WHERE asset IN (SELECT asset FROM memory_asset WHERE memory=$1)`,
+      [memories[0], { "ExifIFD:DateTimeOriginal": "2025:05:26 12:00:00" }]);
     for (const [asset, people, latitude] of [[cover, ["Matt Sample", "Kate Sample"], -37.83], [northern, ["Kate Sample"], -37.48]] as const) {
       await tx.query("UPDATE asset_metadata SET raw=raw||$2::jsonb WHERE asset=$1", [asset, {
         "7book:Sidecars": { fixture: { source: "Google Photos", people } },
@@ -35,10 +37,12 @@ async function main() {
       }]);
     }
     await tx.query("INSERT INTO photo_person_profile(owner,person,profile) VALUES ($1,'Matt Sample',$1)", [owner]);
-    await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
-      SELECT asset,'analysis',$2,storage_key,width,height,checksum FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [cover, lock.preprocessingVersion]);
-    await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
-      SELECT asset,$2,$3,checksum,'{"score":91}',0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [cover, rubric, editorialVersion]);
+    for (const [asset, score] of [[cover, 91], [standout, 84]] as const) {
+      await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+        SELECT asset,'analysis',$2,storage_key,width,height,checksum FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [asset, lock.preprocessingVersion]);
+      await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
+        SELECT asset,$2,$3,$4,0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [asset, rubric, editorialVersion, { score }]);
+    }
   });
   const path = origin + "/projects/" + project;
   const browser = await chromium.launch();
@@ -81,7 +85,10 @@ async function main() {
     await score.press("End");
     await page.getByText("No unpicked photos rated 100 or above.", { exact: true }).waitFor();
     await score.press("Home");
-    await waitForPhotoImage(page, ".standout-photos img");
+    const standoutImage = `.standout-photos img[src="/api/photos/${standout}/thumbnail"]`;
+    await page.locator(standoutImage).scrollIntoViewIfNeeded();
+    await waitForPhotoImage(page, standoutImage);
+    assert.equal(await page.locator(`.standout-photos img[src="/api/photos/${cover}/thumbnail"]`).count(), 0);
     await capture(page, "standout-score-1440");
 
     await page.goto(path + "?photo=" + subject);
