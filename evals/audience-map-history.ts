@@ -41,7 +41,7 @@ async function main() {
       await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
         SELECT asset,'analysis',$2,storage_key,width,height,checksum FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [asset, lock.preprocessingVersion]);
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
-        SELECT asset,$2,$3,$4,0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [asset, rubric, editorialVersion, { score }]);
+        SELECT asset,$2,$3,checksum,$4,0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [asset, rubric, editorialVersion, { score }]);
     }
   });
   const path = origin + "/projects/" + project;
