@@ -97,8 +97,10 @@ async function main() {
     await page.getByRole("button", { name: "Change capture place" }).tap();
     await page.getByText(`Calendar suggestion · ${cafe}`).waitFor();
     await page.screenshot({ path: `${evidence}/calendar-place-suggestion.png` });
+    const accepted = page.waitForResponse((response) => response.url().endsWith("/api/library") && response.request().method() === "POST");
     await page.getByRole("button", { name: "Use this place" }).tap();
-    await page.getByText(cafe, { exact: true }).waitFor();
+    assert.equal((await accepted).status(), 200);
+    await page.locator(".photo-caption").getByText(cafe).waitFor();
     await pool.query("UPDATE asset_metadata SET raw=raw||'{\"ExifIFD:DateTimeOriginal\":\"2025:06:02 12:00:00\"}'::jsonb WHERE asset=$1", [photos[0]]);
     assert.equal((await pool.query("SELECT 1 FROM google_calendar_photo_place WHERE asset=$1", [photos[0]])).rowCount, 0);
     disconnectDuringLookup = true;
@@ -108,7 +110,7 @@ async function main() {
     assert.equal(comparisons, 2);
     assert.equal((await pool.query("SELECT 1 FROM google_calendar_photo_place WHERE owner=$1", [owner])).rowCount, 0);
     await page.goto(origin + `/photos?photo=${photos[1]}`);
-    await page.getByText(cafe, { exact: true }).waitFor();
+    await page.locator(".photo-caption").getByText(cafe).waitFor();
     await page.goto(origin + "/connected-accounts");
     await page.getByRole("button", { name: "Connect Google Calendar", exact: true }).waitFor();
     console.log("Calendar consent, owner-bound state, encrypted credentials, timed venue matching, review and disconnect passed.");

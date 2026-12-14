@@ -35,7 +35,7 @@ async function claim() {
       ORDER BY created_at DESC LIMIT 1) vision ON true
     WHERE NOT c.needs_reconnect AND (prior.asset IS NULL OR prior.state='checking' AND prior.checked_at<now()-interval '5 minutes')
     AND NOT EXISTS (SELECT 1 FROM account_data_request r WHERE r.owner=c.owner AND r.kind='close' AND r.state='requested')
-    ORDER BY a.created_at DESC,a.id LIMIT 1
+    ORDER BY a.created_at DESC,a.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED
   ), reserved AS (
     INSERT INTO google_calendar_photo_place(asset,owner,connection,state,lease)
     SELECT asset,owner,connection,'checking',gen_random_uuid() FROM candidate
