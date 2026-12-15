@@ -170,7 +170,8 @@ async function main() {
     assert.deepEqual(await savedPlaces(), before);
     const book = await readBook(owner, project);
     const memoryPage = book?.scene.pages.find(({ memory }) => memory === first);
-    assert.ok(memoryPage?.text.some(({ text }) => text.includes(cafe) && text.includes("Kate’s 30th Birthday")));
+    assert.ok(memoryPage);
+    assert.ok(memoryPage.text.some(({ text }) => text.includes(cafe) && text.includes("Kate’s 30th Birthday")));
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/projects/${project}?view=book&page=${memoryPage.number}#book-pages`);
     await page.getByText(/Kate’s 30th Birthday.*Fixture Coffee/).first().waitFor();
