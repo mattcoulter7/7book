@@ -530,13 +530,14 @@ export async function processAutomaticSuggestions(signal: AbortSignal) {
     considered.add(card.asset);
     const lookup = card.change.kind === "place" ? card.change.lookup : undefined;
     const resolved = type === "gps" && lookup?.near ? await resolvePhotoPlace(lookup.near, signal, true) : null;
-    if (type === "gps" && !resolved?.specific) continue;
+    if (type === "gps" && (!resolved?.specific || usesGeoapify() && card.rejectedVenues?.length)) continue;
     await transaction(async (tx) => {
       await lockProject(tx, owner, project);
       const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type=$2 AND enabled", [project, type]);
       if (!enabled.rowCount) return;
       const fresh = (await candidates(tx, owner, project, card.asset)).find(eligible);
-      if (!fresh || fresh.key !== card.key || fresh.guard !== card.guard) return;
+      if (!fresh || fresh.key !== card.key || fresh.guard !== card.guard
+        || type === "gps" && usesGeoapify() && fresh.rejectedVenues?.length) return;
       const fields = fresh.change.kind === "place" ? { ...fresh.change.value,
         placeLabel: resolved?.name ?? fresh.change.value.placeLabel } : fresh.change.kind === "date" ? fresh.change.value : null;
       if (fields) await correctPhotos(tx, owner, { op: "correct", project, assets: fresh.targets, fields },
