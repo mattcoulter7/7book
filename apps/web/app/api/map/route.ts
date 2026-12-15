@@ -45,7 +45,7 @@ export async function GET(request: Request) {
       const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
       if (!coordinate) return Response.json(null, { headers });
       const match = await resolvePhotoPlace(coordinate, request.signal, placeProvider === "geoapify");
-      return Response.json(match ? { ...coordinate, placeLabel: match.name } : null, { headers });
+      return Response.json(match ? { ...coordinate, placeLabel: match.name, ...("placeDetails" in match ? { placeDetails: match.placeDetails } : {}) } : null, { headers });
     }
   } catch (error) {
     if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status, headers });

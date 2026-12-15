@@ -10,6 +10,7 @@ export type GooglePlace = {
   name: string; address: string | null; location: google.maps.LatLng | google.maps.LatLngLiteral; viewport: google.maps.LatLngBounds | google.maps.LatLngBoundsLiteral | null;
   attributions: google.maps.places.Attribution[];
   source?: "geoapify"; boundary?: SearchBoundary;
+  regions?: string[];
 };
 const coordinate = (value: Point): google.maps.LatLngLiteral => ({ lat: value.latitude, lng: value.longitude });
 export const placePoint = (value: GooglePlace["location"]): Point => ({
@@ -50,7 +51,7 @@ export async function googleMapsKey() {
   return config.placeProvider === "geoapify" ? null : config.googleMapsBrowserKey ?? null;
 }
 
-type IndependentPlace = Point & { placeLabel: string; detail?: string; specific?: boolean; boundary?: SearchBoundary; source?: "geoapify" };
+type IndependentPlace = Point & { placeLabel: string; detail?: string; specific?: boolean; boundary?: SearchBoundary; source?: "geoapify"; regions?: string[] };
 
 async function serverPlaces(params: URLSearchParams, signal?: AbortSignal): Promise<IndependentPlace[]> {
   const response = await fetch("/api/map?" + params, { signal, cache: "no-store" });
@@ -155,7 +156,7 @@ export async function searchWorldwidePlaces(key: string | null, text: string, ne
     if (near) { params.set("lat", String(near.latitude)); params.set("lon", String(near.longitude)); }
     return (await serverPlaces(params, signal)).map((entry): GooglePlace => {
       const bounds = entry.boundary?.bounds;
-      return { name: entry.placeLabel, address: entry.detail ?? null, location: coordinate(entry), source: entry.source,
+      return { name: entry.placeLabel, address: entry.detail ?? null, location: coordinate(entry), source: entry.source, regions: entry.regions,
         viewport: bounds ? { south: bounds[0], north: bounds[1], west: bounds[2], east: bounds[3] } : null, boundary: entry.boundary, attributions: [] };
     });
   }

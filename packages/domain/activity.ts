@@ -3,6 +3,7 @@ import { pool } from "@7book/db";
 const stageLabels: Record<string, string> = { complete: "Saving photos", prepare: "Finding dates and making previews",
   vision: "Looking at photos", embedding: "Finding similar shots", orientation: "Rotating photo upright",
   group: "Finding memories", story: "Naming memories", suggest: "Choosing the best shots",
+  review_places: "Finding places for photos", review_apply: "Applying automatic suggestions", review_undo: "Undoing automatic changes",
   export: "Making your book", credit: "Waiting for credits" };
 
 let throughput: { until: number; result: Promise<number> } | undefined;
@@ -64,6 +65,12 @@ export async function readActivity(owner: string, project?: string) {
       p.archived_at IS NULL,false,false,false,NULL,NULL,false
       FROM export_job e JOIN project p ON p.id=e.project WHERE e.owner=$1 AND e.expires_at>now() AND ($2::uuid IS NULL OR e.project=$2)
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
+    UNION ALL SELECT r.id,r.kind,CASE WHEN r.remaining>0 THEN 'running' ELSE 'done' END,0,r.started_at,
+      CASE WHEN r.remaining=0 THEN r.updated_at END,NULL,r.updated_at,NULL,
+      p.title||CASE WHEN r.remaining>0 THEN ' · '||r.remaining||' remaining' ELSE '' END,NULL,p.id::text,NULL,r.started_at,
+      NULL,NULL,NULL,true,false,false,false,NULL,NULL,false
+      FROM photo_review_activity r JOIN project p ON p.id=r.project WHERE p.owner=$1 AND p.archived_at IS NULL
+      AND ($2::uuid IS NULL OR p.id=$2) AND (r.remaining>0 OR r.updated_at>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
       WHERE state IN ('pending','running','blocked','credit')) AS current_total
     FROM activity ORDER BY CASE WHEN review_batch IS NOT NULL THEN -1 ELSE CASE state WHEN 'running' THEN 0 WHEN 'pending' THEN 1 WHEN 'credit' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END END,
@@ -87,6 +94,7 @@ export async function readActivity(owner: string, project?: string) {
       : row.asset && row.asset_ready ? { href: `/photos?photo=${row.asset}`, label: "Open photo" }
       : row.project && row.can_open_book ? row.memory ? { href: `/projects/${row.project}?view=memories&memory=${row.memory}`, label: "Open memory" }
         : row.kind === "export" ? { href: `/projects/${row.project}?view=book#export`, label: "Open export" }
+          : row.kind.startsWith("review_") ? { href: `/projects/${row.project}?view=review`, label: "Open Action required" }
           : { href: `/projects/${row.project}`, label: "Open book" }
       : row.archive_book ? { href: "/photos", label: "Open photos" } : null,
     batchStarted: row.batch_started, batchBook: row.batch_book,
@@ -102,7 +110,7 @@ export async function readActivity(owner: string, project?: string) {
 }
 
 export async function activityCursor(owner: string, after: string) {
-  const { rows } = await pool.query<{ id: string }>(`SELECT id::text FROM workflow_transition
-    WHERE owner=$1 AND id>$2::bigint ORDER BY id LIMIT 100`, [owner, after]);
-  return rows.at(-1)?.id ?? after;
+  const { rows: [next] } = await pool.query<{ id: string | null }>(`SELECT max(id)::text AS id FROM workflow_transition
+    WHERE owner=$1 AND id>$2::bigint`, [owner, after]);
+  return next.id ?? after;
 }

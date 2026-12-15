@@ -173,7 +173,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   useEffect(() => {
     setGooglePlace(undefined);
     const placeId = metadata?.googlePlaceId;
-    if (collaborator || !placeId) return;
+    if (collaborator || !placeId || metadata?.label) return;
     const abort = new AbortController();
     void (async () => {
       const { googleMapsKey, googleVenue } = await import("./google-place-map");
@@ -433,8 +433,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <PlacePicker savedVenue={venue} focusSearch={manualPlace}
             initial={!manualPlace && detail?.nearby ? { ...detail.nearby, fromReference: true }
               : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place,
+                placeDetails: metadata.venuePoint ? { ...metadata.venuePoint, regions: metadata.placeRegions } : undefined,
                 fromReference: metadata.placeEvidence === "reference" }}
-          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null,
+          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
             ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
               : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
                 : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} /></fieldset>}

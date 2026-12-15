@@ -481,6 +481,8 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .review-references { display: flex; flex-wrap: wrap; gap: 8px; }
 .review-references > button { padding: 0; overflow: hidden; }
 .review-references .review-evidence { display: block; }
+.review-place-choices { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
+.review-place-choices li { display: grid; min-width: 0; gap: 6px; border: 1px solid var(--border); padding: 10px; border-radius: 8px; overflow-wrap: anywhere; }
 .review-feedback { margin-block: 0 12px; }
 .review-replacement > :not(summary) { margin-top: 6px; }
 .review-replacement > input { display: block; width: 100%; min-width: 0; }

@@ -570,7 +570,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <label>End day (optional)<input name="end" type="date" /></label>
         <button disabled={busy}>Save dates</button></form>}
       {action === "place" && <PlacePicker focusSearch save={(value) => void apply("correct", { fields: {
-        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null,
+        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null,
+        googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
       } })} />}
       {actionError && <p role="alert">{actionError}</p>}
       <button className="quiet" disabled={busy} onClick={closeAction}>Cancel</button>

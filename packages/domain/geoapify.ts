@@ -55,7 +55,12 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
   const target = operation === "nearby" ? "/v2/places" : "/v1/geocode/" + operation;
   const query = new URLSearchParams(params);
   query.sort();
-  const key = createHash("sha256").update("v1:" + target + "?" + query).digest("hex");
+  const queryKey = new URLSearchParams(query);
+  const text = query.get("text");
+  if (text) queryKey.set("text", text.toLowerCase().replace(/\s+/gu, " "));
+  const key = createHash("sha256").update("v1:" + target + "?" + queryKey).digest("hex");
+  const legacyKey = queryKey.toString() === query.toString() ? key
+    : createHash("sha256").update("v1:" + target + "?" + query).digest("hex");
   const url = new URL(target, "https://api.geoapify.com");
   query.set("apiKey", apiKey);
   url.search = query.toString();
@@ -66,8 +71,14 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
     await client.query("SELECT pg_advisory_lock(hashtextextended($1,0))", ["geoapify:" + key]);
     locked = true;
     signal?.throwIfAborted();
-    const known = await client.query<{ result: Match[] }>("SELECT result FROM geoapify_cache WHERE key=$1 AND expires_at>now()", [key]);
-    if (known.rows[0]) return known.rows[0].result;
+    const { rows: [known] } = await client.query<{ key: string; result: Match[] }>(
+      "SELECT key,result FROM geoapify_cache WHERE key IN ($1,$2) AND expires_at>now() ORDER BY (key=$1) DESC LIMIT 1", [key, legacyKey]);
+    if (known) {
+      if (known.key !== key) await client.query(`INSERT INTO geoapify_cache(key,result,expires_at)
+        SELECT $1,result,expires_at FROM geoapify_cache WHERE key=$2
+        ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, known.key]);
+      return known.result;
+    }
     let reserved = false;
     for (let attempt = 0; attempt < 5; attempt++) {
       const updated = await client.query(`INSERT INTO geoapify_usage(day,credits) VALUES ((now() AT TIME ZONE 'UTC')::date,1)

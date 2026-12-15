@@ -109,6 +109,15 @@ jobs:
           node --import tsx evals/trips-places.ts
           node --import tsx evals/audience-map-history.ts
           node --import tsx evals/v050-calendar.ts
+      - name: Check saved places and location conflicts
+        env:
+          APP_ORIGIN: http://127.0.0.1:3002
+          MAP_PLACE_PROVIDER: geoapify
+          GEOAPIFY_API_KEY: fixture-place-review
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3002 > .local/place-conflict-next.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3002/ > /dev/null
+          node --import tsx evals/place-conflicts.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -129,5 +138,6 @@ jobs:
             .local/workspace-evidence/
             .local/processing-review-evidence/
             .local/trips-places-evidence/
+            .local/place-conflict-evidence/
           include-hidden-files: true
           retention-days: 7

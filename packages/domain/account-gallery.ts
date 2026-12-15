@@ -4,6 +4,7 @@ import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, parseCapture, type RawMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
+import { savedPlace } from "@7book/contracts/saved-place";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lock } from "@7book/ai";
@@ -204,6 +205,7 @@ export const galleryAction = z.discriminatedUnion("op", [
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
+    placeDetails: savedPlace.optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
   }).refine((value) => [value.day, value.dateRange, value.capture].filter(Boolean).length <= 1 && Object.keys(value).length > 0
     && (value.latitude === undefined) === (value.longitude === undefined)
@@ -269,7 +271,15 @@ export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, 
   const { day, dateRange, capture, ...place } = data.fields;
   const placeFields = Object.keys(place).length ? { ...place, placeEvidence: evidence || data.fromReference ? "reference" : "confirmed" } : {};
   const applied = day || dateRange || capture ? { ...placeFields, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : placeFields;
-  const photos = current.map(({ asset, value }) => ({ asset, before: value, after: { ...value, ...applied } }));
+  const photos = current.map(({ asset, value }) => {
+    const after: Correction = { ...value, ...applied };
+    if (Object.keys(place).length) {
+      if (!place.placeDetails) delete after.placeDetails;
+      if (suggestion?.automatic) after.automaticPlaceSource = suggestion.type;
+      else delete after.automaticPlaceSource;
+    }
+    return { asset, before: value, after };
+  });
   await writePhotoCorrections(tx, owner, project, photos);
   const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos,suggestion_type,automatic) VALUES ($1,$2,$3,$4,$5) RETURNING id",
     [owner, project, JSON.stringify(photos), suggestion?.type ?? null, suggestion?.automatic ?? false]);
@@ -343,7 +353,7 @@ export async function undoPhotoCorrection(tx: Tx, owner: string, change: string,
     CROSS JOIN LATERAL jsonb_object_keys(item.before||item.after) field
     WHERE prior.id=$1 AND NOT item.asset=ANY(later.undone_assets)
       AND (item.before->field IS DISTINCT FROM item.after->field OR
-        later.suggestion_type IN ('gps','calendar','place') AND field=ANY(ARRAY['latitude','longitude','placeLabel','placeEvidence','googlePlaceId'])
+        later.suggestion_type IN ('gps','calendar','place','text','similar','version','memory') AND field=ANY(ARRAY['latitude','longitude','placeLabel','placeDetails','placeEvidence','googlePlaceId','automaticPlaceSource'])
         OR later.suggestion_type='date' AND field=ANY(ARRAY['day','capture','dateRange']))`, [change])).rows : [];
   const protectedByAsset = Map.groupBy(protectedFields, ({ asset }) => asset);
   const values = new Map(current.map(({ asset, value }) => [asset, value]));

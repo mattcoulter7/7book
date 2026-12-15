@@ -11,6 +11,7 @@ import { renderContactCard } from "./contact-card";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, takeHostedUsage } from "./credits";
 import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
+import { usesGeoapify } from "./geoapify";
 import { takeHostedProviderBudget } from "./hosted-processing";
 
 export const storyAction = z.discriminatedUnion("op", [
@@ -97,10 +98,12 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
       location: metadata.placeConflict ? null : metadata.label };
   });
   const thumbnails = rows.map((photo) => photo.thumbnail);
+  const namedPlace = evidence.places.find(({ name }) => name);
+  const savedName = namedPlace?.name ?? evidence.destinations.find(({ name }) => name)?.name;
   const input = { promptVersion: 5, automatic, project: record.book, title: record.title, existingStory: "",
     dates: [evidence.day, evidence.end !== evidence.day ? evidence.end : null].filter(Boolean).join(" to ") || null,
     location: evidence.location || null, place: evidence.place, confirmedPlace: record.location_confirmed && Boolean(evidence.location),
-    leadingVenue: evidence.places[0]?.name ? { name: evidence.places[0].name, regions: evidence.places[0].regions } : null,
+    leadingVenue: savedName ? { name: savedName, regions: namedPlace?.regions ?? [] } : null,
     photos, thumbnails: thumbnails.every(Boolean) ? thumbnails : [], personalContext: context };
   await tx.query("UPDATE memory_story_draft SET state='cancelled' WHERE memory=$1 AND state='pending'", [record.id]);
   await tx.query("UPDATE memory SET automatic_title_attempted=true WHERE id=$1", [record.id]);
@@ -167,7 +170,8 @@ export async function runStory(task: IngestionTask) {
       title = record.input.leadingVenue.name;
       regions = record.input.leadingVenue.regions;
     }
-    else if (coordinate) {
+    else if (usesGeoapify() && record.input.location) title = record.input.location;
+    else if (coordinate && !usesGeoapify()) {
       resolved = await resolvePhotoPlace(coordinate, cancelled.signal, true);
       regions = resolved?.regions ?? [];
       const findVenue = async (name: string) => {

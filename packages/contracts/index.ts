@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { savedPlace } from "./saved-place";
 
 export class BookError extends Error {
   constructor(public code: string, message: string, public status = 400, public details?: unknown) {
@@ -31,6 +32,7 @@ export const memoryInput = z.object({
   description: bounded(600).optional(),
   location: bounded(100).optional(),
   googlePlaceId: z.string().min(1).max(512).nullable().optional(),
+  placeDetails: savedPlace.optional(),
   locationConfirmed: z.boolean().optional(),
   applyPlaceToPhotos: z.boolean().optional(),
   coordinates: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).nullable().optional(),

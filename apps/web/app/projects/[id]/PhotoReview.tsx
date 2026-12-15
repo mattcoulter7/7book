@@ -16,8 +16,10 @@ type Review = Awaited<ReturnType<typeof photoReview>>;
 type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
-const typeLabels = { gps: "Place from camera pin", calendar: "Google Calendar", place: "Other place suggestions",
-  date: "Capture date or time", rotation: "Rotation", move: "Memory move", exception: "Photo issues" };
+const typeLabels = { gps: "Place from camera pin", text: "Place from text in the photo", similar: "Place from a similar photo",
+  version: "Place from another version", memory: "Place from this memory", place: "Place from a nearby photo",
+  calendar: "Google Calendar", date: "Capture date or time", rotation: "Rotation", move: "Memory move",
+  placeConflict: "Conflicting places", exception: "Photo issues" };
 type Filter = ReviewCard["type"] | "";
 const identity = (card?: ReviewCard) => card ? card.asset + ":" + card.key : "";
 const queueIndex = (queue: ReviewCard[], card?: ReviewCard) => {
@@ -178,7 +180,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     setDetails({ asset, panel: panel ?? (asset === card?.asset ? "info" : undefined) });
   }
 
-  async function advance(decision?: "apply" | "dismiss" | "skip" | "undo", restart = false, keepFocus = false, picked = onlyPicked, rejectVenue?: string, type = filter) {
+  async function advance(decision?: "apply" | "dismiss" | "skip" | "undo", restart = false, keepFocus = false, picked = onlyPicked,
+    rejectVenue?: string, type = filter, selectedPlace?: NonNullable<ReviewCard["choices"]>[number]) {
     if (active.current) return;
     if (decision === "skip") {
       const next = review.queue[currentIndex + 1];
@@ -201,10 +204,10 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       if (type) query.set("suggestion", type);
       let next: Review | undefined;
       if (card && (decision === "apply" || decision === "dismiss")) {
-        const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key,
-          revision: review.revision, guard: card.guard, rejectVenue,
+        const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: selectedPlace?.key ?? card.key,
+          revision: review.revision, guard: selectedPlace?.guard ?? card.guard, rejectVenue, conflictKey: selectedPlace ? card.key : undefined,
           navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, printOnly, type: type || undefined },
-          venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point, source: option.source } : undefined } });
+          venue: selectedPlace?.venue ?? (decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point, source: option.source } : undefined) } });
         if (rejectVenue && matched) {
           setPlaces({ ...matched, index: matched.index + 1 });
           return;
@@ -306,7 +309,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         </option>)}
       </select></label>
       {!focus && <details><summary>Automatic suggestions</summary>
-        <p>The worker applies enabled suggestions as it checks your photos. Rotations of photos shared with another book stay in review.</p>
+        <p>Enabled changes are applied as your photos are checked. Conflicting places and rotations of photos in multiple books stay in review.</p>
         {(review.settings ?? []).map(({ type, enabled, applied }) => <div key={type}>
           <label><input type="checkbox" checked={enabled} disabled={busy || Boolean(undoType)} onChange={(event) => {
             if (!event.target.checked && applied) setUndoType(type);
@@ -343,7 +346,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           }} /> : <ImageOff size={36} />}
       </button>
       <div className="review-choice">
-        {!printOnly && <small>{typeLabels[card.type]}</small>}
+        {!printOnly && card.type !== "placeConflict" && <small>{typeLabels[card.type]}</small>}
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
         {label && (option?.source === "geoapify" ? <GeoapifyAttribution />
           : <small className="google-place-attribution" translate="no">Google Maps</small>)}
@@ -364,6 +367,22 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           ? date.format(new Date(card.change.value.day + "T12:00:00Z"))
           : time.format(new Date(card.change.value.capture.replace(" ", "T").slice(0, 19) + "Z"))}</strong>}
         <p>{card.evidence}</p>
+        {card.choices && <>
+          <ul className="review-place-choices">
+            {card.choices.map((choice) => <li key={choice.key}>
+              <strong>{choice.label}</strong>
+              <small>{typeLabels[choice.type]}</small>
+              <p>{choice.evidence}</p>
+              <div className="photo-actions">
+                <button type="button" disabled={busy} onClick={() => void advance("apply", true, false, onlyPicked, undefined, filter, choice)}
+                  aria-label={`Use ${choice.label} (${typeLabels[choice.type]})`}>Use this place</button>
+                {choice.point && <a href={`https://www.google.com/maps/search/?api=1&query=${choice.point.latitude},${choice.point.longitude}`}
+                  target="_blank" rel="noreferrer" aria-label={`Check ${choice.label} on Google Maps`}>Check on map</a>}
+              </div>
+            </li>)}
+          </ul>
+          {card.choices.some(({ venue }) => venue?.source === "geoapify") && <GeoapifyAttribution />}
+        </>}
         {card.change.kind === "move" && <Link href={`/projects/${project}?view=memories&memory=${card.change.value.memory}`}
           target="_blank" rel="noreferrer">View destination memory <small>(opens in a new tab)</small></Link>}
         {printOnly && (card.repairable && card.memory
@@ -375,7 +394,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         </div>}
         <div className="photo-actions">
           {card.change.kind === "exception"
-            ? card.title === "Place unknown" || card.title === "Photo locations disagree"
+            ? card.type === "placeConflict" || card.title === "Place unknown" || card.title === "Photo locations disagree"
               ? <button type="button" onClick={(event) => open(card.asset, event.currentTarget, "place")}>Pick a place</button>
               : <button type="button" onClick={(event) => open(card.asset, event.currentTarget)}>Open photo</button>
             : (!lookup || option?.id) && <button type="button" disabled={busy} onClick={() => void advance("apply")}>Apply suggestion</button>}

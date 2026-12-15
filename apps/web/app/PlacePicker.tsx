@@ -3,9 +3,10 @@
 import { GeoapifyAttribution } from "./GeoapifyAttribution";
 import { useEffect, useId, useRef, useState } from "react";
 import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
+import type { SavedPlace } from "@7book/contracts/saved-place";
 import { placePoint as resultPoint, searchWorldwidePlaces, type GooglePlace, type openGooglePlaceMap } from "./google-place-map";
 
-type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean; resolvePin?: Point };
+type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean; resolvePin?: Point; placeDetails?: SavedPlace };
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
@@ -16,6 +17,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const [chosen, setChosen] = useState<Point | null>(savedVenue?.point ?? existingPoint(initial));
   const [label, setLabel] = useState(initial?.placeLabel ?? "");
   const [placePoint, setPlacePoint] = useState<Point | null>(existingPoint(initial));
+  const [placeDetails, setPlaceDetails] = useState(initial?.placeDetails);
   const [address, setAddress] = useState("");
   const [placeId, setPlaceId] = useState(initial?.googlePlaceId ?? null);
   const [credit, setCredit] = useState<GooglePlace["attributions"]>([]);
@@ -54,6 +56,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setAddress(google.status === "fulfilled" ? google.value ?? "" : "");
     if (independent.status === "fulfilled" && independent.value?.placeLabel) {
       setLabel((current) => current || independent.value.placeLabel);
+      setPlaceDetails(independent.value.placeDetails);
     }
     setLookingUp(false);
   }
@@ -74,7 +77,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         const target = container.current;
         if (!data.googleMapsBrowserKey || !target) throw new Error();
         const { googleVenue, openGooglePlaceMap } = await import("./google-place-map");
-        const venue = savedVenue ?? (initial?.googlePlaceId && data.placeProvider !== "geoapify"
+        const venue = savedVenue ?? (initial?.googlePlaceId && !initial.placeLabel && data.placeProvider !== "geoapify"
           ? await googleVenue(data.googleMapsBrowserKey, initial.googlePlaceId).catch(() => null) : null);
         signal.throwIfAborted();
         if (venue?.point) {
@@ -87,7 +90,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
           start.current ? 15 : 9, (position) => {
             fromReference.current = false;
             search.current++;
-            setResults([]); setSearchStatus(""); setLabel(""); setAddress(""); setPlaceId(null); setCredit([]); setBoundary(undefined);
+            setResults([]); setSearchStatus(""); setLabel(""); setAddress(""); setPlaceId(null); setPlaceDetails(undefined); setCredit([]); setBoundary(undefined);
             setChosen(position); setPlacePoint(position);
             void namePin(position);
           }, unavailable, signal);
@@ -96,7 +99,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         map.current.mark(existingPin.current);
         setReady(true);
         if (initial?.googlePlaceId) setAddress(venue?.label || initial.placeLabel);
-        else if (existingPin.current) void namePin(existingPin.current);
+        else if (existingPin.current && !initial?.placeLabel) void namePin(existingPin.current);
       } catch {
         if (!abort.signal.aborted) unavailable();
       }
@@ -124,6 +127,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setSearchStatus("");
     setAddress([item.name, item.address].filter(Boolean).join(" · "));
     setPlaceId(item.id ?? null);
+    setPlaceDetails(undefined);
     setCredit(item.attributions);
     const typedName = query.trim().normalize("NFC").toLocaleLowerCase() === item.name.normalize("NFC").toLocaleLowerCase() ? query.trim() : "";
     setLabel(item.id && item.id === initial?.googlePlaceId ? initial.placeLabel || typedName : typedName);
@@ -136,6 +140,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     if (item.source === "geoapify") {
       setLabel(item.name);
       setPlacePoint(position);
+      setPlaceDetails({ ...position, regions: item.regions });
       setBoundary(item.boundary);
       return;
     }
@@ -239,7 +244,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
       }}>Search the visible map</button>}
     </div> : <div className="photo-actions">
       <button type="button" disabled={lookingUp || (purpose ? !placePoint : !placePoint && !placeId && !label.trim())}
-        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, fromReference: fromReference.current,
+        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, placeDetails, fromReference: fromReference.current,
           resolvePin: !purpose && initial && !initial.placeLabel && !initial.googlePlaceId && !initial.fromReference && chosen
             && initial.latitude === chosen.latitude && initial.longitude === chosen.longitude ? chosen : undefined })}>{purpose ? "Sort by distance" : "Use this place"}</button>
       {!purpose && (initial?.placeLabel || initial?.googlePlaceId || existingPoint(initial)) && <button type="button" className="quiet"

@@ -111,6 +111,7 @@ export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retr
     if (!place) return null;
     const specific = place.specific && distanceKm(point, place) <= .05;
     return { name: specific ? place.placeLabel : place.locality ?? place.placeLabel, locality: place.locality ?? place.placeLabel,
+      placeDetails: { ...(specific ? { latitude: place.latitude, longitude: place.longitude } : point), regions: place.regions },
       specific, address: place.detail ?? null, regions: place.regions };
   }
   const url = geocoder("reverse");
