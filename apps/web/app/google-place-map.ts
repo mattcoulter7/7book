@@ -1,4 +1,5 @@
 import { importLibrary, setOptions } from "@googlemaps/js-api-loader";
+import { distanceKm } from "@7book/clustering";
 import { isAddressLabel } from "@7book/contracts/place-label";
 
 export type Point = { latitude: number; longitude: number };
@@ -38,10 +39,26 @@ export function googleMapsKey() {
   }).catch((error) => { mapConfig = undefined; throw error; });
 }
 
-export type PlaceOption = { id: string; label: string; address: string; point: Point };
+export type PlaceOption = { id: string; label: string; address: string; point: Point; cameraDistanceMeters?: number };
 const pendingLookups = new Map<string, Promise<PlaceOption[]>>();
 const genericPlaceTypes = new Set(["street_address", "route", "premise", "subpremise", "plus_code", "intersection", "locality",
   "political", "postal_code", "neighborhood", "country", "geocode"]);
+const namedPlaceTypes = new Set(["establishment", "point_of_interest", "landmark", "natural_feature", "tourist_attraction",
+  "beach", "island", "lake", "mountain_peak", "nature_preserve", "river", "scenic_spot", "woods", "hiking_area", "park", "national_park"]);
+
+function rankWiderPlaces(places: PlaceOption[], camera: Point) {
+  const name = (label: string) => label.normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+  const matches = places.map((place) => ({ ...place, cameraDistanceMeters: distanceKm(camera, place.point) * 1000 }));
+  const distances = new Map(matches.map((place) => [name(place.label), place.cameraDistanceMeters] as const));
+  function rank(place: typeof matches[number]) {
+    const label = name(place.label);
+    const destination = label.replace(/[\s,–—-]+(?:trail[\s-]*head|trail entrance|car[\s-]*park|parking(?: lot)?)$/u, "");
+    // Keep access points available after their named destination when both are nearby.
+    const destinationDistance = destination !== label ? distances.get(destination) : undefined;
+    return destinationDistance === undefined ? place.cameraDistanceMeters : Math.max(place.cameraDistanceMeters, destinationDistance + 1);
+  }
+  return matches.toSorted((a, b) => rank(a) - rank(b));
+}
 
 async function reversePlaces(position: Point): Promise<PlaceOption[]> {
   const { Geocoder } = await importLibrary("geocoding");
@@ -61,7 +78,7 @@ export function googlePlaceOptions(key: string, { text, near, atPin }: { text?: 
     const option = (place: google.maps.places.Place): PlaceOption[] => {
       if (!place.id || !place.displayName || !place.location || isAddressLabel(place.displayName, place.formattedAddress)
         || place.primaryType && genericPlaceTypes.has(place.primaryType)
-        || !place.types?.some((type) => type === "establishment" || type === "point_of_interest")) return [];
+        || !place.types?.some((type) => namedPlaceTypes.has(type))) return [];
       return [{ id: place.id, label: place.displayName, address: place.formattedAddress ?? "", point: point(place.location) }];
     };
     if (text) {
@@ -74,10 +91,15 @@ export function googlePlaceOptions(key: string, { text, near, atPin }: { text?: 
     if (!near) return [];
     if (!atPin) return reversePlaces(near);
     const { Place, SearchNearbyRankPreference } = await importLibrary("places");
-    const { places } = await Place.searchNearby({ fields,
-      locationRestriction: { center: coordinate(near), radius: 35 }, rankPreference: SearchNearbyRankPreference.DISTANCE,
-      maxResultCount: 8 });
-    return places.flatMap(option);
+    const center = coordinate(near);
+    async function nearby(radius: number) {
+      const { places } = await Place.searchNearby({ fields,
+        locationRestriction: { center, radius }, rankPreference: SearchNearbyRankPreference.DISTANCE,
+        maxResultCount: 8 });
+      return places.flatMap(option);
+    }
+    const close = await nearby(35);
+    return close.length ? close : rankWiderPlaces(await nearby(250), near);
   })().finally(() => pendingLookups.delete(lookup));
   pendingLookups.set(lookup, value);
   return value;

@@ -14,6 +14,7 @@ export function googleMapsFixture({
   longitude = 144.98,
   overlays = false,
   secondPlace = "",
+  nearby = undefined as { longitude: number; minRadius: number; places: { id: string; label: string; latitude: number; longitude: number; types: string[] }[] } | undefined,
   venueDetails = {} as Record<string, { label: string; address: string; latitude: number; longitude: number; canonical?: string }>,
 } = {}) {
   return `(() => {
@@ -112,6 +113,14 @@ class Place {
   }
   static async searchNearby(input) {
     window.googleNearbyRequest = input;
+    const nearby = ${JSON.stringify(nearby)};
+    if (nearby && input.locationRestriction.center.lng === nearby.longitude) {
+      (window.googleNearbyRadii ??= []).push(input.locationRestriction.radius);
+      return { places: input.locationRestriction.radius < nearby.minRadius ? [] : nearby.places.map((place) => ({
+        id: place.id, displayName: place.label, primaryType: place.types[0], types: place.types,
+        location: { lat: () => place.latitude, lng: () => place.longitude },
+      })) };
+    }
     const second = ${JSON.stringify(secondPlace)};
     return { places: [{ id: 'fixture-address', displayName: '24 Fixture Walk', formattedAddress: '24 Fixture Walk, Fixture Bay',
         location: spot, types: ['street_address'], primaryType: 'street_address' },

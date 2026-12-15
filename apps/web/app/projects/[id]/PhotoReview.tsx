@@ -291,8 +291,9 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         {label && <small className="google-place-attribution" translate="no">Google Maps</small>}
         {option?.address && option.address !== option.label && <p>{option.address}</p>}
         {map && <div className="review-place-pin">
-          <a href={map} target="_blank" rel="noreferrer">Check pin on Google Maps</a>
+          <a href={map} target="_blank" rel="noreferrer">{option?.cameraDistanceMeters === undefined ? "Check pin on Google Maps" : "View suggested place on Google Maps"}</a>
         </div>}
+        {option?.cameraDistanceMeters !== undefined && <small>About {Math.round(option.cameraDistanceMeters / 10) * 10} m from the camera pin</small>}
         {lookup && !matched && <small role="status">Looking up places…</small>}
         {lookup && matched && !option && <small>{matched.unavailable ? "Place lookup is unavailable. You can pick a place on the map." : "No matching place found."}</small>}
         {option && matched && matched.options.length > 1 && <small>Place {matched.index + 1} of {matched.options.length}</small>}
