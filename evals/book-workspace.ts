@@ -65,7 +65,10 @@ async function main() {
   for (const name of ["St Kilda Foreshore", "1000 Steps", "Southbank Promenade"]) {
     assert.ok(directory.text.some(({ text }) => text === name));
   }
-  assert.ok(collage.text.some(({ text }) => text.includes("Melbourne · 2025-06-01 · St Kilda Foreshore")));
+  assert.equal(collage.label, "St Kilda Foreshore");
+  const caption = collage.text.map(({ text }) => text).join(" ");
+  assert.ok(caption.startsWith("St Kilda Foreshore"));
+  assert.ok(caption.includes("Melbourne") && caption.includes("2025-06-01"));
   const review = await photoReview(owner, project);
   const unknown = review.queue.findIndex(({ title }) => title === "Place unknown");
   const low = review.queue.findIndex(({ title }) => title === "Low print resolution");

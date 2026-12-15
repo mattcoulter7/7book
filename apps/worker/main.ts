@@ -189,9 +189,7 @@ async function calendarPlaces() {
   }
 }
 
-Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(),
+Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(), driveImports(),
   execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]), execute(["orientation"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });
-
-void driveImports();
