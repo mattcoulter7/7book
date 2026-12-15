@@ -91,6 +91,8 @@ async function main() {
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
     await page.reload();
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
+    await page.waitForFunction(() => Boolean(document.querySelector<HTMLElement>("[data-board-view]")?.style
+      .getPropertyValue("--memory-jump-offset")));
     await capture(page, "renamed-trip");
 
     const source = page.locator(`[data-memory-card="${first}"]`);
@@ -98,7 +100,7 @@ async function main() {
     const moving = source.locator("[data-board-photo]").nth(2);
     const movingId = await moving.getAttribute("data-board-photo");
     const lead = destination.locator("[data-board-photo]").first();
-    await lead.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await lead.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
     const leadId = await lead.getAttribute("data-board-photo");
     const start = (await moving.locator(".board-picture").boundingBox())!;
     const end = (await lead.boundingBox())!;
@@ -129,12 +131,13 @@ async function main() {
     await page.goto(base + "&memory=" + first);
     const picker = page.getByRole("button", { name: "Edit place" });
     async function choose() {
-      const pin = page.getByRole("button", { name: "Set test map pin" });
-      for (let attempt = 0; attempt < 2 && !(await pin.isVisible()); attempt++) {
+      const expanded = page.getByRole("button", { name: "Edit place", expanded: true });
+      for (let attempt = 0; attempt < 3 && !(await expanded.isVisible()); attempt++) {
         await picker.click();
-        if (await pin.waitFor({ timeout: 6000 }).then(() => true).catch(() => false)) break;
+        if (await expanded.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) break;
       }
-      await pin.waitFor();
+      await expanded.waitFor();
+      await page.getByRole("button", { name: "Set test map pin" }).waitFor();
       const search = page.getByRole("combobox", { name: "Find a place" });
       await search.fill(cafe);
       await search.press("Enter");
@@ -150,6 +153,15 @@ async function main() {
     assert.deepEqual(await savedPlaces(), before);
     await choose();
     await capture(page, "apply-place-to-memory");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const scope = page.getByRole("group", { name: "Apply place to photos" });
+    await scope.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    const scopeBounds = (await scope.boundingBox())!;
+    assert.ok(scopeBounds.y >= 0 && scopeBounds.y + scopeBounds.height <= 844);
+    assert.equal(await page.getByRole("button", { name: "Memory only", exact: true }).evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.getByRole("button", { name: "Update photos too" }).evaluate((node) => node === document.activeElement), true);
+    await capture(page, "apply-place-to-memory-390");
     await page.getByRole("button", { name: "Update photos too", exact: true }).click();
     await page.getByText("Photo places updated in this book.").waitFor();
     assert.ok((await savedPlaces()).every(({ label }) => label === cafe));
@@ -157,8 +169,12 @@ async function main() {
     await page.getByText("Photo places updated in this book.").waitFor({ state: "detached" });
     assert.deepEqual(await savedPlaces(), before);
     const book = await readBook(owner, project);
-    assert.ok(book?.scene.pages.find(({ memory }) => memory === first)?.text.some(({ text }) =>
-      text.includes(cafe) && text.includes("Kate’s 30th Birthday")));
+    const memoryPage = book?.scene.pages.find(({ memory }) => memory === first);
+    assert.ok(memoryPage?.text.some(({ text }) => text.includes(cafe) && text.includes("Kate’s 30th Birthday")));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${origin}/projects/${project}?view=book&page=${memoryPage.number}#book-pages`);
+    await page.getByText(/Kate’s 30th Birthday.*Fixture Coffee/).first().waitFor();
+    await capture(page, "memory-caption");
     await transaction(async (tx) => {
       await tx.query("UPDATE project SET title='New Zealand and the flight home',map=true WHERE id=$1", [project]);
       await tx.query("UPDATE memory SET included=id=ANY($2::uuid[]) WHERE project=$1", [project, memories.slice(0, 5)]);
