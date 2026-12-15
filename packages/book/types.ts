@@ -1,6 +1,6 @@
 export const WIDTH = 720;
 export const HEIGHT = 576;
-export const STYLE = "7book-v5";
+export const STYLE = "7book-v6";
 export const PAPER = "#fff8ee";
 export const INK = "#272238";
 export const ACCENTS = ["#ff795f", "#f7d66b", "#b7b0ed", "#b8ddc9"];
@@ -14,6 +14,7 @@ export type Story = {
   chapter?: string | null; note?: string;
   coordinates: { latitude: number; longitude: number } | null;
   places?: { latitude: number; longitude: number; name: string | null; photos: number }[];
+  destinations?: { name: string | null; photos: number }[];
 };
 export type SceneText = { x: number; y: number; size: number; text: string; font: "title" | "body"; color?: string; bounds?: Rect };
 export type SceneFrame = Rect & { asset: string; crop: Rect; width: number; height: number; ppi: number; alt: string };

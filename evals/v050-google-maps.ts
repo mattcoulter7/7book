@@ -18,8 +18,14 @@ async function main() {
       { placeLabel: "Fixture Google Café", latitude: -37.831, longitude: 144.979 },
     ] }));
     const page = await context.newPage();
+    const galleryReady = () => page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/library" && url.searchParams.get("project") === fixture.one && response.ok();
+    });
     await pool.query(`UPDATE asset_metadata SET raw=raw||'{"Composite:GPSLatitude":-37.831,"Composite:GPSLongitude":144.979}'::jsonb WHERE asset=$1`, [fixture.assets[0]]);
+    const firstGallery = galleryReady();
     await page.goto(`${origin}/projects/${fixture.one}`);
+    await firstGallery;
     await page.getByRole("button", { name: "Select photo", exact: true }).tap();
     await page.getByRole("button", { name: "Set place", exact: true }).tap();
     const dialog = page.getByRole("dialog", { name: "Change selected photos" });
@@ -46,7 +52,9 @@ async function main() {
     const { rows: [{ overrides }] } = await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [fixture.one, fixture.assets[0]]);
     assert.deepEqual(overrides, { latitude: -37.831, longitude: 144.979, placeLabel: "Fixture Google Café", googlePlaceId: "fixture-cafe", placeEvidence: "confirmed" });
 
+    const refreshedGallery = galleryReady();
     await page.reload();
+    await refreshedGallery;
     await page.getByRole("button", { name: "Select photo", exact: true }).tap();
     await page.getByRole("button", { name: "Set place", exact: true }).tap();
     await dialog.getByRole("button", { name: "Set test map pin" }).tap();

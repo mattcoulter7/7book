@@ -141,7 +141,7 @@ export function AppShell({ name, avatar, external, hosted, children }: {
         </>}
         {project && <div className="rail-book">
           <small>Current book</small>
-          <Link href={pathname + "?view=memories"}><PanelTop size={17} /> Memories</Link>
+          <Link href={pathname + "?view=memories"} scroll={false}><PanelTop size={17} /> Memories</Link>
           <Link href={pathname + "?view=book"}><BookOpen size={17} /> Book preview</Link>
         </div>}
       </nav>

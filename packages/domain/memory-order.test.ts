@@ -37,3 +37,14 @@ test("a single geotag establishes an inferred location and conflicting locations
   assert.equal(summarizeMemory({ ...a, location_confirmed: true }, evidence.get(a.id)!).place, null);
   assert.equal(summarizeMemory({ ...a, location: "Mornington Peninsula" }, []).location, "Mornington Peninsula");
 });
+
+test("a Melbourne trip spans different suburbs even when their saved hierarchy only shares the state", () => {
+  const stKilda = { ...memory("foreshore", 1), trip: "weekend", location: "St Kilda Foreshore", location_confirmed: true,
+    latitude: -37.8678, longitude: 144.9748, place_regions: ["St Kilda", "City of Port Phillip", "Victoria", "Australia"] };
+  const steps = { ...memory("stairs", 2), trip: "weekend", location: "1000 Steps", location_confirmed: true,
+    latitude: -37.8895, longitude: 145.3163, place_regions: ["Ferntree Gully", "City of Knox", "Victoria", "Australia"] };
+  const unlabeled = { ...memory("unlabeled", 3), trip: "weekend", location: "Untitled outing" };
+  const trip = orderMemories([stKilda, steps, unlabeled], new Map(), { kind: "manual" });
+  assert.deepEqual(trip.map(({ tripName }) => tripName), ["Trip to Melbourne", "Trip to Melbourne", "Trip to Melbourne"]);
+  assert.deepEqual(trip.slice(0, 2).map(({ location }) => location), ["St Kilda Foreshore", "1000 Steps"]);
+});

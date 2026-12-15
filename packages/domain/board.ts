@@ -20,9 +20,9 @@ export type BoardMemory = { id: string; title: string; day: string | null; locat
 
 async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
-    & { trip_title: string | null; trip_source: TripSource | null }>(`SELECT
+    & { trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,t.title AS trip_title,t.source AS trip_source
+    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
       AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);
@@ -47,10 +47,11 @@ export async function readBoard(actor: string, project: string, editor = false):
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
-    memories: memories.map(({ memory: { id, hero, accent, included, revision, trip, trip_title, trip_source, grouping, pick_count },
+    memories: memories.map(({ memory: { id, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
       day, location, place, destinations, inferred, distance, tripName, tripDestinations }) =>
       ({ id, title: location || day || "Undated memory", hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations,
-        trip: trip && trip_title && trip_source ? { id: trip, title: tripName ?? trip_title, namedByPlace: Boolean(tripName),
+        trip: trip && trip_title && trip_source ? { id: trip, title: trip_title_confirmed ? trip_title : tripName ?? "Photo trip",
+          namedByPlace: Boolean(trip_title_confirmed || tripName),
           source: tripName ? "place" : trip_source, destinations: tripDestinations } : null, photos: byMemory.get(id) ?? [] })),
     tray: byMemory.get(null) ?? [] };
   });

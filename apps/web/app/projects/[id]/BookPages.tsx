@@ -10,6 +10,8 @@ import type { BookDimensions } from "../../../../../packages/book/formats";
 import { curlStrips, type Curl } from "./page-curl";
 import { PhotoMap } from "../../PhotoMap";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { BookCrop, cropPoint, type CropPoint } from "./BookCrop";
+import { workspaceRequest } from "./workspace-client";
 
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
@@ -50,8 +52,11 @@ function TurningLeaf({ turn, dimensions, front, back, sharedSource }: {
   </div>;
 }
 
-export function BookPages({ scene, requested, memory, project, zoom, shared }: {
+type CropEdit = { memory: string; asset: string; before: CropPoint; point: CropPoint };
+
+export function BookPages({ scene, requested, memory, project, zoom, shared, memoryRevisions, onCropPending }: {
   scene: Scene; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
+  memoryRevisions?: Record<string, number>; onCropPending?: (pending: boolean) => void;
 }) {
   const { pages, width, height } = scene;
   const dimensions = useMemo(() => ({ width, height }), [width, height]);
@@ -70,6 +75,22 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   const [exploreMap, setExploreMap] = useState(false);
   const [mapPhoto, setMapPhoto] = useState<{ asset: string; opener: HTMLElement }>();
   const router = useRouter();
+  const [draft, setDraft] = useState<{ memory: string; asset: string; point: CropPoint }>();
+  const [cropEdit, setCropEdit] = useState<(CropEdit & { revision?: number })>();
+  const [undoCrop, setUndoCrop] = useState<CropEdit & { revision: number }>();
+  const [cropIssue, setCropIssue] = useState("");
+  const savingCrop = useRef(false);
+  const cropStorage = "7book-crop:" + project;
+  useEffect(() => {
+    if (!memoryRevisions) return;
+    try {
+      const saved: CropEdit | null = JSON.parse(sessionStorage.getItem(cropStorage) ?? "null");
+      if (saved && memoryRevisions[saved.memory] !== undefined) {
+        setCropEdit(saved);
+        setCropIssue("There’s an unsaved crop change.");
+      }
+    } catch {}
+  }, [cropStorage]);
   useEffect(() => { setNumber(requestedPage); }, [requestedPage]);
   const index = Math.max(0, spreads.findIndex((items) => items.some((page) => page.number === number)));
   const spread = spreads[index];
@@ -96,6 +117,55 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
   const isMap = spread?.some(({ label }) => label === "Memory map");
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
   const memoryPages = [...new Map((spread ?? []).filter(({ memory }) => memory).map((item) => [item.memory, item])).values()];
+  const projected = draft ?? (cropEdit && (cropEdit.revision === undefined ||
+    (memoryRevisions?.[cropEdit.memory] ?? 0) < cropEdit.revision) ? cropEdit : undefined);
+  const waitingForCrop = Boolean(projected);
+  useEffect(() => { onCropPending?.(waitingForCrop); }, [waitingForCrop, onCropPending]);
+
+  async function saveCrop(edit: CropEdit, undo = false) {
+    const revision = memoryRevisions?.[edit.memory];
+    if (savingCrop.current || revision === undefined) return;
+    savingCrop.current = true;
+    setCropEdit(edit);
+    setCropIssue("");
+    try { sessionStorage.setItem(cropStorage, JSON.stringify(edit)); } catch {}
+    try {
+      const result = await workspaceRequest(project, { type: "memory", memory: edit.memory,
+        input: { op: "focal", asset: edit.asset, revision, point: edit.point } });
+      const savedRevision = Number(result.revision);
+      setCropEdit({ ...edit, revision: savedRevision });
+      setUndoCrop(undo ? undefined : { ...edit, revision: savedRevision });
+      try { sessionStorage.removeItem(cropStorage); } catch {}
+    } catch (error) {
+      setCropIssue(error instanceof Error ? error.message : "Could not save the crop.");
+    } finally {
+      savingCrop.current = false;
+      router.refresh();
+    }
+  }
+
+  function leaf(item?: Page) {
+    const memoryId = item?.memory;
+    const editable = item && memoryId && memoryRevisions?.[memoryId] !== undefined && !turn;
+    const visible = item && projected && projected.memory === memoryId ? {
+      ...item, frames: item.frames.map((frame) => frame.asset === projected.asset ? { ...frame, crop: {
+        ...frame.crop, x: clamp(projected.point.x * frame.width - frame.crop.w / 2, 0, frame.width - frame.crop.w),
+        y: clamp(projected.point.y * frame.height - frame.crop.h / 2, 0, frame.height - frame.crop.h),
+      } } : frame),
+    } : item;
+    return <div className="print-sheet book-leaf">
+      {sheet(dimensions, visible, undefined, sharedSource)}
+      {editable && visible?.frames.map((frame) => {
+        if (frame.crop.w >= frame.width * .999 && frame.crop.h >= frame.height * .999) return null;
+        // The two halves of a panorama share one crop across the binding.
+        if (spread.some((other) => other !== item && other.memory === memoryId && other.frames.some(({ asset }) => asset === frame.asset))) return null;
+        return <BookCrop key={frame.asset} frame={frame} dimensions={dimensions} point={cropPoint(frame)}
+          busy={Boolean(!draft && waitingForCrop && !cropIssue)}
+          preview={(point) => setDraft(point ? { asset: frame.asset, memory: memoryId, point } : undefined)}
+          save={(point, before) => void saveCrop({ asset: frame.asset, memory: memoryId, point, before })} />;
+      })}
+    </div>;
+  }
   const pageUrl = (value: number, enlarged = zoom) =>
     `/projects/${project}?view=book&page=${value}${enlarged ? "&zoom=1" : ""}#book-pages`;
   function closeZoom() {
@@ -180,8 +250,8 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
         onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}
         onLostPointerCapture={(event) => finish(event, false)}>
         <div className="book-open" style={{ transform: `translateX(${offset}%)` }}>
-          <div className="print-sheet book-leaf">{sheet(dimensions, target && !forward ? left(target) : left(spread), undefined, sharedSource)}</div>
-          <div className="print-sheet book-leaf">{sheet(dimensions, target && forward ? right(target) : right(spread), undefined, sharedSource)}</div>
+          {leaf(target && !forward ? left(target) : left(spread))}
+          {leaf(target && forward ? right(target) : right(spread))}
           {turn && <>
             <div aria-hidden="true" className="book-curl-shadow" style={{ opacity: shadow * .76,
               transform: `translate(${turn.direction * Math.cos(turn.progress * Math.PI) * 34}%, ${turn.pull * .4}px)` }} />
@@ -191,6 +261,17 @@ export function BookPages({ scene, requested, memory, project, zoom, shared }: {
       </div>}
       {mapPhoto && <PhotoLightbox asset={mapPhoto.asset} project={project} label="Photo on the map" returnFocus={mapPhoto.opener}
         close={() => setMapPhoto(undefined)} />}
+      {cropIssue && cropEdit ? <div className="photo-actions"><small role="alert">{cropIssue}</small>
+        <button type="button" className="quiet" onClick={() => void saveCrop(cropEdit)}>Retry crop</button>
+        <button type="button" className="quiet" onClick={() => {
+          setCropEdit(undefined); setCropIssue("");
+          try { sessionStorage.removeItem(cropStorage); } catch {}
+        }}>Discard crop change</button>
+      </div> : cropEdit && waitingForCrop && !draft ? <small role="status">Saving crop…</small>
+        : undoCrop && <div className="photo-actions"><small role="status">Crop saved.</small>
+          <button type="button" className="quiet" disabled={waitingForCrop || memoryRevisions?.[undoCrop.memory] !== undoCrop.revision}
+            onClick={() => void saveCrop({ memory: undoCrop.memory, asset: undoCrop.asset,
+              point: undoCrop.before, before: undoCrop.point }, true)}>Undo crop</button></div>}
       <div className="section-heading print-nav">
         <div className="photo-actions">
           <button type="button" className="quiet" aria-disabled={index === 0 || !!turn} onClick={() => turnPage(-1)}>← Previous</button>

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
 import { ArrowDownUp, Check, ChevronsDownUp, ChevronsUpDown, GripVertical, Images, Layers, Move, Plus, Sparkles, Star, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
@@ -24,6 +24,7 @@ import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion"
 import { animateBoardLayout, boardElementAt, captureBoardLayout, keyboardOrderSpot, memoryTimeline, projectBoard, provisionalMemory, spotAt,
   type Board, type Point, type Source, type Spot, type Trip } from "./board-layout";
 import { groupingLabel, photoTotal, RegroupPanel, TripBranch, type RegroupPreview, type RegroupState } from "./MemoryTimeline";
+import { MemoryScrubber } from "./MemoryScrubber";
 import "./memory-timeline.css";
 
 type Session = { base: Board; source: Source; spot: Spot | null; input: "pointer" | "keyboard" | "library" };
@@ -126,6 +127,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
   const [consumedLibrary, setConsumedLibrary] = useState<string[]>();
   const [sortPanel, setSortPanel] = useState<"options" | "distance" | null>(null);
   const [closedTrips, setClosedTrips] = useState<string[]>([]);
+  const [jumpTarget, setJumpTarget] = useState<{ anchor: string; focus?: boolean }>();
   const [regroup, setRegroup] = useState<RegroupState | null>(null);
   const [applyingRegroup, setApplyingRegroup] = useState(false);
   const sortTrigger = useRef<HTMLButtonElement>(null);
@@ -150,6 +152,12 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
   const trips = timeline.flatMap(({ trip }) => trip ?? []);
   const revealTrips = Boolean(session || placePhotos);
   const boardOrder = memoryTimeline(data.memories);
+  const scrubStops = useMemo(() => memoryTimeline(data.memories).flatMap(({ trip, memories }) => [
+    ...(trip ? [{ anchor: "trip-" + trip.id, label: trip.title, year: memories[0]?.day?.slice(0, 4) }] : []),
+    ...memories.map((memory) => ({ anchor: "memory-" + memory.id,
+      label: [...new Set([memory.location || memory.title, memory.day].filter(Boolean))].join(" · "),
+      year: memory.day?.slice(0, 4), trip: trip?.id })),
+  ]), [data.memories]);
   const ordered = [...data.tray, ...boardOrder.flatMap(({ memories }) => memories.flatMap((memory) => memory.photos))];
   const orderedSelection = ordered.flatMap(({ id }) => selected.has(id) ? [id] : []);
   const hiddenSelected = boardOrder.reduce((count, { trip, memories }) => count + (trip && closedTrips.includes(trip.id)
@@ -172,13 +180,60 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
     board.current?.querySelector<HTMLElement>(`[data-memory-card="${session.source.memory}"] .order-grip`)?.focus({ preventScroll: true });
   }, [session]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const route = "/projects/" + project;
+    const header = document.querySelector<HTMLElement>(".project-head");
+    function measureHeader() {
+      const sticky = header && getComputedStyle(header).position === "sticky";
+      board.current?.style.setProperty("--memory-jump-offset", (sticky ? header.offsetHeight + 12 : 15) + "px");
+    }
+    measureHeader();
+    const resize = new ResizeObserver(measureHeader);
+    if (header) resize.observe(header);
+    const key = "7book-memories-scroll:" + project;
+    const hash = window.location.hash.slice(1);
+    const destination = /^(memory|trip)-[0-9a-f-]+$/i.test(hash) ? hash : undefined;
+    let restored = false;
+    let last = window.scrollY;
     try {
       const saved: unknown = JSON.parse(sessionStorage.getItem("7book-closed-trips:" + project) ?? "[]");
-      const target = initial.memories.find(({ id }) => window.location.hash === `#memory-${id}`)?.trip?.id;
+      const target = destination?.startsWith("trip-") ? destination.slice(5)
+        : initial.memories.find(({ id }) => destination === "memory-" + id)?.trip?.id;
       if (Array.isArray(saved)) setClosedTrips(saved.filter((value): value is string => typeof value === "string" && value !== target));
+      last = Number(sessionStorage.getItem(key)) || 0;
     } catch {}
+    if (destination) setJumpTarget({ anchor: destination, focus: destination.startsWith("trip-") });
+    const frame = requestAnimationFrame(() => {
+      if (!destination) window.scrollTo({ top: last, behavior: "instant" });
+      restored = true;
+    });
+    function save() {
+      const view = new URLSearchParams(window.location.search);
+      if (!restored || window.location.pathname !== route || view.get("view") !== "memories" || view.has("memory")) return;
+      const list = board.current?.querySelector("[data-board-list]");
+      const offset = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight + 24 : 30;
+      // Activating an offscreen workspace tab can move focus above the timeline.
+      // Keep the last position in the memories when the viewport moves up to the tabs.
+      if (!list || list.getBoundingClientRect().top > offset) return;
+      try { sessionStorage.setItem(key, String(window.scrollY)); } catch {}
+    }
+    window.addEventListener("scroll", save, { passive: true });
+    window.addEventListener("pagehide", save);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      window.removeEventListener("scroll", save);
+      window.removeEventListener("pagehide", save);
+    };
   }, [project]);
+  useLayoutEffect(() => {
+    if (!jumpTarget) return;
+    const target = document.getElementById(jumpTarget.anchor);
+    if (!target?.getClientRects().length) return;
+    target.scrollIntoView({ block: "start", behavior: "instant" });
+    if (jumpTarget.focus) target.focus({ preventScroll: true });
+    setJumpTarget(undefined);
+  }, [jumpTarget, closedTrips]);
   useEffect(() => playMemoryNavigation(project, "board", (memory) => document.getElementById("memory-" + memory)?.querySelector("img") ?? null), [project]);
   useEffect(() => () => { cancelAnimationFrame(frame.current); detachTouch.current?.(); }, []);
   useLayoutEffect(() => {
@@ -656,6 +711,11 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
             onClick={() => placePhotos ? setPlacePhotos(null) : setRangeSelection(emptySelection())}><X size={20} /></button>
         </div>}
         {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "#add-photos"}>Add photos to make a memory</Link></p>}
+        <div className={"memory-board-flow" + (scrubStops.length > 1 ? " with-scrubber" : "")}>
+        {scrubStops.length > 1 && <MemoryScrubber stops={scrubStops} jump={({ anchor, trip }) => {
+          if (trip && closedTrips.includes(trip)) setTripOpen(trip, true);
+          setJumpTarget({ anchor });
+        }} />}
         <div data-board-list data-compact={compact} className={trips.length ? "memory-timeline" : compact ? "board-cards" : "board-rows"}>
           {timeline.map(({ trip, memories }) => trip ? <TripBranch key={trip.id} trip={trip} memories={memories}
             open={revealTrips || !closedTrips.includes(trip.id)} busy={revealTrips || busy}
@@ -663,6 +723,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
             receiving={session?.spot?.kind === "order" && session.spot.trip === trip.id}
             addMemory={placePhotos ? () => put({ kind: "new", before: null, keepPosition: false, trip: trip.id }) : undefined}>
             {memories.map(card)}</TripBranch> : card(memories[0]))}
+        </div>
         </div>
         <span className="sr-only" id="board-keyboard-help">Press Space to pick up. Up and Down reorder. Right enters a trip and Left leaves it. Press Enter to place or Escape to cancel.</span>
         <span className="sr-only" role="status">{session ? (activeSource?.kind === "memory" ? "Moving memory. " : "Moving photos. ") + placeLabel : ""}</span>

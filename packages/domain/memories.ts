@@ -12,9 +12,6 @@ import { checkVenueMove, queueVenueReconciliation } from "./memory-venues";
 import { newMemory } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from "./memory-order";
-import { layoutMemory } from "@7book/book/layout";
-import { bookFormats, bookSize } from "@7book/book/formats";
-import type { PhotoFit } from "@7book/book/types";
 import { editableProjectOwner } from "./sharing";
 import { detachBookPhotos } from "./photo-removal";
 
@@ -105,8 +102,8 @@ export async function readMemory(actor: string, project: string, memory: string,
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const owner = editor ? await editableProjectOwner(tx, actor, project) : actor;
     if (!owner) return null;
-    const { rows: [record] } = await tx.query<Memory & { photo_fit: PhotoFit; chapter: string | null; size: string }>(`SELECT ${memoryColumns},p.photo_fit,p.size,t.title AS chapter
-      FROM memory m JOIN project p ON p.id=m.project LEFT JOIN memory_trip t ON t.id=m.trip
+    const { rows: [record] } = await tx.query<Memory & { trip: string | null }>(`SELECT ${memoryColumns},m.trip
+      FROM memory m JOIN project p ON p.id=m.project
       WHERE m.id=$1 AND m.project=$2 AND p.owner=$3
         AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [memory, project, owner]);
     if (!record) return null;
@@ -125,16 +122,7 @@ export async function readMemory(actor: string, project: string, memory: string,
       output: { title: string; description: string; uncertainties?: string[] } | null;
     }>(`SELECT id,revision,context,state,output,applied_revision FROM memory_story_draft
       WHERE memory=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, [memory])).rows[0];
-    const geometry = picks.flatMap(({ asset }) => {
-      const photo = photos.find((item) => item.id === asset);
-      return photo?.width && photo.height ? [{ id: photo.id, alt: photo.name, width: photo.width, height: photo.height,
-        focalX: photo.focal_x, focalY: photo.focal_y, note: photo.note, score: photo.assessment?.score ?? photo.legacy?.score }] : [];
-    });
-    const dates = [context.day, context.end !== context.day ? context.end : null].filter(Boolean).join(" – ");
-    const cropFrames = layoutMemory({ ...record, location: context.location, coordinates: context.place, dates, photos: geometry,
-      photoFit: record.photo_fit, note: record.note_printable ? record.context_note : undefined }, 1, false, bookFormats[bookSize(record.size)])
-      .flatMap((page) => page.frames).filter((frame) => frame.crop.w < frame.width - 1 || frame.crop.h < frame.height - 1);
-    return { memory: record, context, photos, picks, suggestion, draft: draft ?? null, cropFrames };
+    return { memory: record, context, photos, picks, suggestion, draft: draft ?? null };
   });
 }
 

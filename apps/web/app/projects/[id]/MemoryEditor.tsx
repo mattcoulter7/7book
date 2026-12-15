@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BookOpen, Check, Layers, Pin, Scan, Star } from "lucide-react";
+import { BookOpen, Check, Layers, Pin, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
 import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
@@ -13,7 +13,6 @@ import { PhotoMap } from "../../PhotoMap";
 import { PhotoSearch, type PhotoMatches } from "../../PhotoSearch";
 import { SimilarityView } from "../../SimilarityView";
 import { PhotoStrip } from "./PhotoStrip";
-import { PhotoCrop } from "./PhotoCrop";
 import { useWorkspace, WorkspaceError, workspaceRequest } from "./workspace-client";
 import { playMemoryNavigation, rememberMemoryNavigation } from "./memory-motion";
 
@@ -119,7 +118,6 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [stack, setStack] = useState<string | null>(null);
-  const [cropping, setCropping] = useState<string | null>(null);
   const [compare, setCompare] = useState<string | null>(null);
   const [against, setAgainst] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -143,7 +141,6 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
     : viewing && nearbyIds?.has(viewing) ? arranged.filter(({ id }) => nearbyIds.has(id)) : arranged;
   const viewIndex = viewOrder.findIndex(({ id }) => id === viewing);
   const viewed = viewOrder[viewIndex];
-  const cropFrame = !editing.pending && initial.cropFrames.find((frame) => frame.asset === viewed?.id);
   const stackRepresentatives = new Set([...Map.groupBy(arranged, (photo) => photo.stack).values()]
     .map((group) => (group.find((photo) => photo.stackKey) ?? group[0]).id));
   const comparePhoto = photos.find(({ id }) => id === compare);
@@ -206,9 +203,10 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const replaceable = (conflicts.length ? conflicts : selection.picks).filter((pick) => !pick.pinned);
 
   return <div className="workspace-content memory-editor">
-    <div className="photo-actions"><Link className="quiet" href={back} onNavigate={() => {
+    <div className="photo-actions"><Link className="quiet" href={back} scroll={!!returnPage} onNavigate={() => {
       if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
     }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link>
+      {memory.trip && <Link className="quiet button" scroll={false} href={path + "?view=memories#trip-" + memory.trip}>Go to trip</Link>}
       {memory.included && <Link className="icon-button" aria-label="Preview this memory" title="Preview this memory"
         href={`/projects/${project}?view=book&memory=${memory.id}&zoom=1#book-pages`}><BookOpen size={21} /></Link>}
     </div>
@@ -353,9 +351,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>}
     </section>
     {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} collaborator={collaborator}
-      close={() => { setViewing(null); setStack(null); setCropping(null); }}
-      frameContent={cropFrame && cropping === viewed.id ?
-        <PhotoCrop key={viewed.id} frame={cropFrame} project={project} memory={memory.id} revision={memory.revision} /> : undefined}
+      close={() => { setViewing(null); setStack(null); }}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(viewOrder[viewIndex - 1].id); } : undefined}
       next={viewIndex < viewOrder.length - 1 ? () => { setStack(null); setViewing(viewOrder[viewIndex + 1].id); } : undefined}
       actions={<>
@@ -366,8 +362,6 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
             aria-label="Pin pick" title="Pin pick" onClick={() => change(selection.picks.map((pick) => pick.asset === viewed.id ? { ...pick, pinned: !pick.pinned } : pick))}><Pin size={20} /></button>
           <button className="icon-button" aria-pressed={selection.hero === viewed.id} aria-label="Feature photo" title="Feature photo"
             onClick={() => change(selection.picks, viewed.id)}><Star size={21} /></button>
-          {cropFrame && <button className="icon-button" aria-expanded={cropping === viewed.id} aria-label="Adjust book crop" title="Adjust book crop"
-            onClick={() => { setStack(null); setCropping(cropping === viewed.id ? null : viewed.id); }}><Scan size={20} /></button>}
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}

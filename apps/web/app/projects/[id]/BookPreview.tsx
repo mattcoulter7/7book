@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { readBook } from "@7book/domain/books";
-import { bookFormats, bookSize, type BookSize } from "@7book/book/formats";
+import { bookFormats, bookSize, inchBookSizes, paperBookSizes, type BookSize } from "@7book/book/formats";
 import { PhotoScore } from "../../PhotoScore";
 import { BookPages } from "./BookPages";
 import { PhotoStrip } from "./PhotoStrip";
@@ -11,6 +11,8 @@ import { useWorkspace } from "./workspace-client";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
 type PageOption = "include_cover" | "map" | "include_closing";
+const metricBookSizes = (Object.keys(bookFormats) as BookSize[]).filter((size) =>
+  size !== "legacy" && ![...inchBookSizes, ...paperBookSizes].some((other) => other === size));
 
 export function BookPreview({ project, book: data, requested, memory, zoom, collaborator }: {
   project: string; book: Book; requested?: string; memory?: string; zoom: boolean; collaborator?: boolean;
@@ -31,6 +33,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
     | { op: "audience"; audience: string[]; revision: number }
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [cropPending, setCropPending] = useState(false);
   const { busy, error, mutate } = useWorkspace(project);
   const pending = pageEdit?.revision === book.revision ? pageEdit : null;
   const sizeControl = useRef<HTMLSelectElement>(null);
@@ -55,7 +58,8 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   }
 
   return <div className="workspace-content">
-    <BookPages scene={scene} requested={requested} memory={memory} project={project} zoom={zoom} />
+    <BookPages scene={scene} requested={requested} memory={memory} project={project} zoom={zoom}
+      memoryRevisions={data.memoryRevisions} onCropPending={setCropPending} />
     <div className="book-controls">
       <section className="workspace-section form-stack" id="book-settings">
         <h2>Book pages</h2>
@@ -67,8 +71,8 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             setPageEdit(input);
             if (!await mutate({ type: "book", input })) setPageEdit(null);
           }}>
-          <optgroup label="VistaPrint sizes">{Object.entries(bookFormats).filter(([size]) => size !== "legacy").map(([size, format]) =>
-            <option value={size} key={size}>{format.label}</option>)}</optgroup>
+          {([["VistaPrint Australia", metricBookSizes], ["Inch sizes", inchBookSizes], ["A4 and A5", paperBookSizes]] as const).map(([label, sizes]) =>
+            <optgroup key={label} label={label}>{sizes.map((size) => <option value={size} key={size}>{bookFormats[size].label}</option>)}</optgroup>)}
           <option value="legacy">{bookFormats.legacy.label}</option>
         </select></label>
         {pending?.op === "size" && <small role="status">Updating the preview…</small>}
@@ -86,7 +90,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             setPageEdit(input);
             if (!await mutate({ type: "book", input })) setPageEdit(null);
           }}><option value="fill">Fill frames</option><option value="fit">Fit whole photos</option></select></label>
-        {([["include_cover", "Include cover page"], ["map", "Include the two-page memory map"],
+        {([["include_cover", "Include cover page"], ["map", "Include the memory map and places"],
           ["include_closing", "Include closing page"]] as const).map(([op, label]) =>
           <label className="check-line" key={op}><input type="checkbox" checked={pending?.op === op ? pending.enabled : book[op]}
             disabled={busy || !!pending} onChange={async (event) => {
@@ -134,7 +138,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         <p>7book designs and exports your pages. You arrange printing separately.</p>
         {book.size !== "legacy" && <details>
           <summary>Printing with VistaPrint</summary>
-          <p>Choose the matching size in <a href="https://www.vistaprint.com.au/photo-gifts/hardcover-photo-books" target="_blank" rel="noreferrer">VistaPrint Australia’s photo book editor</a>.
+          <p>Check that <a href="https://www.vistaprint.com.au/photo-gifts/hardcover-photo-books" target="_blank" rel="noreferrer">VistaPrint Australia’s photo book editor</a> offers your selected size.
             Unzip the page images and upload them as JPEGs. Review the cover, page edges and binding in VistaPrint’s preview. Use the PDF as a proof of your whole book.</p>
           {(interiorCount < 24 || interiorCount > 120) && <p>This book has {interiorCount} interior {interiorCount === 1 ? "page" : "pages"}. VistaPrint advertises 24–120 for hardcover books. Check the page range for your chosen binding.</p>}
         </details>}
@@ -157,7 +161,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         {reviewNeeded && !blocked && <label className="check-line"><input type="checkbox" checked={confirmed}
           onChange={(event) => setReview(event.target.checked ? reviewKey : "")} />
           I’ve reviewed the preview and want to export it as shown.</label>}
-        <button disabled={busy || !!pending || blocked || (reviewNeeded && !confirmed)}
+        <button disabled={busy || !!pending || cropPending || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
             manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
           () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>

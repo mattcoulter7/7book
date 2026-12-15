@@ -89,7 +89,7 @@ async function check(engine: BrowserType, widths: number[]) {
       const card = page.locator(`[data-memory-card="${memory}"]`);
       await card.scrollIntoViewIfNeeded();
       await card.getByRole("heading", { name: "Coast Jetty, " + venue, exact: true }).waitFor();
-      await page.getByRole("heading", { name: "Trip to Coast Jetty", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Photo trip", exact: true }).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       if (engine === chromium) {
         await page.evaluate(() => document.fonts.ready);

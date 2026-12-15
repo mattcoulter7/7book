@@ -1,10 +1,12 @@
-import { localMap, regionalMap, withinRegion, type MapRegion } from "./regional-map";
+import { localMap, mapWater, regionalMap, type MapRegion } from "./regional-map";
 import { BookError } from "../contracts";
 import { lineMetrics, measure } from "./fonts";
 import { bookFormats, type BookDimensions, type BookSize } from "./formats";
 import { ACCENTS, INK, PAPER, STYLE, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
 
 const albumPaper = "#fffcf6";
+const memoryPapers = ["#fff0e9", "#fff5d8", "#f3edff", "#eaf6ef"];
+const memoryPaper = (accent: number) => memoryPapers[accent % memoryPapers.length] ?? albumPaper;
 
 function pageMargins({ width, height }: BookDimensions, side: Page["side"]) {
   const edge = Math.min(32, Math.min(width, height) * .048);
@@ -117,7 +119,7 @@ function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) 
   for (const rows of [true, false]) {
     const crossSize = rows ? bounds.w : bounds.h;
     const mainSize = rows ? bounds.h : bounds.w;
-    for (let cuts = 0; cuts < 1 << (photos.length - 1); cuts++) for (const emphasis of [0, .5, 1, 1.5]) {
+    for (let cuts = 0; cuts < 1 << (photos.length - 1); cuts++) for (const emphasis of [0, .1, .2, .3, .5, 1, 1.5, 2, 2.25, 2.5, 3, 4]) {
       const strips: AssetGeometry[][] = [[]];
       for (const [index, photo] of photos.entries()) {
         strips.at(-1)!.push(photo);
@@ -132,17 +134,18 @@ function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) 
         const average = strip.reduce((sum, photo) => sum + prominence(photo) ** emphasis, 0) / strip.length;
         return scale * average ** 2;
       });
-      const squeeze = Math.min(1, (mainSize - gap * (strips.length - 1)) / stripSize.reduce((sum, value) => sum + value, 0));
+      const scale = (mainSize - gap * (strips.length - 1)) / stripSize.reduce((sum, value) => sum + value, 0);
+      const fill = fit !== "fit";
       let offset = rows ? bounds.y : bounds.x;
       const frames = weights.flatMap((strip, index) => {
-        const size = squeeze * stripSize[index];
+        const size = (fill ? scale : Math.min(1, scale)) * stripSize[index];
         let cross = (rows ? bounds.x : bounds.y);
         const result = strip.map((weight, position) => {
           const width = weight * crossScale[index];
           const cell = rows ? { x: cross, y: offset, w: width, h: size } : { x: offset, y: cross, w: size, h: width };
           cross += width + gap;
           const photo = strips[index][position];
-          return frame(photo, singleFrame(photo, cell, fit === "fit" ? 1 : collageRetention), fit);
+          return frame(photo, fill ? cell : singleFrame(photo, cell, 1), fit);
         });
         offset += size + gap;
         return result;
@@ -153,11 +156,12 @@ function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) 
       const areaTotal = used.reduce((sum, value) => sum + value, 0);
       const mismatch = used.reduce((sum, value, index) =>
         sum + Math.abs(value / areaTotal - prominence(photos[index]) / weightTotal), 0);
-      const inversions = priorities.filter(([high, low]) => used[high] <= used[low]).length;
+      const inversions = priorities.filter(([high, low]) => used[high] <= used[low] * 1.02).length;
       const crop = frames.reduce((sum, image, index) => sum + 1 - retained(image, photos[index]), 0) / photos.length;
       const usable = areaTotal / area >= .56 && balance >= .26 &&
-        frames.every(({ w, h }) => Math.min(w, h) >= Math.min(bounds.w, bounds.h) * .1);
-      const score = areaTotal / area + .18 * balance - .4 * crop - .5 * mismatch - .18 * inversions;
+        frames.every((image, index) => Math.min(image.w, image.h) >= Math.min(bounds.w, bounds.h) * .1 &&
+          retained(image, photos[index]) >= .48);
+      const score = areaTotal / area + .18 * balance - .8 * crop - .5 * mismatch - .35 * inversions;
       if (!best || usable && !best.usable || usable === best.usable && score > highest) {
         best = { frames, usable };
         highest = score;
@@ -197,7 +201,7 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
   if (!first) return undefined;
   const place = story.location || story.places?.find(({ name }) => name)?.name || "";
-  const content = [...new Set([story.chapter, place].filter(Boolean))].join(" · ");
+  const content = [...new Set([story.chapter, story.dates, place].filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
@@ -234,14 +238,14 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   const featured = (photo: AssetGeometry, spread = false) =>
     story.photoFit === "fit" || photo.note?.trim() ? undefined : featuredFrame(photo, dimensions, spread);
   function newPage(): Page {
-    const page = blank(number + pages.length, story.title, albumPaper);
+    const page = blank(number + pages.length, story.title, memoryPaper(story.accent));
     page.side = pages.length % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
     page.memory = story.id;
     return page;
   }
   function fullCaption(page: Page, first: boolean) {
     const caption = memoryCaption(story, page, first, dimensions, true);
-    if (caption) page.overlays = [{ x: caption.x - 5, y: caption.y - 2, w: caption.w + 10, h: caption.h + 4, fill: albumPaper }];
+    if (caption) page.overlays = [{ x: caption.x - 5, y: caption.y - 2, w: caption.w + 10, h: caption.h + 4, fill: page.background }];
   }
   while (remaining.length) {
     const page = newPage();
@@ -285,7 +289,7 @@ export function layoutMemory(story: Story, number: number, _strict = false,
       if (count > 1) {
         const candidate = collage(remaining.slice(0, count), area, story.photoFit);
         if (!candidate.usable) continue;
-        page.frames = centreCollage(candidate.frames, area);
+        page.frames = story.photoFit === "fit" ? centreCollage(candidate.frames, area) : candidate.frames;
         used = count;
         break;
       }
@@ -300,138 +304,137 @@ export function layoutMemory(story: Story, number: number, _strict = false,
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimensions, firstSide: Page["side"]): Page[] {
-  const left = blank(2, "Memory map", albumPaper);
-  const right = blank(3, "Places in this book", albumPaper);
+  const left = blank(2, "Memory map", memoryPaper(3));
   const { width, height } = dimensions;
   const opposite = firstSide === "left" ? "right" : "left";
   const mapMargin = pageMargins(dimensions, firstSide);
-  const listMargin = pageMargins(dimensions, opposite);
   const headingY = mapMargin.edge + 16;
   const panel = { x: mapMargin.x, y: headingY + 17, w: mapMargin.w, h: height - headingY - mapMargin.edge - 28 };
-  const mapped = stories.flatMap((story, index) => story.places?.length ? story.places.map((place) => ({
-    ...place, index: index + 1, label: place.name || story.location || story.chapter || "",
-    photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
-    key: `${place.name ?? story.id}:${place.latitude.toFixed(2)}:${place.longitude.toFixed(2)}`,
-  })) : story.coordinates ? [{ ...story.coordinates, index: index + 1, photos: 1,
-    label: story.location || story.chapter || "", photo: story.photos.find(({ id }) => id === story.hero) ?? story.photos[0],
-    key: story.location ? "place:" + story.location : "memory:" + story.id }] : []);
-  const map = regionalMap(mapped, panel, regions);
-  const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
-  left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "body", text: ellipsiseIfNeeded(mapTitle, panel.w, 15) });
-  right.text.push({ x: listMargin.x, y: headingY, size: 15, font: "body", text: "Places in this book" });
-  if (!map) return [left, right];
-  left.rectangles.push({ ...panel, fill: "#a3d3e7" });
-  left.mapSource = { version: map.source, bounds: map.bounds };
-  left.paths = map.shapes;
-  left.dots = [];
-  for (const place of map.labels) left.text.push({ x: place.x, y: place.y, size: 9, font: "body", text: place.name });
-  const pinSize = Math.min(58, Math.max(37, width * .085));
-  const markers: { x: number; y: number; ids: number[]; photo?: AssetGeometry }[] = [];
-  for (const item of mapped) {
-    const coordinate = map.project(item);
-    if (!coordinate) continue;
-    const [x, y] = coordinate;
-    const overlap = markers.find((marker) => Math.abs(marker.x - x) < pinSize + 8 && Math.abs(marker.y - y) < pinSize * .82 + 8);
-    if (overlap) { if (!overlap.ids.includes(item.index)) overlap.ids.push(item.index); }
-    else markers.push({ x, y, ids: [item.index], photo: item.photo });
-  }
-  for (const mark of markers) {
-    const photo = mark.photo;
-    if (photo && !left.frames.some(({ asset }) => asset === photo.id)) {
-      const x = Math.max(panel.x + 3, Math.min(mark.x - pinSize / 2, panel.x + panel.w - pinSize - 3));
-      const y = Math.max(panel.y + 3, mark.y - pinSize * .82 - 6);
-      const w = pinSize, h = pinSize * .82;
-      left.paths.push({ path: `M${x - 2},${y - 2}h${w + 4}v${h + 4}h${-w - 4}Z M${mark.x - 6},${y + h}h12l-6,8Z`, fill: albumPaper });
-      left.frames.push(frame(photo, { x, y, w, h }));
-      if (mark.ids.length > 1) {
-        const count = String(mark.ids.length);
-        left.overlays ??= [];
-        left.overlays.push({ x: x + 4, y: y + h - 15, w: 9 + measure(count, 8, "body"), h: 12, fill: INK });
-        left.text.push({ x: x + 8, y: y + h - 6, size: 8, text: count, font: "body", color: PAPER });
+  const mappedMemories = new Set<string>();
+  const byPlace = new Map<string, { latitude: number; longitude: number; name: string | null; photos: number; photo?: AssetGeometry; accent: number }>();
+  const namedWithoutPin = new Map<string, { name: string; photos: number; photo?: AssetGeometry; accent: number }>();
+  const placeKey = (name: string) => name.trim().normalize("NFC").toLowerCase();
+  for (const story of stories) {
+    const photo = story.photos.find(({ id }) => id === story.hero) ?? story.photos[0];
+    const places = story.places?.length ? story.places : story.coordinates
+      ? [{ ...story.coordinates, name: story.location || null, photos: Math.max(1, story.photos.length) }] : [];
+    for (const place of places) {
+      const name = place.name?.trim() || null;
+      const key = [name ? placeKey(name) : "", place.latitude.toFixed(3), place.longitude.toFixed(3)].join(":");
+      const previous = byPlace.get(key);
+      mappedMemories.add(story.id);
+      if (previous) {
+        previous.photos += place.photos;
+        previous.photo ??= photo;
+      } else {
+        byPlace.set(key, { ...place, name, photo, accent: story.accent });
       }
-      continue;
     }
-    const label = mark.ids.length === 1 ? String(mark.ids[0]) : "+" + mark.ids.length;
-    const radius = label.length > 2 ? 12 : 9;
-    left.dots.push({ x: mark.x, y: mark.y, r: radius, color: INK });
-    left.text.push({ x: mark.x - measure(label, 8, "body") / 2, y: mark.y + 3, size: 8, text: label, font: "body", color: "#ffffff" });
+    for (const { name, photos } of story.destinations ?? []) {
+      if (!name) continue;
+      const key = placeKey(name);
+      const previous = namedWithoutPin.get(key);
+      if (previous) previous.photos += photos;
+      else namedWithoutPin.set(key, { name, photos, photo, accent: story.accent });
+    }
   }
-  const groups = Array.from(Map.groupBy(mapped, (item) => item.key).values());
-  const countPhotos = (group: (typeof mapped)) => group.reduce((sum, item) => sum + item.photos, 0);
-  groups.sort((a, b) => countPhotos(b) - countPhotos(a));
-  if (groups.length === 1 && groups[0][0].photo) {
-    const group = groups[0];
-    const photo = group[0].photo!;
-    const box = { x: listMargin.x, y: panel.y, w: listMargin.w, h: panel.h * .78 };
-    const picture = frame(photo, singleFrame(photo, box));
-    right.frames.push(picture);
-    const y = picture.y + picture.h + 17;
-    const label = ellipsiseIfNeeded(group[0].label, listMargin.w, 12);
-    if (label) right.text.push({ x: picture.x, y, size: 12, font: "body", text: label });
-    const count = countPhotos(group);
-    right.text.push({ x: picture.x, y: y + (label ? 15 : 0), size: 9, font: "body", text: `${count} ${count === 1 ? "photo" : "photos"}` });
-  }
-  const columns = width >= 520 ? 2 : 1;
-  const rowHeight = Math.max(43, Math.min(76, height * .123));
-  const rows = Math.min(6, Math.floor(panel.h / rowHeight));
-  const columnWidth = listMargin.w / columns;
-  const entries = right.frames.length ? [] : groups.slice(0, rows * columns);
-  for (const [index, group] of entries.entries()) {
-    const label = group[0].label;
-    const x = listMargin.x + Math.floor(index / rows) * columnWidth;
-    const y = panel.y + index % rows * rowHeight;
-    const image = group.find(({ photo }) => photo && !right.frames.some(({ asset }) => asset === photo.id))?.photo;
-    const thumbnail = rowHeight * .75;
-    if (image) right.frames.push(frame(image, { x, y, w: thumbnail, h: thumbnail }));
-    const textX = image ? x + thumbnail + 9 : x;
-    const textWidth = columnWidth - (textX - x) - 12;
-    const wrapped = label ? lines(label, textWidth, 11, "body").slice(0, 2) : [];
-    wrapped.forEach((line, lineIndex) => right.text.push({ x: textX, y: y + 15 + lineIndex * 13, size: 11, font: "body",
-      text: ellipsiseIfNeeded(line, textWidth, 11) }));
-    const count = countPhotos(group);
-    right.text.push({ x: textX, y: y + 15 + wrapped.length * 13, size: 9, font: "body", text: `${count} ${count === 1 ? "photo" : "photos"}` });
-  }
-  const missing = stories.length - new Set(mapped.map((item) => item.index)).size;
-  const footer = height - listMargin.edge;
-  right.text.push({ x: listMargin.x, y: footer, size: 10, font: "body", text: missing + " memories without map coordinates" });
-  if (entries.length && groups.length > entries.length) {
-    right.text.push({ x: listMargin.x, y: footer - 15, size: 10, font: "body", text: (groups.length - entries.length) + " additional locations plotted" });
-  }
-  const insets = regions.map((region) => ({ region, nearby: mapped.filter((item) => withinRegion(item, region)) }));
-  const largest = insets.sort((a, b) => b.nearby.length - a.nearby.length)[0];
-  if (map.width > 18 && largest && largest.nearby.length > 1) {
-    const { region, nearby } = largest;
-    const w = panel.w * .34;
-    const h = panel.h * .43;
-    const x = panel.x + panel.w - w - 10;
-    const y = panel.y + panel.h - h - 10;
-    const inset = regionalMap(nearby, { x, y, w, h }, [region]);
-    if (inset) {
-      left.paths.push({ path: `M${x - 4},${y - 15}h${w + 8}v${h + 19}h${-w - 8}Z`, fill: PAPER, stroke: INK },
-        { path: `M${x},${y}h${w}v${h}h${-w}Z`, fill: "#b9dfe5" }, ...inset.shapes);
-      left.text.push({ x: x + 1, y: y - 4, size: 9, font: "body", text: ellipsiseIfNeeded(region.name + " detail", w - 2, 9) });
-      for (const item of nearby) {
-        const local = inset.project(item);
-        if (local) {
-          left.dots.push({ x: local[0], y: local[1], r: 6, color: INK });
-          left.text.push({ x: local[0] - 2, y: local[1] + 2, size: 6, font: "body", text: String(item.index), color: PAPER });
+  const places = [...byPlace.values()];
+  for (const { name } of places) if (name) namedWithoutPin.delete(placeKey(name));
+  const entries = [...places, ...namedWithoutPin.values()];
+  const map = regionalMap(places, panel, regions);
+  const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
+  left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "title",
+    text: measure(mapTitle, 15, "title") > panel.w ? ellipsise(mapTitle, panel.w, 15, "title") : mapTitle });
+  if (map) {
+    left.rectangles.push({ ...panel, fill: mapWater });
+    left.mapSource = { version: map.source, bounds: map.bounds };
+    left.paths = [...map.shapes];
+    for (const place of map.labels) left.text.push({ x: place.x, y: place.y, size: 8, font: "body", color: "#544e5a", text: place.name });
+    const radius = places.length > 80 ? 7 : places.length > 25 ? 8 : 10;
+    const markers: { x: number; y: number }[] = [];
+    const spacing = radius * 2 + 3;
+    for (const [index, place] of places.entries()) {
+      const anchor = map.project(place);
+      if (!anchor) continue;
+      const [x, y] = anchor;
+      let marker = { x, y: y - radius * 1.45 };
+      const fits = ({ x, y }: typeof marker) =>
+        x >= panel.x + radius && x <= panel.x + panel.w - radius &&
+        y >= panel.y + radius && y <= panel.y + panel.h - radius &&
+        markers.every((other) => Math.hypot(other.x - x, other.y - y) >= spacing);
+      for (let ring = 1; !fits(marker) && ring <= 15; ring++) {
+        const count = ring * 8;
+        for (let step = 0; step < count; step++) {
+          const angle = step * 2 * Math.PI / count;
+          const candidate = { x: x + Math.sin(angle) * ring * spacing, y: y - radius * 1.45 - Math.cos(angle) * ring * spacing };
+          if (fits(candidate)) { marker = candidate; break; }
         }
       }
+      markers.push(marker);
+      const { x: mx, y: my } = marker;
+      const r = radius;
+      const label = String(index + 1);
+      const size = label.length > 2 ? 6 : 8;
+      const color = ACCENTS[place.accent % ACCENTS.length] ?? ACCENTS[0];
+      left.paths.push({ path: `M${x},${y}L${mx},${my}`, fill: "none", stroke: INK },
+        { path: `M${mx},${my + r * 1.45}C${mx - r},${my + r * .45} ${mx - r},${my} ${mx - r},${my}a${r},${r} 0 1,1 ${r * 2},0C${mx + r},${my} ${mx + r},${my + r * .45} ${mx},${my + r * 1.45}Z`,
+          fill: color, stroke: INK });
+      left.text.push({ x: mx - measure(label, size, "body") / 2, y: my + size * .34, size, font: "body", text: label });
     }
+    for (const [index, line] of lines(map.attribution, panel.w, 8, "body").entries()) {
+      left.text.push({ x: panel.x, y: panel.y + panel.h + 13 + index * 9, size: 8, font: "body", text: line });
+    }
+  } else {
+    left.text.push({ x: panel.x, y: panel.y + 15, size: 11, font: "body", text: "There are no saved map locations yet." });
   }
-  const attributionY = panel.y + panel.h + 13;
-  for (const [index, line] of lines(map.attribution, panel.w, 8, "body").entries()) {
-    left.text.push({ x: panel.x, y: attributionY + index * 9, size: 8, font: "body", text: line });
+
+  const directory: Page[] = [];
+  const columns = width >= 460 ? 2 : 1;
+  const rowHeight = Math.min(49, Math.max(33, panel.h / 10));
+  const rows = Math.floor(panel.h / rowHeight);
+  const capacity = rows * columns;
+  for (let start = 0; start < Math.max(1, entries.length); start += capacity) {
+    const side = directory.length % 2 === 0 ? opposite : firstSide;
+    const margin = pageMargins(dimensions, side);
+    const right = blank(3 + directory.length, "Places in this book", albumPaper);
+    const columnWidth = margin.w / columns;
+    right.text.push({ x: margin.x, y: headingY, size: 15, font: "title", text: "Places in this book" });
+    for (const [index, place] of entries.slice(start, start + capacity).entries()) {
+      const x = margin.x + Math.floor(index / rows) * columnWidth;
+      const y = panel.y + index % rows * rowHeight;
+      const color = ACCENTS[place.accent % ACCENTS.length] ?? ACCENTS[0];
+      const label = String(start + index + 1);
+      const pinned = "latitude" in place;
+      if (pinned) {
+        right.dots ??= [];
+        right.dots.push({ x: x + 9, y: y + 10, r: 9, color });
+        right.text.push({ x: x + 9 - measure(label, 7, "body") / 2, y: y + 12.5, size: 7, font: "body", text: label });
+      }
+      const image = place.photo && !right.frames.some(({ asset }) => asset === place.photo?.id) ? place.photo : undefined;
+      const thumb = rowHeight - 8;
+      if (image) right.frames.push(frame(image, { x: x + 23, y, w: thumb, h: thumb }));
+      const textX = x + 23 + (image ? thumb + 7 : 0);
+      const textWidth = columnWidth - (textX - x) - 7;
+      const name = place.name || "Saved map location";
+      const wrapped = lines(name, textWidth, 10, "body");
+      for (const [lineIndex, line] of wrapped.slice(0, 2).entries()) {
+        const text = lineIndex === 1 && wrapped.length > 2 ? ellipsise(line, textWidth, 10, "body") : line;
+        right.text.push({ x: textX, y: y + 10 + lineIndex * 11, size: 10, font: "body", text });
+      }
+      if (place.photos > 0 || !pinned) right.text.push({ x: textX, y: y + 11 + Math.min(2, wrapped.length) * 11, size: 8, font: "body",
+        text: pinned ? place.photos + (place.photos === 1 ? " photo" : " photos") : "No map pin" });
+    }
+    const missing = stories.length - mappedMemories.size;
+    if (!start && missing) right.text.push({ x: margin.x, y: height - margin.edge, size: 9, font: "body",
+      text: missing + (missing === 1 ? " memory without map coordinates" : " memories without map coordinates") });
+    directory.push(right);
   }
-  if (!map.local && map.width < 4) {
-    left.text.push({ x: panel.x, y: height - mapMargin.edge, size: 8, font: "body", text: "Regional street detail is unavailable for this area." });
-  }
-  return [left, right];
+  return [left, ...directory];
 }
 
 export function layoutCover(title: string, cover?: AssetGeometry, strict = false, fit?: "fill" | "fit",
   dimensions: BookDimensions = bookFormats.legacy): Page {
-  const front = blank(1, "Title", cover ? albumPaper : INK);
+  const front = blank(1, "Title", ACCENTS[0]);
   const { x, w: width, edge } = pageMargins(dimensions, "right");
   const size = Math.min(32, Math.max(15, Math.min(dimensions.width, dimensions.height) * .049));
   const { ascent, descent } = lineMetrics(size, "title");
@@ -442,19 +445,19 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
     throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
   }
   const top = cover ? edge : dimensions.height * .18;
-  front.rectangles.push({ x, y: top, w: Math.min(40, width * .18), h: 4, fill: ACCENTS[0] });
+  front.rectangles.push({ x, y: top, w: Math.min(40, width * .18), h: 4, fill: INK });
   for (const [index, original] of titleLines.slice(0, maximum).entries()) {
     const text = (index === maximum - 1 && titleLines.length > maximum) || measure(original, size, "title") > width
       ? ellipsise(original, width, size, "title") : original;
     const y = top + 12 + index * height;
-    front.text.push({ x, y: y + ascent, text, size, font: "title", color: cover ? INK : PAPER,
+    front.text.push({ x, y: y + ascent, text, size, font: "title", color: INK,
       bounds: { x, y, w: measure(text, size, "title"), h: height } });
   }
   if (cover) {
     const y = top + 12 + height * Math.min(titleLines.length, maximum) + edge * .68;
     front.frames.push(frame(cover, { x, y, w: width, h: dimensions.height - edge - y }, fit));
   } else {
-    front.text.push({ x, y: dimensions.height - edge - 7, text: "7book", size: 12, font: "title", color: PAPER });
+    front.text.push({ x, y: dimensions.height - edge - 7, text: "7book", size: 12, font: "title" });
   }
   return front;
 }
@@ -470,9 +473,9 @@ export function layoutBook(title: string, revision: number, stories: Story[], wi
   if (withMap) pages.push(...mapSpread(stories, regions, dimensions, side(pages.length)).map((page, index) => ({ ...page, number: pages.length + index + 1 })));
   for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict, dimensions, side(pages.length)));
   if (ends.closing) {
-    const closing = blank(pages.length + 1, "Closing", albumPaper);
-    closing.rectangles.push({ x: width / 2 - 18, y: height / 2 - 12, w: 36, h: 4, fill: ACCENTS[2] });
-    closing.text.push({ x: (width - measure("7book", 12, "title")) / 2, y: height / 2 + 12, text: "7book", size: 12, font: "title" });
+    const closing = blank(pages.length + 1, "Closing", ACCENTS[2]);
+    closing.rectangles.push({ x: width / 2 - 21, y: height / 2 - 20, w: 42, h: 5, fill: INK });
+    closing.text.push({ x: (width - measure("7book", 26, "title")) / 2, y: height / 2 + 16, text: "7book", size: 26, font: "title" });
     pages.push(closing);
   }
   return { title, revision, style: STYLE, width, height, format, pages: pages.map((page, index) => ({ ...page, side: side(index) })) };

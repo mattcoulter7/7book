@@ -317,7 +317,7 @@ export async function photoReview(owner: string, project: string, after?: string
       alternatives: 0, confidence: 0, targets: [warning.asset], memory: warning.memory });
   }
   const rank = (item: ReviewCard & { confidence: number }) => item.confidence ? 10 + item.confidence
-    : item.title === "Full-size photo unavailable" ? 2 : item.title === "Low print resolution" ? 1 : 0;
+    : item.title === "Full-size photo unavailable" ? 2 : item.title === "Low print resolution" ? -1 : 0;
   all.sort((left, right) => rank(right) - rank(left));
   const scoped = printOnly ? all.filter(({ title, change }) => change.kind === "exception" &&
     (title === "Full-size photo unavailable" || title === "Low print resolution"))
@@ -330,7 +330,9 @@ export async function photoReview(owner: string, project: string, after?: string
   const requested = preferKey ? scoped.find(({ asset, key }) => asset === prefer && key === preferKey) : undefined;
   const current = requested ?? nextPlace ?? alternative ?? cards[0];
   const publicCard = ({ targets: _, confidence: __, conflictingCapturePins: ___, fromPhoto: ____, ...card }: Candidate) => card;
-  return { card: current ? publicCard(current) : undefined, revision: book.revision, remaining: remaining.size,
+  const queue = [...Map.groupBy(scoped, ({ asset, change, key }) => change.kind === "exception" ? asset + ":" + key : asset).values()]
+    .map(([item]) => publicCard(item));
+  return { card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
     nextAsset: cards.find(({ asset, thumbnail }) => asset !== current?.asset && thumbnail)?.asset,
     placeExhausted: Boolean(placeFirst && !nextPlace),
     suggestions: cards.filter(({ change }) => change.kind !== "exception").length,

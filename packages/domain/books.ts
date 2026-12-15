@@ -4,7 +4,6 @@ import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, readableEditorialVersions, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
-import { distanceKm } from "@7book/clustering";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
 import { bookFormats, bookSize, isBookSize, type BookSize } from "../../packages/book/formats";
@@ -52,10 +51,11 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
   book.size = bookSize(book.size);
-  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note"> & { chapter_confirmed: boolean }>(`SELECT
-    m.id,m.title,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
+  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">
+    & { chapter_confirmed: boolean; revision: number; included: boolean }>(`SELECT
+    m.id,m.title,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
     trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,CASE WHEN m.note_printable THEN m.context_note END AS note
-    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1 AND m.included
+    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
@@ -74,13 +74,20 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     ORDER BY s.memory,s.position`, [project, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
       embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
-  const stories = ordered.map(({ memory, day, end, location, place, places, tripName }) => ({
-    id: memory.id, title: location || day || "Undated memory", description: "", note: memory.note, chapter: tripName ?? memory.chapter,
+  const published = ordered.filter(({ memory }) => memory.included);
+  const stories = published.map(({ memory, day, end, location, place, places, tripName, destinations }) => ({
+    id: memory.id, title: location || day || "Undated memory", description: "", note: memory.note,
+    chapter: memory.chapter_confirmed ? memory.chapter : tripName,
     accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
-    coordinates: place, places: memory.location_confirmed ? place && places.some((item) => distanceKm(place, item) > .2)
-      ? [{ ...place, name: memory.location || null, photos: 1 }, ...places.filter((item) => distanceKm(place, item) > .2)] : places
-      : places.filter((item) => item.name || !location && places.length > 1),
+    coordinates: place, destinations, places: memory.location_confirmed && place
+      ? [{ ...place, name: memory.location || null, photos: 0 }, ...places].reduce<typeof places>((all, item) => {
+        const same = all.find((saved) => Math.abs(saved.latitude - item.latitude) < .0005 &&
+          Math.abs(saved.longitude - item.longitude) < .0005 && (!item.name || !saved.name || item.name === saved.name));
+        if (same) same.photos += item.photos;
+        else all.push({ regions: [], ...item });
+        return all;
+      }, []) : places,
     photos: grouped.get(memory.id) ?? [], photoFit: book.photo_fit,
   }));
   const photos = stories.flatMap((story) => story.photos);
@@ -89,7 +96,8 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   const suggested = suggestCover(coverPhotos, stories.map((memory) => memory.hero), book.size);
   const override = coverPhotos.find((photo) => photo.id === book.cover_asset);
   const cover = book.include_cover ? (override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y } : suggested) : undefined;
-  return { book, stories, photos, cover, coverPhotos, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
+  const memoryRevisions = Object.fromEntries(published.map(({ memory }) => [memory.id, memory.revision]));
+  return { book, stories, photos, cover, coverPhotos, memoryRevisions, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
 }
 
 async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<ReturnType<typeof loadBook>>>, strict: boolean) {
