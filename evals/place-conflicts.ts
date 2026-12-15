@@ -108,6 +108,32 @@ async function main() {
     assert.equal(existing.card?.type, "placeConflict");
     assert.ok(existing.card.choices?.some(({ label, evidence }) => label === park && evidence.includes("automatically")));
     assert.equal(providerCalls, 2);
+    const [confirmedOnly, nearbyOnly, firstPeer, secondPeer, thirdPeer] = assets.slice(90, 95);
+    const [confirmedMemory, nearbyMemory] = [randomUUID(), randomUUID()];
+    await transaction(async (tx) => {
+      const group = [confirmedOnly, nearbyOnly, firstPeer, secondPeer, thirdPeer];
+      await tx.query("UPDATE project_asset SET included=true WHERE project=$1 AND asset=ANY($2::uuid[])", [project, group]);
+      await tx.query(`INSERT INTO memory(id,project,position,title,location,location_confirmed,latitude,longitude)
+        VALUES ($1,$3,30,'Confirmed memory',$4,true,$5,-.14),($2,$3,31,'Nearby photos','',false,NULL,NULL)`,
+      [confirmedMemory, nearbyMemory, project, park, gardenLatitude]);
+      await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack)
+        SELECT CASE WHEN id=ANY($3::uuid[]) THEN $1::uuid ELSE $2::uuid END,$4,id,'confirmed',id FROM unnest($5::uuid[]) id`,
+      [confirmedMemory, nearbyMemory, [confirmedOnly, firstPeer], project, group]);
+      await tx.query("UPDATE asset_metadata SET raw=$2 WHERE asset=ANY($1::uuid[])", [[confirmedOnly, nearbyOnly], {
+        "ExifIFD:DateTimeOriginal": "2024:06:01 12:00:00",
+      }]);
+      await tx.query("UPDATE asset_metadata SET raw=$2 WHERE asset=ANY($1::uuid[])", [[firstPeer, secondPeer, thirdPeer], {
+        "ExifIFD:DateTimeOriginal": "2024:06:01 12:00:00",
+        "7book:Corrections": { placeLabel: park, latitude: gardenLatitude, longitude: -.14, placeEvidence: "confirmed" },
+      }]);
+    });
+    await saveSuggestionPreference(owner, project, { type: "memory", enabled: true });
+    await saveSuggestionPreference(owner, project, { type: "place", enabled: true });
+    await pool.query("UPDATE photo_review_scan SET scanned_at='-infinity' WHERE project=$1", [project]);
+    for (let attempt = 0; attempt < 10; attempt++) await processPhotoReviewWork(signal);
+    assert.deepEqual((await pool.query(`SELECT asset,overrides->>'automaticPlaceSource' AS source
+      FROM project_asset WHERE project=$1 AND asset=ANY($2) ORDER BY overrides->>'automaticPlaceSource'`, [project, [confirmedOnly, nearbyOnly]])).rows,
+    [{asset: confirmedOnly, source: "memory"}, {asset: nearbyOnly, source: "place"}]);
     if (process.argv.includes("--backend-only")) return;
 
     await mkdir(evidence, { recursive: true });

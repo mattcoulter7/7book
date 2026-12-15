@@ -210,7 +210,10 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       const identity = change.kind === "rotation" ? [change.kind, change.value.turn, photo.embed_checksum]
         : change.kind === "place" && change.value.googlePlaceId ? [change.kind, change.value.googlePlaceId]
           : change.kind === "place" && change.lookup ? [change.kind, change.value, change.lookup] : [change.kind, change.value];
-      const key = hash(identity);
+      const legacyKey = hash(identity);
+      const distinguishSource = independentPlaces && change.kind === "place" && ["memory", "version", "similar", "text"].includes(type);
+      const key = distinguishSource ? hash([type, identity]) : legacyKey;
+      if (key !== legacyKey && photo.dismissals.includes(legacyKey)) return;
       if (change.kind === "rotation" &&
         photo.dismissals.includes(createHash("sha256").update(JSON.stringify([change.kind, change.value])).digest("hex"))) return;
       const existing = proposals.findIndex((item) => item.key === key);
@@ -305,12 +308,27 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       }
       if (needsPlace && photo.grouping !== "theme") {
         const recent = peers.filter((peer) => nearbyCapture(metadata, peer.metadata));
+        const memoryPoint = point(photo.latitude, photo.longitude, true);
+        const independentPeers = recent.filter((peer) => peer.anchor && (peer.metadata.label || peer.metadata.googlePlaceId));
+        const sameSavedPlace = (a: typeof metadata, b: typeof metadata) => compareVenues(a, b, venueRelations) === "same";
+        const representative = independentPeers[0];
+        const agreed = representative && independentPeers.length > 1 &&
+          independentPeers.every((peer) => sameSavedPlace(representative.metadata, peer.metadata));
         if (recent.length === peers.length) {
-          addPlace(.79, point(photo.latitude, photo.longitude, true), photo.location, "This memory has a confirmed location.", undefined, photo.memory_place_id, "memory");
+          const confirmed = normalizeMetadata({}, { placeLabel: photo.location, ...memoryPoint, googlePlaceId: photo.memory_place_id });
+          const supported = Boolean(photo.location || photo.memory_place_id) && independentPeers.some((peer) => sameSavedPlace(confirmed, peer.metadata));
+          addPlace(supported ? .91 : .79, memoryPoint, photo.location,
+            supported ? "This memory’s confirmed place agrees with another photo taken around the same time."
+              : "This memory has a confirmed location.", undefined, photo.memory_place_id, "memory");
         }
         for (const peer of recent) {
-          if (peer.anchor) addPlace(.66, peer.metadata.place, peer.metadata.label ?? "", "Another photo from around the same time in this memory was taken here.",
-            peer.asset, peer.metadata.googlePlaceId);
+          if (!peer.anchor) continue;
+          const corroborated = agreed && sameSavedPlace(representative.metadata, peer.metadata);
+          addPlace(corroborated ? .90 : .66, peer.metadata.place, peer.metadata.label ?? "",
+            corroborated ? "More than one photo from around the same time in this memory was taken here."
+              : "Another photo from around the same time in this memory was taken here.",
+            peer.asset, peer.metadata.googlePlaceId, "place",
+            peer.metadata.venuePoint ? { ...peer.metadata.venuePoint, regions: peer.metadata.placeRegions } : undefined);
         }
       }
       const nearby = photo.day === null || !photo.vector ? [] : [...new Map([
@@ -388,7 +406,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       [], independentPlaces && reason === "Photo locations disagree" ? "placeConflict" : "exception");
     const distinct: typeof proposals = [];
     for (const proposed of proposals.sort((left, right) => right.confidence - left.confidence)) {
-      const same = distinct.find((item) => samePlace(item.change, proposed.change));
+      const same = distinct.find((item) => (!independentPlaces || item.type === proposed.type) && samePlace(item.change, proposed.change));
       if (!same) distinct.push(proposed);
       else for (const [reference, confidence] of proposed.support) {
         same.support.set(reference, Math.max(same.support.get(reference) ?? 0, confidence));
