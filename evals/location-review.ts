@@ -241,6 +241,7 @@ async function main() {
     await offline.route(googleMapsScript, (route) => route.abort());
     const unavailable = await offline.newPage();
     await unavailable.goto(review + "&photo=" + gpsOnly);
+    await unavailable.getByRole("button", { name: "Look up places", exact: true }).click();
     await unavailable.getByText("Place lookup is unavailable. You can pick a place on the map.").waitFor();
     assert.equal(await unavailable.getByRole("button", { name: "Dismiss suggestion" }).count(), 0);
     await offline.close();
