@@ -281,9 +281,9 @@ html:has(.activity-trigger) { scroll-padding-bottom: max(76px, calc(env(safe-are
 @media (max-width: 640px) {
   .activity-dock { position: fixed; z-index: 6; display: flex; justify-content: flex-end; inset: auto 0 0;
     padding: 8px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom));
-    background: var(--paper); border-top: 1px solid var(--border); }
-  .activity-trigger { position: static; }
-  main:has(.activity-dock) { padding-bottom: max(76px, calc(env(safe-area-inset-bottom) + 60px)); }
+    pointer-events: none; }
+  .activity-trigger { position: static; pointer-events: auto; }
+  main:has(.activity-dock, .photo-review) { padding-bottom: max(76px, calc(env(safe-area-inset-bottom) + 60px)); }
 }
 .activity-overlay { position: fixed; z-index: 7; inset: auto max(16px, env(safe-area-inset-right)) max(76px, calc(env(safe-area-inset-bottom) + 60px)) auto;
   width: min(390px, calc(100% - 32px)); max-height: min(65dvh, 560px); display: flex; flex-direction: column; overflow: hidden;
@@ -766,3 +766,21 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 }
 .lightbox-book-list { list-style: none; padding-inline-start: 0; }
 .lightbox-book-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .65rem; margin-block: .4rem; }
+
+.workflow-guide { display: grid; gap: 24px; }
+.workflow-guide h2 { margin-bottom: 12px; }
+.workflow-guide p { max-width: 68ch; }
+.guide-flow { display: flex; gap: 24px; padding: 0; list-style: none; }
+.guide-flow li { position: relative; display: grid; place-items: center; flex: 1 1 0; min-width: 0; padding: 12px;
+  background: var(--cream); border: 1px solid var(--border); border-radius: 10px; text-align: center; font-weight: 700; }
+.guide-flow li:not(:last-child)::after { content: "→" / ""; position: absolute; inset-inline-start: calc(100% + 4px); }
+.guide-suggestions { width: 100%; border-collapse: collapse; table-layout: fixed; line-height: 1.4; }
+.guide-suggestions th, .guide-suggestions td { padding: 9px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.guide-suggestions th:first-child { width: 34%; }
+.guide-suggestions thead { background: var(--cream); }
+.guide-suggestions tr, .workflow-guide h2 { scroll-margin-top: 16px; }
+@media (max-width: 590px) {
+  .guide-flow { flex-direction: column; gap: 20px; }
+  .guide-flow li:not(:last-child)::after { content: "↓" / ""; inset-inline-start: auto; top: calc(100% + 1px); }
+  .guide-suggestions th, .guide-suggestions td { padding-inline: 6px; }
+}

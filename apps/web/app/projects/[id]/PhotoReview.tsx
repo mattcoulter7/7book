@@ -8,6 +8,7 @@ import type { photoReview, ReviewCard, ReviewUndo } from "@7book/domain/photo-re
 import type { readReplacement } from "@7book/domain/memories";
 import type { PlaceOption } from "../../google-place-map";
 import { PhotoLightbox } from "../../PhotoLightbox";
+import { suggestionGuide } from "../../suggestion-guide";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { WorkspaceError, workspaceRequest } from "./workspace-client";
 import { PhotoStrip } from "./PhotoStrip";
@@ -16,10 +17,6 @@ type Review = Awaited<ReturnType<typeof photoReview>>;
 type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
-const typeLabels = { gps: "Place from camera pin", text: "Place from text in the photo", similar: "Place from a similar photo",
-  version: "Place from another version", memory: "Place from this memory", place: "Place from a nearby photo",
-  calendar: "Google Calendar", date: "Capture date or time", rotation: "Rotation", move: "Memory move",
-  placeConflict: "Conflicting places", exception: "Photo issues" };
 type Filter = ReviewCard["type"] | "";
 const identity = (card?: ReviewCard) => card ? card.asset + ":" + card.key : "";
 const queueIndex = (queue: ReviewCard[], card?: ReviewCard) => {
@@ -43,6 +40,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const [lookingUp, setLookingUp] = useState(false);
   const [googleLabel, setGoogleLabel] = useState<{ key: string; label: string }>();
   const active = useRef(false);
+  const content = useRef<HTMLElement>(null);
+  const lastInteraction = useRef(0);
   const [applied, setApplied] = useState<Applied>();
   const [finished, setFinished] = useState(false);
   const storageKey = "7book-review-undo-" + project;
@@ -55,8 +54,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const currentIndex = queueIndex(review.queue, card);
   const place = card?.change.kind === "place" ? card.change : undefined;
   const lookup = place?.lookup;
-  const coordinate = place?.value.latitude !== undefined && place.value.longitude !== undefined
-    ? { latitude: place.value.latitude, longitude: place.value.longitude } : undefined;
+  const coordinate = place?.value.placeDetails ?? (place?.value.latitude !== undefined && place.value.longitude !== undefined
+    ? { latitude: place.value.latitude, longitude: place.value.longitude } : undefined);
   const savedId = place?.value.googlePlaceId;
   const saved = card?.lookupKey ? review.lookupOptions?.[card.lookupKey] : undefined;
   const matched = places?.key === cardScope ? places : saved ? { key: cardScope,
@@ -256,16 +255,42 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
 
   useEffect(() => {
     if (printOnly || details || busy || finished) return;
-    const waitingForPlace = Boolean(card?.lookupKey && !matched);
-    const refreshing = waitingForPlace || review.settings?.some(({ enabled }) => enabled);
-    if (!refreshing && review.suggestions) return;
-    const refresh = () => {
-      if (document.visibilityState === "visible" && !active.current) void advance(undefined, false, true);
+    let stopped = false, pending = false, checked = 0;
+    let timer: number | undefined;
+    const idle = () => !document.hidden && !active.current && Date.now() - lastInteraction.current >= 900 &&
+      !(content.current?.contains(document.activeElement) && document.activeElement?.matches("select, input, summary, :focus-visible"));
+    const noteScroll = () => { lastInteraction.current = Date.now(); };
+    const refresh = async () => {
+      if (pending || !idle() || Date.now() - checked < 3000) return;
+      pending = true;
+      checked = Date.now();
+      const query = new URLSearchParams({ review: "1" });
+      if (focus) query.set("focus", focus);
+      if (onlyPicked) query.set("onlyPicked", "1");
+      if (filter) query.set("suggestion", filter);
+      if (card) { query.set("prefer", card.asset); query.set("preferKey", card.key); }
+      try {
+        const next: Review = await workspaceRequest(project, undefined, "?" + query);
+        if (stopped || !idle()) return;
+        const current = identity(next.card) === cardScope ? next.card : next.queue.find((item) => identity(item) === cardScope);
+        if (JSON.stringify(next) !== JSON.stringify(review)) show(next, current ?? next.card);
+      } catch {} finally { pending = false; }
     };
-    const timer = window.setTimeout(refresh, refreshing ? 4_000 : 30_000);
-    window.addEventListener("focus", refresh);
-    return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
-  }, [review, busy, details, printOnly, finished, cardScope, matched?.key]);
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => { await refresh(); if (!stopped) schedule(); },
+        review.pendingPlaceLookups || review.applyingSuggestions ? 4000 : 30000);
+    };
+    schedule();
+    window.addEventListener("scroll", noteScroll, { passive: true });
+    window.addEventListener("7book-photo-activity", refresh);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", noteScroll);
+      window.removeEventListener("7book-photo-activity", refresh);
+    };
+  }, [review, busy, details, printOnly, finished, filter, onlyPicked, project, focus]);
 
   async function setAutomation(type: Review["settings"][number]["type"], enabled: boolean, undo = false) {
     if (active.current) return;
@@ -286,7 +311,9 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     if (undo) await advance(undefined, true);
   }
 
-  return <section className="workspace-content photo-review">
+  return <section ref={content} className="workspace-content photo-review"
+    onPointerDownCapture={() => { lastInteraction.current = Date.now(); }}
+    onTouchMoveCapture={() => { lastInteraction.current = Date.now(); }}>
     <div className="section-heading">
       <h2 ref={heading} tabIndex={-1}>{printOnly ? "Print quality" : "Action required"}</h2>
       <span aria-live="polite">{printOnly
@@ -304,19 +331,21 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       <label>Suggestion type <select value={filter} disabled={busy} onChange={(event) =>
         void advance(undefined, true, false, onlyPicked, undefined, event.currentTarget.value as Filter)}>
         <option value="">All types</option>
-        {Object.entries(typeLabels).map(([type, label]) => <option key={type} value={type}>
+        {Object.entries(suggestionGuide).map(([type, { label }]) => <option key={type} value={type}>
           {label} ({review.counts?.[type as ReviewCard["type"]] ?? 0})
         </option>)}
       </select></label>
+      {filter && <small>{suggestionGuide[filter].description}</small>}
+      <Link href={`/how-it-works#${filter ? "suggestion-" + filter : "suggestions"}`}>How suggestions work</Link>
       {!focus && <details><summary>Automatic suggestions</summary>
         <p>Enabled changes are applied as your photos are checked. Conflicting places and rotations of photos in multiple books stay in review.</p>
         {(review.settings ?? []).map(({ type, enabled, applied }) => <div key={type}>
           <label><input type="checkbox" checked={enabled} disabled={busy || Boolean(undoType)} onChange={(event) => {
             if (!event.target.checked && applied) setUndoType(type);
             else void setAutomation(type, event.target.checked);
-          }} /> {typeLabels[type]}</label>
+          }} /> {suggestionGuide[type].label}</label>
           {undoType === type && <div role="group" aria-label="Undo automatic changes">
-            <p>Also undo previous automatic changes for {typeLabels[type].toLowerCase()} in this book? Your manual edits will stay.</p>
+            <p>Also undo previous automatic changes for {suggestionGuide[type].label.toLowerCase()} in this book? Your manual edits will stay.</p>
             <div className="photo-actions">
               <button type="button" className="quiet" disabled={busy} onClick={() => void setAutomation(type, false, true)}>Turn off and undo</button>
               <button type="button" className="quiet" disabled={busy} onClick={() => void setAutomation(type, false)}>Turn off and keep changes</button>
@@ -346,7 +375,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           }} /> : <ImageOff size={36} />}
       </button>
       <div className="review-choice">
-        {!printOnly && card.type !== "placeConflict" && <small>{typeLabels[card.type]}</small>}
+        {!printOnly && card.type !== "placeConflict" && <small>{suggestionGuide[card.type].label}</small>}
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
         {label && (option?.source === "geoapify" ? <GeoapifyAttribution />
           : <small className="google-place-attribution" translate="no">Google Maps</small>)}
@@ -354,7 +383,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         {map && <div className="review-place-pin">
           <a href={map} target="_blank" rel="noreferrer">{option?.cameraDistanceMeters === undefined ? "Check pin on Google Maps" : "View suggested place on Google Maps"}</a>
         </div>}
-        {option?.cameraDistanceMeters !== undefined && <small>About {Math.round(option.cameraDistanceMeters / 10) * 10} m from the camera pin</small>}
+        {option?.cameraDistanceMeters !== undefined && <small>About {Math.round(option.cameraDistanceMeters / 10) * 10} m from the {lookup?.referencePin ? "reference" : "camera"} pin</small>}
         {!review.geoapifyMode && !lookup && savedId && !place?.value.placeLabel && !label && <button type="button" className="quiet" disabled={lookingUp}
           onClick={() => void lookupGooglePlace()}>Show saved place</button>}
         {lookup && !matched && (card.lookupKey ? <small role="status">Finding places in the background…</small>
@@ -371,11 +400,13 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           <ul className="review-place-choices">
             {card.choices.map((choice) => <li key={choice.key}>
               <strong>{choice.label}</strong>
-              <small>{typeLabels[choice.type]}</small>
+              <small>{(choice.sources ?? [choice.type]).map((source) => suggestionGuide[source].label).join(" · ")}</small>
+              {card.choices?.some((other) => other !== choice && other.label === choice.label) && choice.point &&
+                <small>{choice.venue?.address || `${choice.point.latitude.toFixed(4)}, ${choice.point.longitude.toFixed(4)}`}</small>}
               <p>{choice.evidence}</p>
               <div className="photo-actions">
                 <button type="button" disabled={busy} onClick={() => void advance("apply", true, false, onlyPicked, undefined, filter, choice)}
-                  aria-label={`Use ${choice.label} (${typeLabels[choice.type]})`}>Use this place</button>
+                  aria-label={`Use ${choice.label} (${suggestionGuide[choice.type].label})`}>{`Use ${choice.label}`}</button>
                 {choice.point && <a href={`https://www.google.com/maps/search/?api=1&query=${choice.point.latitude},${choice.point.longitude}`}
                   target="_blank" rel="noreferrer" aria-label={`Check ${choice.label} on Google Maps`}>Check on map</a>}
               </div>

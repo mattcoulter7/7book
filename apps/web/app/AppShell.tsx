@@ -173,6 +173,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
           <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
+          <Link onClick={() => setProfile(false)} href="/how-it-works">How it works</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
           <button className="quiet" type="button" onClick={() => {
             setProfile(false);

@@ -24,7 +24,7 @@ import type { SavedPlace } from "@7book/contracts/saved-place";
 const dayMs = 86_400_000;
 type Place = { latitude: number; longitude: number };
 type PlaceCorrection = Partial<Place> & { placeLabel: string; googlePlaceId?: string; placeDetails?: SavedPlace };
-export type PlaceLookup = { text?: string; near?: Place; atPin?: boolean };
+export type PlaceLookup = { text?: string; near?: Place; atPin?: boolean; referencePin?: boolean };
 type ReviewChange = { kind: "place"; value: PlaceCorrection; lookup?: PlaceLookup }
   | { kind: "date"; value: { day: string } | { capture: string } }
   | { kind: "rotation"; value: { revision: number; turn: 90 | 180 | 270 } }
@@ -37,7 +37,8 @@ type SuggestionType = typeof suggestionTypes[number];
 export type ReviewCard = { type: SuggestionType; key: string; asset: string; title: string; evidence: string; references: string[];
   change: ReviewChange; lookupKey?: string; guard?: string; affected?: number; rejectedVenues?: string[]; alternatives: number; thumbnail: boolean; memory: string | null; repairable?: boolean;
   choices?: PlaceChoice[] };
-type PlaceChoice = { key: string; type: SuggestionType; label: string; point?: Place; venue?: SavedPlaceOption; guard?: string; evidence: string; references: string[] };
+type PlaceChoice = { key: string; type: SuggestionType; label: string; point?: Place; venue?: SavedPlaceOption; guard?: string;
+  evidence: string; references: string[]; sources?: SuggestionType[]; googlePlaceId?: string };
 
 type Row = {
   asset: string; state: string; thumb: boolean; raw: RawMetadata; overrides: RawMetadata; memory: string | null;
@@ -87,7 +88,8 @@ function savedOptions(rows: Awaited<ReturnType<typeof searchGeoapify>>, request:
 }
 type Candidate = ReviewCard & { checksum?: string | null; confidence: number; targets: string[]; fromPhoto?: boolean; conflictingCapturePins?: Place[]; conflictOnly?: boolean };
 
-const placeWords = (label: string) => label.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const placeWords = (label: string) => label.normalize("NFKD").toLowerCase()
+  .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const matchesText = (name: string, text: string) => Boolean(placeWords(text) && (" " + placeWords(name) + " ").includes(" " + placeWords(text) + " "));
 
 async function savedPlaceOptions(db: Tx | typeof pool, cards: Candidate[]) {
@@ -109,24 +111,37 @@ function placeDisagreement(cards: Candidate[], options: Record<string, SavedPlac
       ? { latitude: value.latitude, longitude: value.longitude } : undefined);
     const label = venue?.label || value.placeLabel;
     if (!label && !point) return [];
-    return [{ key: card.key, guard: card.guard, type: card.type, label: label || card.title, point, venue,
+    return [{ key: card.key, guard: card.guard, type: card.type, label: label || card.title, point, venue, googlePlaceId: venue ? undefined : value.googlePlaceId,
       evidence: card.evidence, references: card.references }];
   });
-  const disagree = (a: PlaceChoice, b: PlaceChoice) => {
-    const sameName = placeWords(a.label) === placeWords(b.label);
-    if (!a.point || !b.point) return !sameName && !a.label.startsWith("Use this ") && !b.label.startsWith("Use this ");
-    const coarse = a.venue?.specific === false || b.venue?.specific === false;
-    return distanceKm(a.point, b.point) > (coarse ? 2 : sameName ? .5 : .12);
+  const sameDestination = (a: PlaceChoice, b: PlaceChoice) => {
+    if (a.googlePlaceId && a.googlePlaceId === b.googlePlaceId) return true;
+    const name = placeWords(a.label);
+    if (!name || name !== placeWords(b.label) || a.label.startsWith("Use this ")) return false;
+    // A point in a reserve or locality can be kilometres from its named map marker.
+    return !a.point || !b.point || distanceKm(a.point, b.point) <= 10;
   };
-  const conflicts = choices.filter((choice) => choices.some((other) => disagree(choice, other)));
+  const disagree = (a: PlaceChoice, b: PlaceChoice) => {
+    if (a === b || sameDestination(a, b)) return false;
+    if (!a.point || !b.point) return !a.label.startsWith("Use this ") && !b.label.startsWith("Use this ") &&
+      !a.label.startsWith("Name unavailable") && !b.label.startsWith("Name unavailable");
+    const coarse = a.venue?.specific === false || b.venue?.specific === false;
+    return distanceKm(a.point, b.point) > (coarse ? 2 : .12);
+  };
   const pending = places.length > 1 && places.some((card) => card.lookupKey && !Object.hasOwn(options, card.lookupKey));
+  const grouped: PlaceChoice[][] = [];
+  for (const choice of choices) {
+    const group = grouped.find((items) => items.every((other) => sameDestination(choice, other)));
+    if (group) group.push(choice);
+    else grouped.push([choice]);
+  }
+  const conflicts = grouped.filter((group) => grouped.some((other) =>
+    group !== other && group.every((choice) => other.every((alternative) => disagree(choice, alternative)))));
   if (!conflicts.length) return { pending, conflict: undefined };
-  const set = new Set<string>();
-  const distinct = conflicts.filter((choice) => {
-    const signature = JSON.stringify([choice.type, choice.label, choice.point]);
-    if (set.has(signature)) return false;
-    set.add(signature);
-    return true;
+  const distinct = conflicts.map((group) => {
+    const primary = group.find(({ venue }) => venue) ?? group[0];
+    return { ...primary, sources: [...new Set(group.map(({ type }) => type))],
+      references: [...new Set(group.flatMap(({ references }) => references))] };
   });
   const first = places[0];
   const conflict: Candidate = { ...first, type: "placeConflict", key: hash(["place-conflict", distinct.map(({ key, venue }) => [key, venue?.id]).sort()]),
@@ -134,6 +149,20 @@ function placeDisagreement(cards: Candidate[], options: Record<string, SavedPlac
     choices: distinct, references: [...new Set(distinct.flatMap(({ references }) => references))].slice(0, 4), confidence: 1.1,
     change: { kind: "exception", value: { reason: "Places disagree" } }, lookupKey: undefined, affected: 1, targets: [first.asset] };
   return { pending, conflict };
+}
+
+async function savedReferenceNames(db: Tx | typeof pool, owner: string, ids: string[]) {
+  if (!ids.length) return new Map<string, string>();
+  const { rows } = await db.query<{ id: string; label: string }>(`SELECT DISTINCT id,label FROM (
+    SELECT pa.overrides->>'googlePlaceId' AS id,pa.overrides->>'placeLabel' AS label FROM project_asset pa
+    JOIN project p ON p.id=pa.project AND p.archived_at IS NULL WHERE pa.owner=$1 AND pa.included
+    UNION ALL SELECT md.corrections->>'googlePlaceId',md.corrections->>'placeLabel' FROM asset_metadata md
+    JOIN asset a ON a.id=md.asset AND a.owner=$1 AND a.deleted_at IS NULL
+    UNION ALL SELECT m.google_place_id,m.location FROM memory m JOIN project p ON p.id=m.project AND p.owner=$1
+    WHERE m.location_confirmed AND p.archived_at IS NULL
+  ) names WHERE id=ANY($2::text[]) AND btrim(label)<>'' ORDER BY label`, [owner, ids]);
+  return new Map([...Map.groupBy(rows, ({ id }) => id)].flatMap(([id, names]) =>
+    new Set(names.map(({ label }) => placeWords(label))).size === 1 ? [[id, names[0].label] as const] : []));
 }
 
 async function candidates(db: Tx | typeof pool, owner: string, project: string, focus?: string, onlyPicked = false) {
@@ -175,6 +204,11 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       || metadata.placeEvidence === "confirmed" || Boolean(metadata.googlePlaceId && !metadata.placeEvidence)) };
   });
   const independentPlaces = usesGeoapify();
+  const unnamedReferences = [...new Set(photos.flatMap(({ metadata, memory_place_id, location }) => [
+    ...(!metadata.label && metadata.googlePlaceId ? [metadata.googlePlaceId] : []),
+    ...(!location && memory_place_id ? [memory_place_id] : []),
+  ]))];
+  const referenceNames = await savedReferenceNames(db, owner, unnamedReferences);
   const thumbnails = new Set(photos.filter(({ thumb }) => thumb).map(({ asset }) => asset));
   const venueRelations = await bookVenueRelations(db, project);
   const memories = Map.groupBy(photos.filter((photo) => photo.memory), (photo) => photo.memory);
@@ -253,10 +287,17 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     };
     const addPlace = (confidence: number, place: Place | null, label: string, evidence: string, anchor?: string, googlePlaceId?: string | null,
       type: SuggestionType = "place", placeDetails?: SavedPlace) => {
+      if (!label && googlePlaceId) label = referenceNames.get(googlePlaceId) ?? "";
       if (!place && !label && !googlePlaceId) return;
+      if (independentPlaces && googlePlaceId && !label && place) {
+        add(confidence, { kind: "place", value: { ...place, placeLabel: "", googlePlaceId },
+          lookup: { atPin: true, near: place, referencePin: true } }, "Place from the reference pin",
+          "The reference supplies a pin. Check the place found at those coordinates.", anchor ? [anchor] : [], type);
+        return;
+      }
       add(confidence, { kind: "place", value: { ...place, placeLabel: label.slice(0, 100), ...(googlePlaceId ? { googlePlaceId } : {}),
         ...(placeDetails ? { placeDetails } : {}) } },
-        label || (googlePlaceId ? "Use this saved place" : "Use this reference pin"), evidence, anchor ? [anchor] : [], type);
+        label || (googlePlaceId ? "Name unavailable for this saved place" : "Use this reference pin"), evidence, anchor ? [anchor] : [], type);
     };
     if (photo.state === "ready") {
       const rotation = rotationSuggestion.safeParse(photo.rating?.rotation);
@@ -424,8 +465,9 @@ export async function photoReview(owner: string, project: string, after?: string
   const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const [candidatesForView, print, settings] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
-    focus && !printOnly ? [] : readReviewWarnings(owner, project), readSuggestionSettings(pool, project)]);
+  const [candidatesForView, print, settings, applying] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
+    focus && !printOnly ? [] : readReviewWarnings(owner, project), readSuggestionSettings(pool, project),
+    pool.query("SELECT 1 FROM photo_review_activity WHERE project=$1 AND kind='review_apply' AND remaining>0", [project])]);
   const { options: lookupOptions, pending: pendingPlaceLookups } = await savedPlaceOptions(pool, candidatesForView);
   const all = usesGeoapify() ? [...Map.groupBy(candidatesForView, ({ asset }) => asset).values()].flatMap((cards) => {
     const { conflict } = placeDisagreement(cards, lookupOptions);
@@ -461,7 +503,8 @@ export async function photoReview(owner: string, project: string, after?: string
   const publicCard = ({ targets: _, confidence: __, conflictingCapturePins: ___, fromPhoto: ____, checksum: _____, ...card }: Candidate) => card;
   const queue = [...Map.groupBy(filtered, ({ asset, change, key }) => change.kind === "exception" ? asset + ":" + key : asset).values()]
     .map(([item]) => publicCard(item));
-  return { counts, settings, lookupOptions, pendingPlaceLookups, geoapifyMode: usesGeoapify(), card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
+  return { counts, settings, lookupOptions, pendingPlaceLookups, applyingSuggestions: Boolean(applying.rowCount), geoapifyMode: usesGeoapify(),
+    card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
     nextAsset: cards.find(({ asset, thumbnail }) => asset !== current?.asset && thumbnail)?.asset,
     placeExhausted: Boolean(placeFirst && !nextPlace),
     suggestions: cards.filter(({ change, type }) => change.kind !== "exception" || type === "placeConflict").length,
@@ -583,7 +626,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
             throw new BookError("REVIEW_ACTION", "Choose a place from the current results.");
           }
           fields = { googlePlaceId: null, placeLabel: option.label, placeDetails: { ...option.point, regions: option.regions },
-            ...(!lookup.atPin ? option.point : card.conflictingCapturePins && lookup.near ? lookup.near : {}) };
+            ...(!lookup.atPin || lookup.referencePin ? option.point : card.conflictingCapturePins && lookup.near ? lookup.near : {}) };
         } else {
           const clean = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
           const text = lookup.text;
@@ -676,6 +719,7 @@ export async function saveSuggestionPreference(owner: string, project: string, i
 
 function eligibleForAutomation(card: Candidate) {
   if (card.conflictOnly || card.conflictingCapturePins) return false;
+  if (card.change.kind === "place" && card.change.lookup?.referencePin) return false;
   if (card.type === "gps") return Boolean(card.lookupKey && !card.rejectedVenues?.length);
   if (card.type === "move") return card.alternatives === 0 && card.confidence >= .745;
   if (card.type === "rotation") return card.change.kind === "rotation" && card.change.value.revision === 1;

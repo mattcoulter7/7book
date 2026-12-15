@@ -158,6 +158,27 @@ async function main() {
             await page.getByRole("button", { name: /^Activity/ }).tap();
             await page.getByRole("complementary", { name: "Activity" }).getByText("Applying automatic suggestions").waitFor();
             await page.getByRole("button", { name: "Close activity" }).tap();
+            const filter = page.getByRole("combobox", { name: "Suggestion type" });
+            let reviewRequests = 0;
+            await page.route("**/workspace?review=1*", async (request) => {
+              reviewRequests++;
+              await delay(250);
+              await request.continue();
+            });
+            await filter.focus();
+            await page.evaluate(() => {
+              window.dispatchEvent(new Event("focus"));
+              window.dispatchEvent(new Event("7book-photo-activity"));
+            });
+            await delay(4200);
+            assert.equal(reviewRequests, 0);
+            assert.equal(await filter.isDisabled(), false);
+            await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+            const refresh = page.waitForRequest((request) => request.url().includes("workspace?review=1"));
+            await page.evaluate(() => window.dispatchEvent(new Event("7book-photo-activity")));
+            await refresh;
+            assert.equal(await filter.isDisabled(), false);
+            await page.getByRole("heading", { name: "Places disagree" }).waitFor();
           }
           if (engine === chromium && (width === 390 || width === 1440)) {
             await page.evaluate(() => document.fonts.ready);
@@ -170,6 +191,14 @@ async function main() {
           await page.reload();
           await page.getByRole("heading", { name: new RegExp(park) }).waitFor();
           assert.equal(placeRequests, 0);
+          if (width === 390 || width === 1440) {
+            await page.goto(origin + "/how-it-works");
+            await page.getByRole("heading", { name: "How it works" }).waitFor();
+            await page.getByRole("list", { name: "After a correction" }).waitFor();
+            assert.equal(await page.getByRole("table").getByRole("row").count(), 13);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+            if (engine === chromium) await page.screenshot({ path: `${evidence}/guide-${width}.png`, fullPage: true });
+          }
           await context.close();
         }
       } finally { await browser.close(); }
@@ -190,6 +219,38 @@ async function main() {
       await page.getByRole("heading", { name: "Places disagree" }).waitFor();
       await context.close();
     } finally { await browser.close(); }
+    await pool.query("UPDATE asset_metadata SET raw=$2 WHERE asset=$1", [similar, { "ExifIFD:DateTimeOriginal": date,
+      "7book:Corrections": { placeLabel: park.toUpperCase(), latitude: gardenLatitude + .06, longitude: -.14, placeEvidence: "confirmed" },
+    }]);
+    const combined = await photoReview(owner, project, undefined, undefined, undefined, subject);
+    assert.equal(combined.card?.choices?.length, 2);
+    assert.ok(combined.card.choices.some(({ sources }) => sources?.includes("gps") && sources.includes("similar")));
+    await pool.query("DELETE FROM asset_analysis WHERE asset=$1", [subject]);
+    const agreeing = await photoReview(owner, project, undefined, undefined, undefined, subject);
+    assert.equal(agreeing.counts.placeConflict ?? 0, 0);
+
+    const [unnamed, reference, named] = assets.slice(96, 99);
+    const legacyMemory = randomUUID();
+    await transaction(async (tx) => {
+      await tx.query("UPDATE project_asset SET included=true WHERE project=$1 AND asset=ANY($2::uuid[])", [project, [unnamed, reference, named]]);
+      await tx.query("INSERT INTO memory(id,project,position,title) VALUES($1,$2,32,'Reference visit')", [legacyMemory, project]);
+      await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack)
+        SELECT $1,$2,id,'confirmed',id FROM unnest($3::uuid[]) id`, [legacyMemory, project, [unnamed, reference]]);
+      await tx.query("UPDATE asset_metadata SET raw=$2 WHERE asset=$1", [unnamed, { "ExifIFD:DateTimeOriginal": "2022:06:01 12:00:00" }]);
+      await tx.query("UPDATE asset_metadata SET raw=$2 WHERE asset=$1", [reference, { "ExifIFD:DateTimeOriginal": "2022:06:01 12:00:00",
+        "Composite:GPSLatitude": cameraLatitude, "Composite:GPSLongitude": -.14,
+        "7book:Corrections": { googlePlaceId: "legacy-fixture-pin", placeEvidence: "confirmed" },
+      }]);
+    });
+    const cached = await photoReview(owner, project, undefined, undefined, undefined, unnamed);
+    assert.ok(cached.card?.lookupKey);
+    assert.equal(cached.lookupOptions[cached.card.lookupKey][0].label, park);
+    await pool.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2", [project, named, {
+      googlePlaceId: "legacy-fixture-pin", placeLabel: "Fixture saved venue",
+    }]);
+    const reused = await photoReview(owner, project, undefined, undefined, undefined, unnamed);
+    assert.equal(reused.card?.title, "Fixture saved venue");
+    assert.equal(reused.card.lookupKey, undefined);
     assert.equal(providerCalls, 2);
     console.log("Saved photo, memory and trip locations, lookup-free captions, Activity, three conflicting sources and keyboard resolution with undo passed.");
   } finally { globalThis.fetch = realFetch; }
