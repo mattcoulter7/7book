@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Share2, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { emptySelection, extendGroupSelection, extendSelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
+import { emptySelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
 import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
@@ -71,6 +71,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     | { op: "undoCorrection" | "undoTrash"; change: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const photoButtons = useRef(new Map<string, HTMLButtonElement>());
+  const rangeOrigin = useRef<string>(null);
   const lightboxOpener = useRef<HTMLButtonElement | null>(null);
   const actionOpener = useRef<HTMLButtonElement | null>(null);
   const actionPanel = useRef<HTMLDivElement>(null);
@@ -167,12 +168,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     && (!membership || photo.projects.includes(membership))
     && (filter === "all" || filter === "selected" && allSelected.has(photo.id) || filter === "unpicked" && !photo.keeper
       || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict)
+      || filter === "missing-date" && photo.needsDate
+      || filter === "missing-place" && (photo.missingPlaceName ?? photo.needsPlace)
+      || filter === "missing-coordinates" && (photo.missingCoordinates ?? photo.needsPlace)
+      || filter === "in-book" && photo.projects.length > 0
+      || filter === "outside-books" && photo.projects.length === 0
       || filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state))
       || filter === "standouts" && (photo.score ?? 0) >= 80));
     return matches?.visual && ranks ? found.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!) : found;
   }, [searchPhotos, matches, day, membership, filter, allSelected]);
   const hasUploads = (!project || reuse) && gallery.photos.some((photo) => photo.upload);
-  const grouping = matches?.visual ? "matches" : hasUploads ? groupBy ?? (project ? "date" : "upload") : "date";
+  const grouping = matches?.visual ? "matches" : groupBy ?? (hasUploads && !project ? "upload" : "date");
   const geographic = useMemo(() => {
     if (!visibleOnMap) return filtered;
     const mapped = new Set(visibleOnMap);
@@ -184,8 +190,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     const nearby = new Set(similarPhotos);
     return geographic.filter(({ id }) => nearby.has(id));
   }, [geographic, similarPhotos]);
-  const groups = useMemo(() => layoutGallery(visible, width, grouping), [visible, width, grouping]);
-  const visibleIds = useMemo(() => groups.flatMap((group) => group.photos.map((photo) => photo.id)), [groups]);
+  const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project),
+    [visible, width, grouping, books, membership, project]);
+  const visibleTiles = useMemo(() => groups.flatMap((group) => group.photos.map(({ id }) => ({ id, key: group.key + ":" + id }))), [groups]);
+  const visibleIds = useMemo(() => [...new Set(visibleTiles.map(({ id }) => id))], [visibleTiles]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
   const hidden = [...allSelected].filter((id) => !visibleSet.has(id)).length;
   const selectedPhoto = searchPhotos.find((photo) => photo.id === inspecting) ?? gallery.photos.find((photo) => photo.id === inspecting);
@@ -201,9 +209,21 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [visible.length > 0]);
 
   function openPhoto(id: string, review = false) { setInspecting(id); setStackOpen(false); setReviewing(review); }
-  function toggle(id: string, range = false) {
+  function rangeKeys(first: string, last = first) {
+    const origin = visibleTiles.findIndex(({ key }) => key === rangeOrigin.current);
+    if (origin < 0) return null;
+    const start = visibleTiles.findIndex(({ key }) => key === first);
+    const end = visibleTiles.findIndex(({ key }) => key === last);
+    return new Set(visibleTiles.slice(Math.min(origin, start), Math.max(origin, end) + 1).map(({ id }) => id));
+  }
+  function toggle(id: string, tile: string, extend = false) {
     if (busy || action) return;
-    setSelection((current) => range ? extendSelection(current, visibleIds, id) : toggleSelection(current, id));
+    const range = extend ? rangeKeys(tile) : null;
+    if (range) setSelection((current) => ({ ...current, range }));
+    else {
+      rangeOrigin.current = tile;
+      setSelection((current) => toggleSelection(current, id));
+    }
   }
 
   function cancelPress() {
@@ -211,9 +231,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     press.current = null;
   }
 
-  function choose(photo: GalleryPhoto, event: MouseEvent<HTMLButtonElement>) {
+  function choose(photo: GalleryPhoto, tile: string, event: MouseEvent<HTMLButtonElement>) {
     if (longPressed.current && event.detail > 0) { longPressed.current = false; return; }
-    if (event.shiftKey || selecting || event.metaKey || event.ctrlKey) toggle(photo.id, event.shiftKey);
+    if (event.shiftKey || selecting || event.metaKey || event.ctrlKey) toggle(photo.id, tile, event.shiftKey);
     else { lightboxOpener.current = event.currentTarget; openPhoto(photo.id); }
   }
 
@@ -229,10 +249,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }
   function clear(restoreFocus = false) {
     if (restoreFocus) {
-      const anchor = selection.anchor && photoButtons.current.get(selection.anchor);
+      const anchor = rangeOrigin.current && photoButtons.current.get(rangeOrigin.current);
       (anchor || filterButton.current)?.focus({ preventScroll: true });
     }
     setSelection(emptySelection());
+    rangeOrigin.current = null;
     setAction(null);
   }
   function closeInspector() {
@@ -295,9 +316,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <div className="photo-actions">
-        {hasUploads && !matches?.visual && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
-          onChange={(event) => setGroupBy(event.target.value === "upload" ? "upload" : "date")}>
-          <option value="upload">Upload batch</option><option value="date">Capture date</option>
+        {gallery.total > 0 && !matches?.visual && !reuse && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+          onChange={(event) => setGroupBy(event.target.value as GalleryGrouping)}>
+          {hasUploads && <option value="upload">Upload batch</option>}<option value="date">Capture date</option>
+          {!project && <option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option>
         </select>}
         <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><ListFilter size={18} /></button>
         {headerAction}
@@ -308,6 +330,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {showFilters && <div className="photo-actions gallery-filters">
       <label>Show <select value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
+        <option value="missing-date">Missing capture date</option><option value="missing-place">Missing place name</option>
+        <option value="missing-coordinates">Missing map coordinates</option>
+        {!project && <><option value="in-book">In a photo book</option><option value="outside-books">Outside every photo book</option></>}
         <option value="selected">My current selection</option><option value="unpicked">Not in a spread</option><option value="standouts">Standouts</option>
       </select></label>
       <label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
@@ -343,7 +368,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         const uploadedAt = upload ? formatUpload.format(new Date(upload.at)) : null;
         const label = grouping === "matches" ? "Visual matches" : grouping === "date" ? dayLabel(group.day) : upload
           ? upload.archiveNames.join(", ") || "Upload"
-          : "No recorded upload batch";
+          : group.label || (grouping === "book" ? "Outside every photo book" : grouping === "memory" ? "No memory"
+            : grouping === "place" ? "No place name" : "No recorded upload batch");
         const groupLabel = upload ? `${label} · ${uploadedAt}` : label;
         const ids = group.photos.map((photo) => photo.id);
         const count = ids.filter((id) => allSelected.has(id)).length;
@@ -357,7 +383,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
               aria-label={(checked ? "Deselect " : "Select ") + groupLabel + " photos"} title={(checked ? "Deselect " : "Select ") + groupLabel + " photos"}
               onClick={(event) => {
                 if (busy || action) return;
-                setSelection((current) => event.shiftKey ? extendGroupSelection(current, visibleIds, ids) : toggleGroup(current, ids));
+                const end = group.key + ":" + ids.at(-1);
+                const range = event.shiftKey ? rangeKeys(group.key + ":" + ids[0], end) : null;
+                if (range) setSelection((current) => ({ ...current, range }));
+                else {
+                  rangeOrigin.current = end;
+                  setSelection((current) => toggleGroup(current, ids));
+                }
               }}>
               {mixed ? <Minus size={16} /> : <Check size={16} />}
             </button>
@@ -368,19 +400,20 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           </div>
           {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={{ height }}>
             {tiles.map(({ photo, width }) => {
+              const tile = group.key + ":" + photo.id;
               const selected = allSelected.has(photo.id);
               const status = photo.steps.find((step) => ["failed", "blocked", "running", "retrying", "pending"].includes(step.state));
               return <div className={selected ? "wave-tile chosen" : "wave-tile"} key={photo.id} style={{ width }} data-gallery-photo={photo.id}>
-                <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(photo.id, button); else photoButtons.current.delete(photo.id); }}
+                <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(tile, button); else photoButtons.current.delete(tile); }}
                   draggable={Boolean(onPhotoDrag && photo.state === "ready")} aria-label={"Photo · " + dayLabel(photo.day)}
-                  aria-pressed={selecting ? selected : undefined} onClick={(event) => choose(photo, event)}
+                  aria-pressed={selecting ? selected : undefined} onClick={(event) => choose(photo, tile, event)}
                   onPointerDown={(event) => {
                     cancelPress();
                     longPressed.current = false;
                     if (event.pointerType !== "touch") return;
                     press.current = { x: event.clientX, y: event.clientY, timer: window.setTimeout(() => {
                       longPressed.current = true;
-                      toggle(photo.id);
+                      toggle(photo.id, tile);
                     }, 420) };
                   }} onPointerUp={cancelPress} onPointerCancel={cancelPress}
                   onPointerMove={(event) => { if (press.current && Math.hypot(event.clientX - press.current.x, event.clientY - press.current.y) > 8) cancelPress(); }}
@@ -394,11 +427,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                     onPhotoDrag({ ids, lead: photo.id });
                   }} onDragEnd={() => onPhotoDrag?.(null)}
                   onKeyDown={(event) => {
-                    if (event.key === " ") { event.preventDefault(); toggle(photo.id, event.shiftKey); return; }
+                    if (event.key === " ") { event.preventDefault(); toggle(photo.id, tile, event.shiftKey); return; }
                     const direction = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
                     if (!direction) return;
                     event.preventDefault();
-                    let target = visibleIds[visibleIds.indexOf(photo.id) + direction];
+                    let target = visibleTiles[visibleTiles.findIndex(({ key }) => key === tile) + direction]?.key;
                     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                       const origin = event.currentTarget.getBoundingClientRect();
                       let best = Infinity;
@@ -413,7 +446,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                     if (!target) return;
                     if (event.shiftKey) {
                       if (busy || action) return;
-                      setSelection((current) => extendSelection(current.anchor ? current : toggleSelection(current, photo.id), visibleIds, target));
+                      if (!rangeOrigin.current || !visibleTiles.some(({ key }) => key === rangeOrigin.current)) rangeOrigin.current = tile;
+                      const range = rangeKeys(target);
+                      if (range) setSelection((current) => ({ ...current, range, anchor: current.anchor ?? photo.id }));
                     }
                     photoButtons.current.get(target)?.focus();
                   }}>
@@ -425,7 +460,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                 </button>
                 <PhotoScore score={photo.score} />
                 <button className="check-circle tile-select" type="button" aria-label={selected ? "Deselect photo" : "Select photo"} aria-pressed={selected}
-                  title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, event.shiftKey)}><Check size={16} /></button>
+                  title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, tile, event.shiftKey)}><Check size={16} /></button>
                 {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
                   aria-label="Review this photo’s date or place" title="Review date or place" onClick={(event) => {
                     lightboxOpener.current = event.currentTarget; openPhoto(photo.id, true);

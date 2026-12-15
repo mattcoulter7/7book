@@ -9,11 +9,18 @@ import type { PlaceOption } from "../../google-place-map";
 import { PhotoLightbox } from "../../PhotoLightbox";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { WorkspaceError, workspaceRequest } from "./workspace-client";
+import { PhotoStrip } from "./PhotoStrip";
 
 type Review = Awaited<ReturnType<typeof photoReview>>;
 type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+const identity = (card?: ReviewCard) => card ? card.asset + ":" + card.key : "";
+const queueIndex = (queue: ReviewCard[], card?: ReviewCard) => {
+  const index = queue.findIndex((item) => identity(item) === identity(card));
+  return index >= 0 || card?.change.kind === "exception" ? index : queue.findIndex((item) =>
+    item.asset === card?.asset && item.change.kind !== "exception");
+};
 
 export function PhotoReview({ project, library, initial, focus, printOnly = false }: {
   project: string; library: string; initial: Review; focus?: string; printOnly?: boolean;
@@ -28,12 +35,15 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const [address, setAddress] = useState<{ key: string; label: string }>();
   const active = useRef(false);
   const [applied, setApplied] = useState<Applied>();
+  const [finished, setFinished] = useState(false);
   const storageKey = "7book-review-undo-" + project;
   const opener = useRef<HTMLElement>(null);
-  const skip = useRef<string>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
+  const filmstrip = useRef<HTMLElement>(null);
+  const cursorKey = "7book-review-position:" + project + ":" + (focus || (printOnly ? "print" : "all"));
   const { card } = review;
-  const cardScope = card ? card.asset + ":" + card.key : "";
+  const cardScope = identity(card);
+  const currentIndex = queueIndex(review.queue, card);
   const place = card?.change.kind === "place" ? card.change : undefined;
   const lookup = place?.lookup;
   const coordinate = place?.value.latitude !== undefined && place.value.longitude !== undefined
@@ -50,10 +60,75 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   }) : undefined;
 
   useEffect(() => {
-    if (!review.nextAsset) return;
+    const next = review.queue[currentIndex + 1]?.asset;
+    if (!next) return;
     const image = new Image();
-    image.src = "/api/photos/" + review.nextAsset + "/preview";
-  }, [review.nextAsset]);
+    image.src = "/api/photos/" + next + "/preview";
+  }, [currentIndex, review.queue]);
+
+  useEffect(() => {
+    let mounted = true;
+    async function restore(data: Review, picked: boolean) {
+      if (!mounted) return;
+      setOnlyPicked(picked);
+      try {
+        const saved: { key: string; index: number; tail?: string; count?: number; revision?: number } | null = JSON.parse(
+          sessionStorage.getItem(cursorKey + (picked ? ":picked" : "")) ?? "null");
+        if (!saved) { setReview(data); return; }
+        let restored = data.queue.find((item) => identity(item) === saved.key);
+        if (!restored && saved.key.includes(":")) {
+          const [asset, key] = saved.key.split(":");
+          if (data.queue.some((item) => item.asset === asset)) {
+            const query = new URLSearchParams({ review: "1", prefer: asset, preferKey: key });
+            if (focus) query.set("focus", focus);
+            if (picked) query.set("onlyPicked", "1");
+            if (printOnly) query.set("print", "1");
+            const result: Review = await workspaceRequest(project, undefined, "?" + query);
+            if (!mounted) return;
+            if (identity(result.card) === saved.key) { data = result; restored = result.card; }
+          }
+        }
+        restored ??= data.queue[saved.index];
+        const end = saved.key === "end" && saved.tail === identity(data.queue.at(-1)) &&
+          saved.count === data.queue.length && saved.revision === data.revision;
+        setFinished(end);
+        setReview({ ...data, card: end ? undefined : restored ?? data.card });
+      } catch { setReview(data); }
+    }
+    let picked = false;
+    try { picked = !focus && !printOnly && sessionStorage.getItem(cursorKey + ":filter") === "picked"; } catch {}
+    if (picked) {
+      active.current = true;
+      setBusy(true);
+      void workspaceRequest(project, undefined, "?review=1&onlyPicked=1")
+        .then((data: Review) => restore(data, true))
+        .catch(() => restore(initial, false))
+        .finally(() => { if (mounted) { active.current = false; setBusy(false); } });
+    } else void restore(initial, false);
+    return () => { mounted = false; };
+  }, [cursorKey, focus, printOnly, project]);
+
+  useEffect(() => {
+    const strip = filmstrip.current?.querySelector<HTMLElement>("[data-photo-strip]");
+    const active = strip?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!strip || !active) return;
+    const viewport = strip.getBoundingClientRect();
+    const tile = active.getBoundingClientRect();
+    if (tile.left < viewport.left) strip.scrollLeft += tile.left - viewport.left;
+    else if (tile.right > viewport.right) strip.scrollLeft += tile.right - viewport.right;
+  }, [currentIndex]);
+
+  function show(next: Review, choice: ReviewCard | undefined, end = false, picked = onlyPicked) {
+    setReview({ ...next, card: choice });
+    setFinished(end);
+    try {
+      sessionStorage.setItem(cursorKey + (picked ? ":picked" : ""), JSON.stringify({
+        key: end ? "end" : identity(choice), index: queueIndex(next.queue, choice), tail: identity(next.queue.at(-1)),
+        count: next.queue.length, revision: next.revision,
+      }));
+      sessionStorage.setItem(cursorKey + ":filter", picked ? "picked" : "");
+    } catch {}
+  }
 
   useEffect(() => {
     if (!card || card.change.kind !== "place") return;
@@ -100,13 +175,20 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
 
   async function advance(decision?: "apply" | "dismiss" | "skip" | "undo", restart = false, keepFocus = false, picked = onlyPicked, rejectVenue?: string) {
     if (active.current) return;
+    if (decision === "skip") {
+      const next = review.queue[currentIndex + 1];
+      setIssue("");
+      setNotice("");
+      show(review, next, !next);
+      heading.current?.focus({ preventScroll: true });
+      return;
+    }
     active.current = true;
     setBusy(true);
     if (picked !== onlyPicked) setOnlyPicked(picked);
     setIssue("");
     setNotice("");
     try {
-      if (restart) skip.current = undefined;
       const query = new URLSearchParams({ review: "1" });
       if (focus) query.set("focus", focus);
       if (printOnly) query.set("print", "1");
@@ -115,14 +197,13 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       if (card && (decision === "apply" || decision === "dismiss")) {
         const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key,
           revision: review.revision, guard: card.guard, rejectVenue,
-          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, after: skip.current, printOnly },
+          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, printOnly },
           venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point } : undefined } });
         if (rejectVenue && matched) {
           setPlaces({ ...matched, index: matched.index + 1 });
           return;
         }
         if (result.undo) remember({ ...result.undo, asset: card.asset, key: card.key });
-        if (decision === "apply") skip.current = undefined;
         next = result.next;
         query.set("prefer", card.asset);
         if (decision === "dismiss" && place) query.set("placeFirst", "1");
@@ -131,17 +212,22 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         await workspaceRequest(project, { type: "review", input: { decision, kind: applied.kind, change: applied.change } });
         remember();
         setNotice("Change undone.");
-        skip.current = undefined;
         query.set("prefer", applied.asset);
         query.set("preferKey", applied.key);
       }
-      if (card && decision === "skip") skip.current = card.asset;
-      if (keepFocus && card && card.change.kind !== "exception" && picked === onlyPicked) {
+      if (keepFocus && card && picked === onlyPicked) {
         query.set("prefer", card.asset); query.set("preferKey", card.key);
       }
-      if (skip.current) query.set("after", skip.current);
       next ??= await workspaceRequest(project, undefined, "?" + query) as Review;
-      setReview(next);
+      const same = identity(next.card) === cardScope ? next.card : next.queue.find((item) => identity(item) === cardScope);
+      const alternative = (decision === "apply" || decision === "dismiss") && card &&
+        next.card?.asset === card.asset && next.card.change.kind !== "exception" ? next.card : undefined;
+      const successor = review.queue.slice(currentIndex + 1).map((item) => identity(item))
+        .find((key) => next.queue.some((item) => identity(item) === key));
+      const choice = restart || decision === "undo" ? next.card :
+        alternative || same || next.queue.find((item) => identity(item) === successor) ||
+        (currentIndex < 0 && !finished ? next.card : undefined);
+      show(next, choice, !choice && next.queue.length > 0, picked);
       if (decision === "dismiss" && card && next.placeExhausted) {
         opener.current = heading.current;
         setDetails({ asset: card.asset, panel: "place" });
@@ -159,14 +245,14 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   }
 
   useEffect(() => {
-    if (printOnly || details || busy || review.suggestions || skip.current) return;
+    if (printOnly || details || busy || review.suggestions || finished) return;
     const refresh = () => {
       if (document.visibilityState === "visible" && !active.current) void advance(undefined, false, true);
     };
     const timer = window.setTimeout(refresh, 30_000);
     window.addEventListener("focus", refresh);
     return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
-  }, [review, busy, details, printOnly]);
+  }, [review, busy, details, printOnly, finished]);
 
   return <section className="workspace-content photo-review">
     <div className="section-heading">
@@ -243,16 +329,32 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           card={card} library={library} project={project} revision={review.revision} onReplace={() => void advance()} />}
       </div>
     </article> : <div className="workspace-section">
-      <p>{focus ? "You’ve reached the end of the suggestions for this photo." : skip.current ? "You’ve reached the end of this pass." : printOnly ? "No photos need attention for printing." : "You’re caught up."}</p>
+      <p>{focus ? "You’ve reached the end of the suggestions for this photo." : finished ? "You’ve reached the end of this pass." : printOnly ? "No photos need attention for printing." : "You’re caught up."}</p>
       {focus ? <Link href={`/projects/${project}?view=review`}>Review other photos</Link>
         : <button type="button" className="quiet" disabled={busy} onClick={() => void advance(undefined, true)}>Check again</button>}
     </div>}
+    {review.queue.length > 1 && <nav ref={filmstrip} className="review-filmstrip" aria-label="Browse review photos">
+      <PhotoStrip compact>{review.queue.map((item, index) => <button key={identity(item)} type="button" className="suggestion-photo"
+        data-review-position={index} aria-current={index === currentIndex ? "true" : undefined}
+        aria-label={`${index + 1} of ${review.queue.length} · ${item.title}`} title={item.title}
+        tabIndex={index === Math.max(0, currentIndex) ? 0 : -1} aria-disabled={busy}
+        onClick={() => { if (!busy) { setIssue(""); setNotice(""); show(review, item); } }}
+        onKeyDown={(event) => {
+          const next = event.key === "Home" ? 0 : event.key === "End" ? review.queue.length - 1
+            : event.key === "ArrowLeft" ? index - 1 : event.key === "ArrowRight" ? index + 1 : -1;
+          if (busy || !review.queue[next]) return;
+          event.preventDefault();
+          show(review, review.queue[next]);
+          filmstrip.current?.querySelector<HTMLElement>(`[data-review-position="${next}"]`)?.focus({ preventScroll: true });
+        }}>
+        {item.thumbnail ? <img src={`/api/photos/${item.asset}/thumbnail`} alt="" loading="lazy" /> : <ImageOff size={22} aria-hidden="true" />}
+      </button>)}</PhotoStrip>
+    </nav>}
     {issue && <div className="photo-actions"><p role="alert">{issue}</p>
       <button type="button" className="quiet" disabled={busy} onClick={() => void advance()}>Refresh suggestion</button></div>}
     {details && <PhotoLightbox asset={details.asset} available={details.asset !== card?.asset || card.thumbnail} project={project}
       label={details.panel ? "Photo to review" : "Reference photo"} returnFocus={opener.current} reviewing
       initialPanel={details.panel} manualPlace={details.panel === "place"}
-      onCorrection={() => { skip.current = undefined; }}
       close={() => { setDetails(undefined); void advance(undefined, false, true); }} />}
   </section>;
 }

@@ -1,17 +1,31 @@
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 
-export type GalleryGrouping = "date" | "upload" | "matches";
+export type GalleryGrouping = "date" | "upload" | "matches" | "book" | "memory" | "place";
 
-export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date") {
+export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date",
+  books: { id: string; title: string }[] = [], bookFilter?: string) {
   const gap = 6;
   const target = width < 480 ? 102 : 132;
   const ratio = (photo: GalleryPhoto) => photo.width && photo.height
     ? Math.min(2.1, Math.max(.7, photo.width / photo.height)) : 4 / 3;
 
-  const groups = [...Map.groupBy(photos, (photo) => grouping === "matches" ? "matches"
-    : grouping === "date" ? photo.day ?? "unknown" : photo.upload?.id ?? "unknown-upload")];
+  const bookNames = new Map(books.map(({ id, title }) => [id, title]));
+  const labels = new Map<string, string>();
+  function keys(photo: GalleryPhoto) {
+    const memberships = grouping === "book" ? photo.projects.filter((id) => !bookFilter || bookFilter === id)
+      .map((id) => ({ id, title: bookNames.get(id) ?? "Photo book" }))
+      : grouping === "memory" ? (photo.memories ?? []).filter(({ project }) => !bookFilter || bookFilter === project)
+      : grouping === "place" && photo.placeGroup ? [{ id: photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
+    if (memberships.length) return memberships.map(({ id, title }) => { labels.set(id, title); return id; });
+    return [grouping === "matches" ? "matches" : grouping === "date" ? photo.day ?? "unknown"
+      : grouping === "upload" ? photo.upload?.id ?? "unknown-upload" : "unassigned"];
+  }
+  const groups = [...Map.groupBy(photos.flatMap((photo) => keys(photo).map((key) => ({ key, photo }))), ({ key }) => key)]
+    .map(([key, items]) => [key, items.map(({ photo }) => photo)] as const);
   if (grouping === "upload") groups.sort(([a, first], [b, second]) =>
     (Date.parse(second[0].upload?.at ?? "") || 0) - (Date.parse(first[0].upload?.at ?? "") || 0) || a.localeCompare(b));
+  if (["book", "memory", "place"].includes(grouping)) groups.sort(([a], [b]) =>
+    Number(a === "unassigned") - Number(b === "unassigned") || (labels.get(a) ?? "").localeCompare(labels.get(b) ?? ""));
 
   return groups.map(([key, items]) => {
     const ideal = items.map((photo) => ({ photo, width: Math.min(width, Math.round(ratio(photo) * target)) }));
@@ -43,6 +57,6 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
       tiles.push(item);
     }
     finish(false);
-    return { key, day: items[0].day, upload: items[0].upload, photos: items, width: groupWidth, rows };
+    return { key, label: labels.get(key), day: items[0].day, upload: items[0].upload, photos: items, width: groupWidth, rows };
   });
 }

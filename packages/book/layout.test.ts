@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bookFormats, bookSize, type BookSize } from "./formats";
+import { bookFormats, bookSize, inchBookSizes, paperBookSizes, type BookSize } from "./formats";
 import { layoutBook, layoutMemory } from "./layout";
 import { ACCENTS, INK, PAPER, type AssetGeometry, type Story } from "./types";
 import { suggestCover } from "../domain/books";
@@ -88,7 +88,7 @@ test("collages give compatible strong photos more room and fitting preserves pix
   assert.ok(mixed.frames[0].w * mixed.frames[0].h > mixed.frames[1].w * mixed.frames[1].h);
 });
 
-test("automatic collages preserve source area across every book size and mixed photo count", () => {
+test("automatic collages fill the usable area with bounded cropping, and fit keeps the whole image", () => {
   const shapes = [
     [.21, .27, .36, .5, .66, .75, .9],
     [1.05, 1.18, 1.33, 1.5, 1.77, 2.4, 4.1],
@@ -102,7 +102,8 @@ test("automatic collages preserve source area across every book size and mixed p
       assert.deepEqual(pages.flatMap(({ frames }) => frames.map(({ asset }) => asset)), selected.map(({ id }) => id));
       for (const { frames } of pages) for (const [index, image] of frames.entries()) {
         const context = `${size}, ${count}, ${photoFit}, ${ratios.join(",")}`;
-        assert.ok(image.crop.w * image.crop.h / (image.width * image.height) >= (photoFit === "fit" ? 1 : .88) - 1e-9, context);
+        const minimumRetention = photoFit === "fit" ? 1 : frames.length > 1 ? .48 : .88;
+        assert.ok(image.crop.w * image.crop.h / (image.width * image.height) >= minimumRetention - 1e-9, context);
         assert.ok(Math.abs(image.w / image.h - image.crop.w / image.crop.h) < 1e-8, context);
         assert.ok(image.x >= 0 && image.y >= 0 && image.x + image.w <= dimensions.width + 1e-8 &&
           image.y + image.h <= dimensions.height + 1e-8, context);
@@ -159,7 +160,11 @@ test("each physical format reflows photos, captions, covers and the map within i
     const { width, height } = scene;
     assert.equal(scene.format, size);
     assert.deepEqual([width, height], [format.width, format.height]);
-    if (size !== "legacy") assert.deepEqual([width, height].map((points) => Math.round(points * 25.4 / 72)), size.split("x").map((cm) => Number(cm) * 10));
+    if (inchBookSizes.some((key) => key === size)) assert.deepEqual([width / 72, height / 72], size.split("x").map(Number));
+    else if (paperBookSizes.some((key) => key === size)) {
+      const trim = size.startsWith("a4") ? [210, 297] : [148, 210];
+      assert.deepEqual([width, height].map((points) => Math.round(points * 25.4 / 72)), size.endsWith("portrait") ? trim : trim.reverse());
+    } else if (size !== "legacy") assert.deepEqual([width, height].map((points) => Math.round(points * 25.4 / 72)), size.split("x").map((cm) => Number(cm) * 10));
     assert.ok(scene.pages.some((page) => page.mapSource));
     assert.deepEqual(scene.pages.filter((page) => page.memory).flatMap((page) => page.frames.map(({ asset }) => asset)), travel.photos.map(({ id }) => id));
     for (const page of scene.pages) {

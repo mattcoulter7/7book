@@ -57,7 +57,7 @@ export default async function ProjectPage({ params, searchParams }: {
         <Link href="/" className="back-link">← My books</Link>
         <p>Shared with you · Can edit</p>
         <nav className="project-tabs" aria-label="Book workspace">
-          <Link href={path + "?view=memories"} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
+          <Link href={path + "?view=memories"} scroll={false} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
           <Link href={path + "?view=book"} aria-current={view !== "memories" ? "page" : undefined}>Book</Link>
         </nav>
         <WorkspaceRefresh enabled />
@@ -107,7 +107,7 @@ export default async function ProjectPage({ params, searchParams }: {
         {view !== "photos" && <Link className="button coral" href={path + "#add-photos"}>Add photos</Link>}
       </div>
       <nav className="project-tabs" aria-label="Book workspace">
-        {(["photos", "memories", "book", "review"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab}
+        {(["photos", "memories", "book", "review"] as const).map((tab) => <Link key={tab} href={tab === "photos" ? path : path + "?view=" + tab} scroll={tab !== "memories"}
           aria-current={view === tab ? "page" : undefined}>
           {tab === "photos" ? <ProjectPhotoCount tab /> : tab === "memories" ? `Memories · ${project.memories}` : tab === "review" ? "Action required" : "Book"}</Link>)}
       </nav>

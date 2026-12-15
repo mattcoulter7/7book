@@ -36,3 +36,49 @@
 @media (prefers-reduced-motion: reduce) {
   .timeline-trip-toggle svg { transition: none; }
 }
+.memory-board-flow.with-scrubber {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  gap: 8px;
+}
+.memory-board-flow > [data-board-list] { grid-column: 1; grid-row: 1; min-width: 0; }
+.memory-board-flow [data-board-list] :is([data-memory-card], [data-memory-trip]) { scroll-margin-top: var(--memory-jump-offset, 15px); }
+.memory-scrubber {
+  position: sticky;
+  z-index: 2;
+  top: var(--memory-jump-offset, 15px);
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  display: grid;
+  grid-template-rows: 18px minmax(0, 1fr) 18px;
+  justify-items: center;
+  height: min(50vh, 390px);
+  font-size: .65rem;
+  font-weight: 700;
+}
+.memory-scrubber input {
+  writing-mode: vertical-lr;
+  direction: ltr;
+  accent-color: var(--ink);
+  cursor: ns-resize;
+  width: 28px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+.memory-scrubber output {
+  display: none;
+  position: absolute;
+  right: 31px;
+  top: 42%;
+  width: max-content;
+  max-width: min(220px, 55vw);
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: .8rem;
+  pointer-events: none;
+}
+.memory-scrubber:is(:hover, :focus-within) output { display: block; }

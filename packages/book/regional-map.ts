@@ -12,6 +12,7 @@ export type MapRegion = FeatureCollection<Geometry, GeoJsonProperties> & {
 const world = feature(land as unknown as Parameters<typeof feature>[0], "land") as unknown as FeatureCollection;
 export const mapAttribution = "Vicmap © State of Victoria · CC BY 4.0 · Natural Earth";
 export const localMap = { ...melbourne, name: "Melbourne", attribution: mapAttribution } as unknown as MapRegion;
+export const mapWater = "#a9e0e6";
 const cap = (y: number) => Math.max(-80, Math.min(80, y));
 const wrap = (x: number) => ((x + 540) % 360) - 180;
 
@@ -49,23 +50,29 @@ export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 63
   const nearby = matched.find((region) => withinRegion({ longitude: lon, latitude: lat }, region));
   const widthRadians = fit.width * Math.PI / 180;
   const heightRadians = Math.max(.001, mercator(fit.bounds[3]) - mercator(fit.bounds[1]));
-  const scale = Math.min((panel.w - 62) / widthRadians, (panel.h - 62) / heightRadians);
+  const padding = Math.min(48, Math.min(panel.w, panel.h) * .12);
+  const scale = Math.min((panel.w - padding) / widthRadians, (panel.h - padding) / heightRadians);
   const projection = geoMercator().rotate([-lon, 0]).center([0, lat])
     .scale(scale).translate([panel.x + panel.w / 2, panel.y + panel.h / 2])
     .clipExtent([[panel.x, panel.y], [panel.x + panel.w, panel.y + panel.h]]);
   const path = geoPath(projection);
-  let shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#e2e7d6" }];
+  const shapes: ScenePath[] = [{ path: path(world) ?? "", fill: "#f0eade" }];
   if (nearby && fit.width <= .65 && fit.height <= .48) {
     const regionalLand = nearby.features.flatMap((item) => {
       const geo = item.properties?.kind === "land" ? path(item) : null;
-      return geo ? [{ path: geo, fill: "#edf0e1" }] : [];
+      return geo ? [{ path: geo, fill: "#f0eade" }] : [];
     });
-    if (regionalLand.length) shapes = regionalLand;
+    if (regionalLand.length) {
+      const [west, south, east, north] = nearby.bounds;
+      const footprint = path({ type: "Polygon", coordinates: [[[west, south], [west, north],
+        [east, north], [east, south], [west, south]]] });
+      if (footprint) shapes.push({ path: footprint, fill: mapWater }, ...regionalLand);
+    }
   }
   const regionalFeatures = matched.flatMap((region) => region.features);
   if (fit.width < 12) {
     for (const item of regionalFeatures.filter((item) => item.properties?.kind === "road")) {
-      const geo = path(item); if (geo) shapes.push({ path: geo, fill: "none", stroke: "#fffdf8" });
+      const geo = path(item); if (geo) shapes.push({ path: geo, fill: "none", stroke: "#a7afb9" });
     }
   }
   const textPoints: { name: string; x: number; y: number }[] = [];

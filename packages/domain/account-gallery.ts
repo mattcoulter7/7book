@@ -27,6 +27,7 @@ export async function libraryImport(owner: string) {
 
 type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
 export type GalleryUpload = { id: string; at: string; archiveNames: string[] };
+export type GalleryMemory = { id: string; title: string; project: string };
 export type GalleryPhoto = {
   people?: string[];
   upload?: GalleryUpload | null;
@@ -34,6 +35,7 @@ export type GalleryPhoto = {
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
   width: number | null; height: number | null; place: string; stackSize: number; stack: string | null;
+  memories?: GalleryMemory[]; placeGroup?: string; missingPlaceName?: boolean; missingCoordinates?: boolean;
 };
 type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps" | "place"> & {
   total: number; revision: number | null;
@@ -54,7 +56,7 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
     EXISTS(SELECT 1 FROM asset_embedding b WHERE b.asset=a.id) AS comparison_cached,
     editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.version<>$6,false) AS previous_rating,
-    coalesce(uses.projects,'{}') AS projects, source.upload
+    coalesce(uses.projects,'{}') AS projects, coalesce(uses.memories,'[]'::jsonb) AS memories, source.upload
     FROM asset a LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
     LEFT JOIN memory_asset ma ON ma.project=$2 AND ma.asset=a.id
@@ -66,7 +68,13 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       ORDER BY created_at DESC LIMIT 1) embedding ON true
     LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,version FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) editorial ON true
-    LEFT JOIN LATERAL (SELECT array_agg(f.project::text) AS projects FROM project_asset f JOIN project p ON p.id=f.project
+    LEFT JOIN LATERAL (SELECT array_agg(f.project::text ORDER BY p.title,p.id) AS projects,
+      jsonb_agg(jsonb_build_object('id',m.id,'title',coalesce(nullif(m.location,''),nullif(m.title,''),'Untitled memory'),'project',p.id)
+        ORDER BY p.title,m.position,m.id) FILTER (WHERE m.id IS NOT NULL) AS memories
+      FROM project_asset f JOIN project p ON p.id=f.project AND p.owner=a.owner
+      LEFT JOIN memory_asset assignment ON assignment.project=f.project AND assignment.asset=f.asset
+        AND ($2::uuid IS NULL OR assignment.project=$2)
+      LEFT JOIN memory m ON m.id=assignment.memory AND m.project=f.project
       WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
     LEFT JOIN LATERAL (SELECT jsonb_build_object('id',b.id,'at',b.created_at,'archiveNames',b.archive_names) AS upload
       FROM imported_photo_name origin JOIN import_batch b ON b.id=origin.batch AND b.owner=a.owner
@@ -90,6 +98,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     return { id: row.id, people: meta.people, upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
+      memories: row.memories, placeGroup: meta.placeConflict ? undefined : meta.label || undefined,
+      missingPlaceName: !meta.label && !meta.googlePlaceId, missingCoordinates: !meta.place,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
         { label: "Finding dates and places", state: row.prepared ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },

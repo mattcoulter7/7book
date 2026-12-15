@@ -195,7 +195,8 @@ export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[
   const destinations = memoryDestinations(evidence, memory.location_confirmed ? {
     name: memory.location || null, googlePlaceId: memory.google_place_id ?? null, photos: 0,
   } : undefined);
-  const location = destinationNames(destinations) || (destinations.length ? "" : memory.location);
+  const location = memory.location_confirmed && memory.location
+    ? memory.location : destinationNames(destinations) || (destinations.length ? "" : memory.location);
   const googlePlaceId = memory.location_confirmed ? memory.google_place_id ?? null : destinations[0]?.googlePlaceId ?? null;
   const venuePoint = !googlePlaceId || memory.location_confirmed ? place
     : rankMemoryPlaces(evidence.filter((photo) => photo.googlePlaceId === googlePlaceId))[0] ?? null;
@@ -218,15 +219,21 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
   const trips = Map.groupBy(ordered.filter(({ memory }) => memory.trip), ({ memory }) => memory.trip!);
   const details = new Map([...trips].map(([id, summaries]) => {
     const photos = summaries.flatMap(({ memory }) => evidence.get(memory.id) ?? []);
-    const representative = summaries.flatMap(({ memory, places }) => {
-      const known = places[0];
-      return memory.place_regions?.length && known && !known.regions.length
-        ? [{ regions: memory.place_regions, photos: known.photos }] : [];
-    });
     const tripDestinations = memoryDestinations(photos);
+    const tripPlaces = rankMemoryPlaces(photos);
     const main = tripDestinations[0];
-    return [id, { tripName: primaryTripRegion(photos, representative) ?? (main?.name ? `Trip to ${main.name}` : null),
-      tripPlaces: rankMemoryPlaces(photos), tripDestinations }];
+    const knownStops = summaries.filter(({ location, place, places }) => location || place || places.length);
+    const paths = knownStops.map(({ memory, places }) =>
+      memory.place_regions?.length ? memory.place_regions : places.find(({ regions }) => regions.length)?.regions ?? []);
+    const sharedRegion = paths[0]?.find((region) => paths.every((path) => path.some((name) =>
+      name.localeCompare(region, undefined, { sensitivity: "base" }) === 0)));
+    const coordinates = knownStops.flatMap(({ place, places }) => places.length ? places : place ? [place] : []);
+    const melbourne = knownStops.length > 1 && knownStops.every(({ place, places }) => place || places.length) &&
+      coordinates.every((point) => distanceKm(point, { latitude: -37.814, longitude: 144.9633 }) <= 42);
+    const region = sharedRegion || (melbourne ? "Melbourne" : undefined);
+    const destination = knownStops.length <= 1 && tripDestinations.length === 1 ? main?.name : undefined;
+    const name = region || destination;
+    return [id, { tripName: name ? (`Trip to ${name}`).slice(0, 100) : null, tripPlaces, tripDestinations }];
   }));
   const seen = new Set<string>();
   return ordered.flatMap((item) => {

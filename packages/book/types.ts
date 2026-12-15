@@ -14,6 +14,7 @@ export type Story = {
   chapter?: string | null; note?: string;
   coordinates: { latitude: number; longitude: number } | null;
   places?: { latitude: number; longitude: number; name: string | null; photos: number }[];
+  destinations?: { name: string | null; photos: number }[];
 };
 export type SceneText = { x: number; y: number; size: number; text: string; font: "title" | "body"; color?: string; bounds?: Rect };
 export type SceneFrame = Rect & { asset: string; crop: Rect; width: number; height: number; ppi: number; alt: string };
