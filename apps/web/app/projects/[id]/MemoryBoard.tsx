@@ -742,6 +742,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
           <p>{photoTotal(bulkPlace.length)} in this book</p>
           <PlacePicker focusSearch save={async (value) => {
             if (bulkPlaceSaving) return;
+            if (bulkPlace.length > 500) { setBulkPlaceError("Choose up to 500 photos for one change."); return; }
             setBulkPlaceSaving(true);
             setBulkPlaceError("");
             try {

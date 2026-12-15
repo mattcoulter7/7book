@@ -3,6 +3,7 @@ import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, readableEditorialVersions, legacyEditorialVersion, legacyRubric, rubric } from "@7book/ai/editorial";
 import { BookError, id, revision } from "@7book/contracts";
+import { rememberedName } from "@7book/contracts/memory-name";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
@@ -13,7 +14,7 @@ import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
 import { lockProject, setBookPickTarget, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
-import { memoryEvidence, orderMemories, rememberedName, type MemoryOrder, type MemoryPosition } from "./memory-order";
+import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
 
 type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;

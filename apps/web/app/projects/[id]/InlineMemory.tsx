@@ -4,6 +4,7 @@ import { CalendarDays, Cloud, MapPin, MoreHorizontal, Pencil } from "lucide-reac
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { readMemory } from "@7book/domain/memories";
+import { rememberedName } from "@7book/contracts/memory-name";
 import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import { PlacePicker } from "../../PlacePicker";
 import { libraryMutation } from "../../PhotoGallery";
@@ -229,12 +230,18 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
   const [panel, setPanel] = useState<"date" | "place" | null>(null);
   const [message, setMessage] = useState("");
   const [pendingPlace, setPendingPlace] = useState<Record<string, unknown>>();
+  const scopeChoice = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const [placeUndo, setPlaceUndo] = useState<string>();
   const locations = useMemoryPlaces(context.destinations, true);
-  const storedName = /^(?:Untitled memory|Undated (?:memory|photos)|Trip to\b|\d{4}-\d{2}-\d{2}\b)/iu.test(memory.title) ? "" : memory.title;
+  const storedName = rememberedName(memory.title);
   const title = (memory.title_manual ? memory.title : locations.text || context.location || storedName) ||
     (locations.hasUnnamed ? "Saved place" : context.day || "Undated memory");
+  useEffect(() => {
+    if (!pendingPlace || !scopeChoice.current) return;
+    scopeChoice.current.focus({ preventScroll: true });
+    scopeChoice.current.closest('[role="group"]')?.scrollIntoView({ block: "center", behavior: "instant" });
+  }, [pendingPlace]);
   async function save(fields: object) {
     if (saving) return;
     setSaving(true);
@@ -297,18 +304,19 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
-      <PlacePicker initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "", googlePlaceId: context.googlePlaceId }}
+      {!pendingPlace && <PlacePicker focusSearch initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "", googlePlaceId: context.googlePlaceId }}
         save={(value) => {
           const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null,
             coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude } };
           if (!collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
           else void save(fields);
-        }} />
+        }} />}
       {pendingPlace && <div className="activity-confirm" role="group" aria-label="Apply place to photos">
         <p>Update this place on {detail.photos.length === 1 ? "the photo" : `all ${detail.photos.length} photos`} in this memory?</p>
         <div className="photo-actions">
           <button type="button" disabled={saving} onClick={() => void save({ ...pendingPlace, applyPlaceToPhotos: true })}>Update photos too</button>
-          <button type="button" className="quiet" disabled={saving} onClick={() => void save(pendingPlace)}>Memory only</button>
+          <button ref={scopeChoice} type="button" className="quiet" disabled={saving} onClick={() => void save(pendingPlace)}>Memory only</button>
+          <button type="button" className="quiet" disabled={saving} onClick={() => setPendingPlace(undefined)}>Choose another place</button>
         </div>
       </div>}</div>}
     {placeUndo && <div className="photo-actions" role="status">Photo places updated in this book.

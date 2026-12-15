@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { BookError, id, ids, revision } from "@7book/contracts";
+import { rememberedName } from "@7book/contracts/memory-name";
 import type { Place } from "@7book/clustering/metadata";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { transaction, type Tx } from "@7book/db";
@@ -8,7 +9,7 @@ import { lockProject, movePhotos, touchBook } from "./memories";
 import { applyRegroup, newMemory, newTrip, planRegroup } from "./memory-grouping";
 import type { Grouping, TripSource } from "@7book/clustering/memory-tree";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
-import { memoryEvidence, memoryOrder, orderMemories, rememberedName, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
+import { memoryEvidence, memoryOrder, orderMemories, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean;

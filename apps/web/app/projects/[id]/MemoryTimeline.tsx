@@ -27,7 +27,7 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
   const covers = memories.flatMap((memory) => memory.photos.find((photo) => photo.id === memory.hero) ?? memory.photos[0] ?? []).slice(0, 3);
   const section = `trip-children-${trip.id}`;
   const destinations = trip.destinations ?? [];
-  const places = useMemoryPlaces(destinations);
+  const places = useMemoryPlaces<HTMLDivElement>(destinations);
   const title = trip.title;
   return <section id={"trip-" + trip.id} tabIndex={-1} className={"timeline-trip" + (receiving ? " receiving-trip" : "")}
     data-memory-trip={trip.id} data-board-shift={"trip:" + trip.id} aria-label={title}>
@@ -36,8 +36,7 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
         aria-label={(open ? "Collapse " : "Expand ") + title} title={(open ? "Collapse " : "Expand ") + title} disabled={busy}>
         <ChevronDown size={22} aria-hidden="true" />
       </button>
-      <div className="timeline-trip-info">
-        <span ref={places.ref} aria-hidden="true" />
+      <div className="timeline-trip-info" ref={places.ref}>
         {rename ? <InlineField kind="trip-title" value={title} {...rename} /> : <h3>{title}</h3>}
         <small>{[date, groupingLabel[trip.source], memoryTotal(memories.length), photoTotal(total)].filter(Boolean).join(" · ")}</small>
       </div>

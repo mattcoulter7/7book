@@ -78,20 +78,63 @@ async function main() {
     const branch = page.locator(`[data-memory-trip="${trip}"]`);
     await branch.getByRole("heading", { name: "Melbourne", exact: true }).waitFor();
     assert.equal(await page.locator(`[data-memory-card="${stackMemory}"] [data-board-photo]`).count(), 2);
-    await branch.getByRole("button", { name: /Edit trip name/ }).click();
     const rename = branch.getByRole("textbox", { name: "Trip name" });
+    for (let attempt = 0; attempt < 3 && !(await rename.isVisible()); attempt++) {
+      await branch.getByRole("button", { name: /Edit trip name/ }).click();
+      if (await rename.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) break;
+    }
     await rename.fill("Kate’s 30th Birthday");
+    const saved = page.waitForResponse((response) => response.url().endsWith("/workspace") && response.request().method() === "POST"
+      && response.request().postDataJSON()?.input?.op === "renameTrip");
     await rename.press("Enter");
+    assert.ok((await saved).ok());
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
     await page.reload();
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
     await capture(page, "renamed-trip");
 
+    const source = page.locator(`[data-memory-card="${first}"]`);
+    const destination = page.locator(`[data-memory-card="${second}"]`);
+    const moving = source.locator("[data-board-photo]").nth(2);
+    const movingId = await moving.getAttribute("data-board-photo");
+    const lead = destination.locator("[data-board-photo]").first();
+    await lead.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const leadId = await lead.getAttribute("data-board-photo");
+    const start = (await moving.locator(".board-picture").boundingBox())!;
+    const end = (await lead.boundingBox())!;
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    assert.ok(y > 0 && y < 900 && end.y > 0 && end.y + end.height / 2 < 900, JSON.stringify({ start, end }));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y, { steps: 4 });
+    await page.locator("[data-photo-drag-preview]").waitFor();
+    await page.mouse.move(end.x + 19, end.y + end.height / 2, { steps: 16 });
+    await destination.locator(`[data-board-photo="${movingId}"][data-incoming-photo]`).waitFor();
+    await page.waitForFunction(({ id, left }) => {
+      const tile = document.querySelector(`[data-board-photo="${id}"]`);
+      return Boolean(tile && tile.getBoundingClientRect().left > left + 10);
+    }, { id: leadId, left: end.x });
+    await capture(page, "dragging-between-memories");
+    await page.mouse.up();
+    const undoMove = page.locator(".board-toast").getByRole("button", { name: "Undo", exact: true });
+    await undoMove.waitFor();
+    const { rows: [moved] } = await pool.query("SELECT memory FROM memory_asset WHERE project=$1 AND asset=$2", [project, movingId]);
+    assert.equal(moved.memory, second);
+    await undoMove.click();
+    await source.locator(`[data-board-photo="${movingId}"]`).waitFor();
+    await page.reload();
+    await source.locator(`[data-board-photo="${movingId}"]`).waitFor();
+
     await page.goto(base + "&memory=" + first);
     const picker = page.getByRole("button", { name: "Edit place" });
     async function choose() {
-      await picker.click();
-      await page.getByRole("button", { name: "Set test map pin" }).waitFor();
+      const pin = page.getByRole("button", { name: "Set test map pin" });
+      for (let attempt = 0; attempt < 2 && !(await pin.isVisible()); attempt++) {
+        await picker.click();
+        if (await pin.waitFor({ timeout: 6000 }).then(() => true).catch(() => false)) break;
+      }
+      await pin.waitFor();
       const search = page.getByRole("combobox", { name: "Find a place" });
       await search.fill(cafe);
       await search.press("Enter");
@@ -116,6 +159,20 @@ async function main() {
     const book = await readBook(owner, project);
     assert.ok(book?.scene.pages.find(({ memory }) => memory === first)?.text.some(({ text }) =>
       text.includes(cafe) && text.includes("Kate’s 30th Birthday")));
+    await transaction(async (tx) => {
+      await tx.query("UPDATE project SET title='New Zealand and the flight home',map=true WHERE id=$1", [project]);
+      await tx.query("UPDATE memory SET included=id=ANY($2::uuid[]) WHERE project=$1", [project, memories.slice(0, 5)]);
+      for (const [index, name, latitude, longitude] of [
+        [0, "Auckland", -36.85, 174.76], [1, "Rotorua", -38.14, 176.25], [2, "Christchurch", -43.53, 172.64],
+        [3, "Queenstown", -45.03, 168.66], [4, "Melbourne Airport", -37.67, 144.84],
+      ] as const) await tx.query("UPDATE memory SET location=$2,location_confirmed=true,latitude=$3,longitude=$4 WHERE id=$1",
+        [memories[index], name, latitude, longitude]);
+    });
+    const map = (await readBook(owner, project))!.scene.pages.find(({ label }) => label === "Memory map")!;
+    assert.ok(map.mapSource!.bounds[0] > 160);
+    await page.goto(`${origin}/projects/${project}?view=book&page=${map.number}#book-pages`);
+    await page.getByText("Outside main map", { exact: true }).waitFor();
+    await capture(page, "new-zealand-map");
     await context.close();
   } finally { await browser.close(); }
   console.log("Same-place consolidation and undo, stack previews, trip renaming and both memory place scopes passed.");

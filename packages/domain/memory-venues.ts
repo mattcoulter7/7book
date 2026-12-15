@@ -109,12 +109,14 @@ async function combineVisits(tx: Tx, project: string, groups: Awaited<ReturnType
       || b.members.length - a.members.length);
     for (const target of ordered) {
       if (!target.automatic || used.has(target.id)) continue;
+      const combinedPlaces = [...target.venues];
       for (const source of ordered) {
         if (source === target || !source.automatic || used.has(source.id) || source.trip && source.trip !== target.trip) continue;
-        const compatible = target.venues.every((a) => source.venues.every((b) =>
+        const compatible = combinedPlaces.every((a) => source.venues.every((b) =>
           (a.googlePlaceId && b.googlePlaceId || a.place && b.place) && compareVenues(a, b, decisions) === "same"));
         if (!compatible) continue;
         changes.push({ target, source });
+        combinedPlaces.push(...source.venues);
         used.add(source.id);
       }
       used.add(target.id);
@@ -130,7 +132,8 @@ async function combineVisits(tx: Tx, project: string, groups: Awaited<ReturnType
     await tx.query("UPDATE memory_asset SET memory=$2 WHERE memory=$1", [source.id, target.id]);
     await tx.query(`UPDATE clustering_exception SET suggestion=CASE WHEN suggestion=$1 THEN $2 ELSE suggestion END,
       resolution=CASE WHEN resolution->>'memory'=$1::text THEN jsonb_set(resolution,'{memory}',to_jsonb($2::text)) ELSE resolution END
-      WHERE project=$3 AND (suggestion=$1 OR resolution->>'memory'=$1::text)`, [source.id, target.id, project]);
+      WHERE project=$3 AND asset=ANY($4::uuid[]) AND (suggestion=$1 OR resolution->>'memory'=$1::text)`,
+    [source.id, target.id, project, source.members.map(({ asset }) => asset)]);
     await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,
       refresh_picks_at=CASE WHEN automatic_picks THEN now() ELSE refresh_picks_at END WHERE id=$1`, [target.id]);
   }

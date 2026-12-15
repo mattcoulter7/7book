@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Destination } from "@7book/domain/memory-order";
 
-export function useMemoryPlaces(destinations: Destination[], startVisible = false) {
-  const ref = useRef<HTMLSpanElement>(null);
+export function useMemoryPlaces<T extends HTMLElement = HTMLSpanElement>(destinations: Destination[], startVisible = false) {
+  const ref = useRef<T>(null);
   const [visible, setVisible] = useState(startVisible);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const missing = JSON.stringify(destinations.flatMap(({ name, googlePlaceId }) => !name && googlePlaceId ? [googlePlaceId] : []));

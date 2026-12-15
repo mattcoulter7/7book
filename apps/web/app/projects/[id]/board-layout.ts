@@ -177,7 +177,7 @@ export function captureBoardLayout(board: HTMLElement) {
   const frames = new Map<string, Frame>();
   const visibleParents = new Set<HTMLElement>();
   const ancestors = new Set<HTMLElement>();
-  for (const region of board.querySelectorAll<HTMLElement>("[data-photo-region]")) {
+  for (const region of board.querySelectorAll<HTMLElement>("[data-photo-region],[data-memory-trip]")) {
     const rect = region.getBoundingClientRect();
     if (!rect.width || rect.bottom < -160 || rect.top > innerHeight + 160) continue;
     visibleParents.add(region);
