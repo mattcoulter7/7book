@@ -12,8 +12,8 @@ import { editBoard } from "./board";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { calendarApplies, destinationNames, independentLocation, memoryDestinations, nearbyCapture } from "./memory-order";
-import { usesGeoapify } from "./geoapify";
-import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
+import { placesAtPin, searchGeoapify, usesGeoapify } from "./geoapify";
+import { searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
 import { readReviewWarnings } from "./books";
 import { compareVenues } from "@7book/clustering/venue";
@@ -29,11 +29,11 @@ type ReviewChange = { kind: "place"; value: PlaceCorrection; lookup?: PlaceLooku
   | { kind: "move"; value: { memory: string } }
   | { kind: "exception"; value: { reason: string } };
 export const suggestionTypes = ["gps", "calendar", "place", "date", "rotation", "move", "exception"] as const;
-export const automaticSuggestionTypes = ["gps", "calendar", "place", "date"] as const;
+export const automaticSuggestionTypes = ["gps", "calendar", "place", "date", "rotation", "move"] as const;
 type AutomaticType = typeof automaticSuggestionTypes[number];
 type SuggestionType = typeof suggestionTypes[number];
 export type ReviewCard = { type: SuggestionType; key: string; asset: string; title: string; evidence: string; references: string[];
-  change: ReviewChange; guard?: string; affected?: number; rejectedVenues?: string[]; alternatives: number; thumbnail: boolean; memory: string | null; repairable?: boolean };
+  change: ReviewChange; lookupKey?: string; guard?: string; affected?: number; rejectedVenues?: string[]; alternatives: number; thumbnail: boolean; memory: string | null; repairable?: boolean };
 
 type Row = {
   asset: string; state: string; thumb: boolean; raw: RawMetadata; overrides: RawMetadata; memory: string | null;
@@ -43,7 +43,7 @@ type Row = {
   calendar_latitude: number | null; calendar_longitude: number | null; dismissals: string[];
   visual_revision: number; stack: string | null; split: string[];
   original_missing: boolean;
-  rotating: boolean;
+  can_rotate: boolean;
   embed_checksum: string | null;
   picked: boolean; spread_picked: boolean;
 };
@@ -68,7 +68,18 @@ function samePlace(left: ReviewChange, right: ReviewChange) {
 
 const venuePrefix = (key: string) => "venue:" + key + ":";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-type Candidate = ReviewCard & { confidence: number; targets: string[]; fromPhoto?: boolean; conflictingCapturePins?: Place[] };
+export type SavedPlaceOption = { id: string; label: string; address: string; point: Place; source: "geoapify"; cameraDistanceMeters?: number };
+function lookupKey({ text, near, atPin }: PlaceLookup) {
+  return hash(["geoapify-v1", atPin && near ? null : text?.normalize("NFC").trim(),
+    near?.latitude.toFixed(6), near?.longitude.toFixed(6), Boolean(atPin)]);
+}
+function savedOptions(rows: Awaited<ReturnType<typeof searchGeoapify>>, request: PlaceLookup): SavedPlaceOption[] {
+  return rows.map((row) => ({ id: ["geoapify", row.latitude, row.longitude, row.placeLabel].join(":"),
+    label: row.placeLabel, address: row.detail ?? "", source: "geoapify",
+    point: { latitude: row.latitude, longitude: row.longitude },
+    cameraDistanceMeters: request.atPin && request.near ? Math.round(distanceKm(row, request.near) * 1000) : undefined }));
+}
+type Candidate = ReviewCard & { checksum?: string | null; confidence: number; targets: string[]; fromPhoto?: boolean; conflictingCapturePins?: Place[] };
 
 async function candidates(db: Tx | typeof pool, owner: string, project: string, focus?: string, onlyPicked = false) {
   const { rows } = await db.query<Row>(`SELECT pa.asset,a.state,ma.stack,a.visual_revision,
@@ -83,8 +94,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     CASE WHEN m.location_confirmed THEN m.longitude END AS longitude,
     CASE WHEN m.location_confirmed THEN m.google_place_id END AS memory_place_id,
     ar.result AS rating,e.embedding::text AS vector,c.name AS calendar,c.state AS calendar_state,d.checksum AS embed_checksum,
-    EXISTS(SELECT 1 FROM processing_task t WHERE t.kind='orientation' AND t.input_key=a.id::text||':'||d.checksum
-      AND t.state IN ('pending','running','done')) AS rotating,
+    (NOT a.original_missing AND a.processing_canceled_at IS NULL) AS can_rotate,
     c.latitude AS calendar_latitude,c.longitude AS calendar_longitude,
     ARRAY(SELECT suggestion FROM photo_review_dismissal WHERE project=pa.project AND asset=a.id) AS dismissals
     FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL AND NOT p.library_import
@@ -169,7 +179,8 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
           : [info.localDate, info.localDateTime, info.dateRange, info.dateConflict, info.dateSource])]) : undefined;
       const rejectedVenues = change.kind === "place" && change.lookup ? photo.dismissals
         .filter((value) => value.startsWith(venuePrefix(key))).map((value) => value.slice(venuePrefix(key).length)) : undefined;
-      const card = { type, key, asset, title, evidence, references: [], support, change, confidence, targets, guard, rejectedVenues, affected: targets.length,
+      const card = { type, key, asset, checksum: change.kind === "rotation" ? photo.embed_checksum : undefined,
+        lookupKey: change.kind === "place" && change.lookup && usesGeoapify() ? lookupKey(change.lookup) : undefined, title, evidence, references: [], support, change, confidence, targets, guard, rejectedVenues, affected: targets.length,
         fromPhoto: change.kind === "place" && references.length > 0,
         conflictingCapturePins: change.kind === "place" && metadata.placeConflict ? metadata.places : undefined,
         alternatives: 0, thumbnail: photo.thumb, memory,
@@ -184,7 +195,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     };
     if (photo.state === "ready") {
       const rotation = rotationSuggestion.safeParse(photo.rating?.rotation);
-      if (!photo.rotating && rotation.success && rotation.data.confidence >= .85) {
+      if (photo.can_rotate && rotation.success && rotation.data.confidence >= .85) {
         const { turn, evidence } = rotation.data;
         add(1, { kind: "rotation", value: { turn, revision: photo.visual_revision } },
           turn === 180 ? "Turn this photo upright" : `Rotate ${turn === 90 ? "right" : "left"}`, evidence);
@@ -344,10 +355,14 @@ export async function photoReview(owner: string, project: string, after?: string
   const nextPlace = placeFirst ? filtered.find(({ asset, change }) => asset === prefer && change.kind === "place") : undefined;
   const requested = preferKey ? filtered.find(({ asset, key }) => asset === prefer && key === preferKey) : undefined;
   const current = requested ?? nextPlace ?? alternative ?? cards[0];
-  const publicCard = ({ targets: _, confidence: __, conflictingCapturePins: ___, fromPhoto: ____, ...card }: Candidate) => card;
+  const publicCard = ({ targets: _, confidence: __, conflictingCapturePins: ___, fromPhoto: ____, checksum: _____, ...card }: Candidate) => card;
   const queue = [...Map.groupBy(filtered, ({ asset, change, key }) => change.kind === "exception" ? asset + ":" + key : asset).values()]
     .map(([item]) => publicCard(item));
-  return { counts, settings, card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
+  const keys = [...new Set(filtered.flatMap((item) => item.lookupKey ? [item.lookupKey] : []))];
+  const { rows: saved } = keys.length ? await pool.query<{ key: string; results: SavedPlaceOption[] }>(
+    "SELECT key,results FROM photo_review_lookup WHERE key=ANY($1::text[]) AND results IS NOT NULL", [keys]) : { rows: [] };
+  const lookupOptions = Object.fromEntries(saved.map(({ key, results }) => [key, results]));
+  return { counts, settings, lookupOptions, pendingPlaceLookups: keys.length - saved.length, geoapifyMode: usesGeoapify(), card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
     nextAsset: cards.find(({ asset, thumbnail }) => asset !== current?.asset && thumbnail)?.asset,
     placeExhausted: Boolean(placeFirst && !nextPlace),
     suggestions: cards.filter(({ change }) => change.kind !== "exception").length,
@@ -363,7 +378,8 @@ export const reviewDecision = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("undo"), kind: z.enum(["correction", "board", "rotation"]), change: id }),
 ]);
 
-export async function decidePhotoReview(owner: string, project: string, input: z.infer<typeof reviewDecision>) {
+export async function decidePhotoReview(owner: string, project: string, input: z.infer<typeof reviewDecision>, automatic = false) {
+  if ("automatic" in input && input.automatic && !automatic) throw new BookError("REVIEW_ACTION", "Automatic suggestions run in the background.", 409);
   if (input.decision === "undo") {
     if (input.kind === "board") await editBoard(owner, project, { op: "undo", change: input.change });
     if (input.kind === "correction") await updateGallery(owner, { op: "undoCorrection", change: input.change, project });
@@ -372,7 +388,9 @@ export async function decidePhotoReview(owner: string, project: string, input: z
         `SELECT u.asset,u.visual_revision,u.prior_transform FROM photo_review_rotation_undo u
           JOIN project p ON p.id=u.project AND p.owner=$3 AND p.archived_at IS NULL
           JOIN project_asset pa ON pa.project=p.id AND pa.asset=u.asset AND pa.included
-          WHERE u.id=$1 AND u.project=$2 AND NOT u.undone`, [input.change, project, owner]);
+          WHERE u.id=$1 AND u.project=$2 AND NOT u.undone
+            AND NOT EXISTS (SELECT 1 FROM project_asset other JOIN project b ON b.id=other.project
+              WHERE u.automatic AND other.asset=u.asset AND other.included AND other.project<>p.id AND b.archived_at IS NULL AND NOT b.library_import)`, [input.change, project, owner]);
       if (!record) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
       await editPhoto(owner, record.asset, { op: "restoreTransform", revision: record.visual_revision, transform: record.prior_transform },
         async (tx) => { await tx.query("UPDATE photo_review_rotation_undo SET undone=true WHERE id=$1", [input.change]); });
@@ -389,13 +407,10 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     if (!card || input.guard && card.guard !== input.guard || card.change.kind === "move" && book.revision !== input.revision) {
       throw new BookError("REVIEW_CHANGED", "This suggestion changed. Refresh to get the latest one.", 409);
     }
-    if (input.automatic) {
-      const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type='gps' AND enabled", [project]);
-      if (usesGeoapify() || !enabled.rowCount || input.decision !== "apply" || card.type !== "gps" || card.change.kind !== "place"
-        || !card.change.lookup?.atPin || !card.change.lookup.near || !input.venue?.point
-        || distanceKm(card.change.lookup.near, input.venue.point) > .05) {
-        throw new BookError("REVIEW_CHANGED", "Automatic place lookup is unavailable for this photo.", 409);
-      }
+    if (automatic) {
+      const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type=$2 AND enabled", [project, card.type]);
+      if (!enabled.rowCount || input.decision !== "apply" || !eligibleForAutomation(card))
+        throw new BookError("REVIEW_CHANGED", "This automatic suggestion changed.", 409);
     }
     if (input.decision === "dismiss") {
       if (input.rejectVenue && (card.change.kind !== "place" || !card.change.lookup)) {
@@ -409,24 +424,35 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     if (card.change.kind === "move") {
       const target = card.change.value.memory;
       if (!card.memory) throw new BookError("REVIEW_CHANGED", "The source memory changed. Refresh this suggestion.", 409);
+      if (automatic) {
+        const safe = await tx.query(`SELECT 1 FROM memory_asset ma JOIN memory m ON m.id=ma.memory
+          JOIN memory destination ON destination.id=$4 AND destination.project=$1
+          WHERE ma.project=$1 AND ma.asset=$2 AND ma.memory=$3 AND ma.provenance='suggested' AND NOT ma.excluded
+            AND NOT m.protected AND m.automatic_picks AND m.context_note=''
+            AND NOT destination.protected AND destination.automatic_picks AND destination.included`, [project, card.asset, card.memory, target]);
+        if (!safe.rowCount) throw new BookError("REVIEW_CHANGED", "This memory has manual edits.", 409);
+      }
       const before = await captureBoardChange(tx, project, [card.memory, target], [card.asset]);
       before.positions = [];
       before.photoPositions = (await tx.query<{ asset: string; board_position: number | null }>(
         "SELECT asset,board_position FROM project_asset WHERE project=$1 AND asset=$2", [project, card.asset])).rows;
-      await movePhotos(tx, project, [card.asset], target, card.memory);
+      const beforeRevisions = automatic ? (await tx.query<{ id: string; revision: number }>(
+        "SELECT id,revision FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, [card.memory, target]])).rows : undefined;
+      await movePhotos(tx, project, [card.asset], target, card.memory, automatic);
       if ((await tx.query("SELECT 1 FROM memory_asset WHERE memory=$1 LIMIT 1", [card.memory])).rowCount) {
         throw new BookError("REVIEW_CHANGED", "The source memory changed. Refresh this suggestion.", 409);
       }
       await tx.query("UPDATE memory SET included=false WHERE project=$1 AND id=$2", [project, card.memory]);
       const { rows: revisions } = await tx.query<{ id: string; revision: number }>(
         "SELECT id,revision FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, [card.memory, target]]);
-      before.reviewMove = { asset: card.asset, target, revisions };
+      before.reviewMove = { asset: card.asset, target, revisions, beforeRevisions };
       await touchBook(tx, project);
       const change = randomUUID();
       await saveBoardChange(tx, owner, project, before, { change, revision: book.revision + 1, memory: target, message: "Photo moved." });
+      if (automatic) await tx.query("UPDATE board_change SET suggestion_automatic=true WHERE id=$1", [change]);
       return { undo: { kind: "board", change } as ReviewUndo };
     }
-    if (card.change.kind === "rotation") return card.change;
+    if (card.change.kind === "rotation") return { ...card.change, checksum: card.checksum };
     if (card.change.kind === "exception") throw new BookError("REVIEW_ACTION", "Open the photo to correct its details.");
     let fields: Parameters<typeof correctPhotos>[2]["fields"] = card.change.value;
     if (card.change.kind === "place") {
@@ -439,11 +465,13 @@ export async function decidePhotoReview(owner: string, project: string, input: z
           throw new BookError("REVIEW_ACTION", "Choose the matching place first.");
         }
         if (usesGeoapify()) {
-          const { point, label, source } = input.venue;
-          if (source !== "geoapify" || !point || !label.trim() || /[<>\p{Cc}]/u.test(label)) {
+          const { rows: [saved] } = await tx.query<{ results: SavedPlaceOption[] }>(
+            "SELECT results FROM photo_review_lookup WHERE key=$1 AND results IS NOT NULL", [card.lookupKey]);
+          const option = saved?.results.find(({ id }) => id === input.venue!.id);
+          if (!option || input.venue.source !== "geoapify") {
             throw new BookError("REVIEW_ACTION", "Choose a place from the current results.");
           }
-          fields = { googlePlaceId: null, placeLabel: label.trim().slice(0, 100), ...(!lookup.atPin ? point : {}) };
+          fields = { googlePlaceId: null, placeLabel: option.label, ...(!lookup.atPin ? option.point : {}) };
         } else {
           const clean = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
           const text = lookup.text;
@@ -460,15 +488,27 @@ export async function decidePhotoReview(owner: string, project: string, input: z
       }
     }
     const { change } = await correctPhotos(tx, owner, { op: "correct", project, assets: card.targets, fields },
-      card.change.kind === "place" && card.fromPhoto ? "reference" : undefined, { type: card.type, automatic: Boolean(input.automatic) });
+      card.change.kind === "place" && card.fromPhoto ? "reference" : undefined, { type: card.type, automatic });
     return { undo: { kind: "correction", change } as ReviewUndo };
   });
   let undo = "undo" in pending ? pending.undo : undefined;
   if ("kind" in pending && pending.kind === "rotation") {
     const change = randomUUID();
-    await editPhoto(owner, input.asset, { op: "edit", ...pending.value, crop: fullCrop }, async (tx, previous) => {
-      await tx.query(`INSERT INTO photo_review_rotation_undo(id,project,asset,visual_revision,prior_transform) VALUES ($1,$2,$3,$4,$5)`,
-        [change, project, input.asset, pending.value.revision + 1, previous]);
+    await editPhoto(owner, input.asset, { op: automatic ? "orient" : "edit", ...pending.value, crop: fullCrop }, async (tx, previous) => {
+      if (automatic) {
+        const active = await tx.query(`SELECT 1 FROM book_suggestion_preference s WHERE s.project=$1 AND s.type='rotation' AND s.enabled
+          AND (SELECT count(*) FROM project_asset pa JOIN project p ON p.id=pa.project
+            WHERE pa.asset=$2 AND pa.included AND p.archived_at IS NULL AND NOT p.library_import)=1
+          AND EXISTS(SELECT 1 FROM project_asset WHERE project=$1 AND asset=$2 AND included)`, [project, input.asset]);
+        if (!active.rowCount) throw new BookError("REVIEW_CHANGED", "Automatic rotation settings or photo membership changed.", 409);
+        await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms,created_at)
+          SELECT prior.asset,prior.kind,prior.version,d.checksum,prior.result-'rotation',prior.elapsed_ms,prior.created_at
+          FROM asset_analysis prior JOIN asset_derivative d ON d.asset=prior.asset AND d.purpose='analysis' AND d.preprocess_version=$3
+          WHERE prior.asset=$1 AND prior.input_checksum=$2 AND prior.result?'score' ON CONFLICT DO NOTHING`,
+        [input.asset, pending.checksum, lock.preprocessingVersion]);
+      }
+      await tx.query(`INSERT INTO photo_review_rotation_undo(id,project,asset,visual_revision,prior_transform,automatic)
+        VALUES ($1,$2,$3,$4,$5,$6)`, [change, project, input.asset, pending.value.revision + 1, previous, automatic]);
     });
     undo = { kind: "rotation", change };
   }
@@ -486,8 +526,11 @@ export const suggestionPreference = z.object({
 async function readSuggestionSettings(db: Tx | typeof pool, project: string) {
   const { rows } = await db.query<{ type: AutomaticType; enabled: boolean; applied: number }>(`
     SELECT types.type,coalesce(p.enabled,false) AS enabled,
-      (SELECT count(*)::int FROM photo_metadata_change c WHERE c.project=$1 AND c.suggestion_type=types.type
-        AND c.automatic AND c.undone_at IS NULL) AS applied
+      (CASE types.type
+        WHEN 'move' THEN (SELECT count(*) FROM board_change WHERE project=$1 AND suggestion_automatic AND NOT undone)
+        WHEN 'rotation' THEN (SELECT count(*) FROM photo_review_rotation_undo WHERE project=$1 AND automatic AND NOT undone)
+        ELSE (SELECT count(*) FROM photo_metadata_change c WHERE c.project=$1 AND c.suggestion_type=types.type
+          AND c.automatic AND c.undone_at IS NULL) END)::int AS applied
     FROM unnest($2::text[]) types(type) LEFT JOIN book_suggestion_preference p ON p.project=$1 AND p.type=types.type`,
   [project, automaticSuggestionTypes]);
   return rows;
@@ -498,50 +541,145 @@ export async function saveSuggestionPreference(owner: string, project: string, i
     await lockProject(tx, owner, project);
     await tx.query(`INSERT INTO book_suggestion_preference(project,type,enabled) VALUES ($1,$2,$3)
       ON CONFLICT(project,type) DO UPDATE SET enabled=excluded.enabled,checked_at=NULL`, [project, input.type, input.enabled]);
+    if (input.enabled) {
+      await tx.query("UPDATE photo_review_candidate SET available_at=now() WHERE project=$1 AND type=$2", [project, input.type]);
+    }
     if (!input.enabled && input.undo) {
-      const { rows } = await tx.query<{ id: string }>(`SELECT id FROM photo_metadata_change WHERE project=$1 AND owner=$2
-        AND suggestion_type=$3 AND automatic AND undone_at IS NULL ORDER BY created_at DESC,id DESC`, [project, owner, input.type]);
-      for (const { id } of rows) await undoPhotoCorrection(tx, owner, id, project, undefined, true);
+      if (input.type === "rotation") {
+        await tx.query(`INSERT INTO photo_review_undo_task(project,kind,change)
+          SELECT project,'rotation',id FROM photo_review_rotation_undo WHERE project=$1 AND automatic AND NOT undone ON CONFLICT DO NOTHING`, [project]);
+      } else if (input.type === "move") {
+        await tx.query(`INSERT INTO photo_review_undo_task(project,kind,change)
+          SELECT project,'board',id FROM board_change WHERE project=$1 AND suggestion_automatic AND NOT undone ON CONFLICT DO NOTHING`, [project]);
+      } else {
+        const { rows } = await tx.query<{ id: string }>(`SELECT id FROM photo_metadata_change WHERE project=$1 AND owner=$2
+          AND suggestion_type=$3 AND automatic AND undone_at IS NULL ORDER BY created_at DESC,id DESC`, [project, owner, input.type]);
+        for (const { id } of rows) await undoPhotoCorrection(tx, owner, id, project, undefined, true);
+      }
     }
     return readSuggestionSettings(tx, project);
   });
 }
 
-export async function processAutomaticSuggestions(signal: AbortSignal) {
-  const { rows: [work] } = await pool.query<{ project: string; type: AutomaticType; owner: string }>(`
-    WITH next AS (SELECT s.project,s.type,p.owner FROM book_suggestion_preference s JOIN project p ON p.id=s.project
-      WHERE s.enabled AND p.archived_at IS NULL AND (s.checked_at IS NULL OR s.checked_at<now()-interval '1 minute')
-      ORDER BY s.checked_at NULLS FIRST,s.project,s.type LIMIT 1 FOR UPDATE OF s SKIP LOCKED)
-    UPDATE book_suggestion_preference s SET checked_at=now() FROM next WHERE s.project=next.project AND s.type=next.type
-    RETURNING s.project,s.type,next.owner`);
-  if (!work || signal.aborted) return;
-  const { owner, project, type } = work;
-  const eligible = (item: Candidate) => item.type === type && (item.type === "gps"
-    ? item.change.kind === "place" && item.change.lookup?.atPin && item.change.lookup.near
-    : item.confidence >= .9 && (item.change.kind === "date" || item.change.kind === "place" && item.change.value.placeLabel && !item.change.lookup));
-  const ready = (await candidates(pool, owner, project)).filter(eligible);
-  // Rotate through batches whose first pins cannot be independently identified.
-  const first = ready.length > 0 ? Math.floor(Date.now() / 60_000) * 12 % ready.length : 0;
-  const found = [...ready.slice(first), ...ready.slice(0, first)];
-  const considered = new Set<string>();
-  for (const card of found) {
-    if (signal.aborted || considered.size >= 12) break;
-    if (considered.has(card.asset)) continue;
-    considered.add(card.asset);
-    const lookup = card.change.kind === "place" ? card.change.lookup : undefined;
-    const resolved = type === "gps" && lookup?.near ? await resolvePhotoPlace(lookup.near, signal, true) : null;
-    if (type === "gps" && (!resolved?.specific || usesGeoapify() && card.rejectedVenues?.length)) continue;
-    await transaction(async (tx) => {
-      await lockProject(tx, owner, project);
-      const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type=$2 AND enabled", [project, type]);
-      if (!enabled.rowCount) return;
-      const fresh = (await candidates(tx, owner, project, card.asset)).find(eligible);
-      if (!fresh || fresh.key !== card.key || fresh.guard !== card.guard
-        || type === "gps" && usesGeoapify() && fresh.rejectedVenues?.length) return;
-      const fields = fresh.change.kind === "place" ? { ...fresh.change.value,
-        placeLabel: resolved?.name ?? fresh.change.value.placeLabel } : fresh.change.kind === "date" ? fresh.change.value : null;
-      if (fields) await correctPhotos(tx, owner, { op: "correct", project, assets: fresh.targets, fields },
-        fresh.fromPhoto ? "reference" : undefined, { type, automatic: true });
-    });
+function eligibleForAutomation(card: Candidate) {
+  if (card.type === "gps") return Boolean(card.lookupKey && !card.rejectedVenues?.length);
+  if (card.type === "move") return card.alternatives === 0 && card.confidence >= .745;
+  if (card.type === "rotation") return card.change.kind === "rotation" && card.change.value.revision === 1;
+  if (card.change.kind === "place" && card.lookupKey) return !card.rejectedVenues?.length && card.confidence >= .9;
+  return card.confidence >= .9 && (card.change.kind === "date" ||
+    card.change.kind === "place" && Boolean(card.change.value.placeLabel) && !card.change.lookup);
+}
+
+async function scanBook() {
+  const { rows: [book] } = await pool.query<{ id: string; owner: string; revision: number }>(`SELECT p.id,p.owner,p.revision FROM project p
+    LEFT JOIN photo_review_scan s ON s.project=p.id
+    WHERE p.archived_at IS NULL AND NOT p.library_import
+      AND (s.project IS NULL OR s.scanned_at<now()-interval '5 minutes'
+        OR s.revision<>p.revision AND s.scanned_at<now()-interval '30 seconds')
+    ORDER BY s.scanned_at NULLS FIRST,p.id LIMIT 1`);
+  if (!book) return;
+  const cards = await candidates(pool, book.owner, book.id);
+  const byKey = new Map(cards.flatMap((card) => card.lookupKey && card.change.kind === "place" && card.change.lookup
+    ? [[card.lookupKey, { key: card.lookupKey, request: card.change.lookup }] as const] : []));
+  const savedCards = cards.filter((card) => card.type !== "exception").map((card) =>
+    ({ asset: card.asset, key: card.key, type: card.type, card, lookup: card.lookupKey ?? null }));
+  await transaction(async (tx) => {
+    await tx.query(`INSERT INTO photo_review_lookup(key,request)
+      SELECT key,request FROM jsonb_to_recordset($1::jsonb) AS x(key text,request jsonb)
+      ON CONFLICT DO NOTHING`, [JSON.stringify([...byKey.values()])]);
+    await tx.query(`INSERT INTO photo_review_candidate(project,asset,key,type,card,lookup)
+      SELECT $1,asset,key,type,card,lookup FROM jsonb_to_recordset($2::jsonb) AS x(asset uuid,key text,type text,card jsonb,lookup text)
+      ON CONFLICT(project,asset,key) DO UPDATE SET card=excluded.card,lookup=excluded.lookup,
+        available_at=CASE WHEN photo_review_candidate.card IS DISTINCT FROM excluded.card THEN now() ELSE photo_review_candidate.available_at END`,
+    [book.id, JSON.stringify(savedCards)]);
+    await tx.query(`DELETE FROM photo_review_candidate c WHERE c.project=$1 AND NOT EXISTS (
+      SELECT 1 FROM jsonb_to_recordset($2::jsonb) AS x(asset uuid,key text) WHERE x.asset=c.asset AND x.key=c.key)`,
+    [book.id, JSON.stringify(savedCards.map(({ asset, key }) => ({ asset, key })))]);
+    await tx.query(`INSERT INTO photo_review_scan(project,scanned_at,revision) VALUES ($1,now(),$2)
+      ON CONFLICT(project) DO UPDATE SET scanned_at=excluded.scanned_at,revision=excluded.revision`, [book.id, book.revision]);
+  });
+}
+
+async function resolveSavedLookup(signal: AbortSignal) {
+  if (!usesGeoapify() || !process.env.GEOAPIFY_API_KEY?.trim()) return;
+  const { rows: [work] } = await pool.query<{ key: string; request: PlaceLookup; lease: string }>(`WITH next AS (
+      SELECT l.key FROM photo_review_lookup l WHERE results IS NULL AND available_at<=now() AND (lease_until IS NULL OR lease_until<now())
+        AND EXISTS(SELECT 1 FROM photo_review_candidate c JOIN project p ON p.id=c.project WHERE c.lookup=l.key AND p.archived_at IS NULL)
+      ORDER BY EXISTS (SELECT 1 FROM photo_review_candidate c JOIN book_suggestion_preference s
+        ON s.project=c.project AND s.type=c.type AND s.enabled WHERE c.lookup=l.key) DESC,available_at,l.key
+      LIMIT 1 FOR UPDATE SKIP LOCKED
+    ) UPDATE photo_review_lookup l SET lease=gen_random_uuid(),lease_until=now()+interval '45 seconds'
+    FROM next WHERE l.key=next.key RETURNING l.key,l.request,l.lease`);
+  if (!work) return;
+  try {
+    const { text, near, atPin } = work.request;
+    const rows = atPin && near ? await placesAtPin(near, signal, true)
+      : text ? await searchGeoapify(text, near, signal, true) : [];
+    await pool.query("UPDATE photo_review_lookup SET results=$3,lease=NULL,lease_until=NULL WHERE key=$1 AND lease=$2",
+      [work.key, work.lease, JSON.stringify(savedOptions(rows, work.request))]);
+  } catch (error) {
+    const capped = error instanceof BookError && error.code === "PLACE_LIMIT";
+    await pool.query(`UPDATE photo_review_lookup SET lease=NULL,lease_until=NULL,
+      available_at=CASE WHEN $3 THEN ((now() AT TIME ZONE 'UTC')::date+1)::timestamp AT TIME ZONE 'UTC' ELSE now()+interval '2 minutes' END
+      WHERE key=$1 AND lease=$2`, [work.key, work.lease, capped]);
   }
+}
+
+async function applySavedSuggestion() {
+  const { rows: [work] } = await pool.query<{ project: string; owner: string; revision: number; card: Candidate; results: SavedPlaceOption[] | null }>(`WITH next AS (
+    SELECT c.project,c.asset,c.key,c.card,p.owner,p.revision,l.results FROM photo_review_candidate c
+      JOIN project p ON p.id=c.project AND p.archived_at IS NULL
+      JOIN book_suggestion_preference s ON s.project=c.project AND s.type=c.type AND s.enabled
+      LEFT JOIN photo_review_lookup l ON l.key=c.lookup
+    WHERE c.available_at<=now() AND (c.lookup IS NULL OR l.results IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM photo_review_undo_task u WHERE u.project=c.project)
+    ORDER BY c.available_at,c.project,c.asset,c.key LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+    ) UPDATE photo_review_candidate c SET available_at=now()+interval '3 minutes'
+      FROM next WHERE (c.project,c.asset,c.key)=(next.project,next.asset,next.key) RETURNING next.*`);
+  if (!work) return;
+  const { project, owner, card, revision, results } = work;
+  let done = true;
+  let applied = false;
+  try {
+    if (!eligibleForAutomation(card)) return;
+    if (card.type === "rotation") {
+      const exclusive = await pool.query(`SELECT 1 WHERE
+        (SELECT count(*) FROM project_asset pa JOIN project p ON p.id=pa.project
+          WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL)=1`, [card.asset]);
+      if (!exclusive.rowCount) return;
+    }
+    const option = results?.find(({ id }) => !card.rejectedVenues?.includes(id));
+    if (card.lookupKey && !option) return;
+    await decidePhotoReview(owner, project, { decision: "apply", asset: card.asset, key: card.key, guard: card.guard,
+      revision, venue: option }, true);
+    applied = true;
+  } catch (error) {
+    done = error instanceof BookError && error.status < 500;
+    if (!done) throw error;
+  } finally {
+    if (done) await pool.query(`UPDATE photo_review_candidate SET available_at=NULL WHERE project=$1
+      AND (asset=$2 AND key=$3 AND card=$4::jsonb OR $5 AND lookup=$6 AND asset=ANY($7::uuid[]))`,
+    [project, card.asset, card.key, JSON.stringify(card), applied, card.lookupKey ?? null, card.targets]);
+  }
+}
+
+async function undoSavedSuggestion() {
+  const { rows: [item] } = await pool.query<{ owner: string; project: string; kind: "board" | "rotation"; change: string }>(`WITH next AS (
+    SELECT u.*,p.owner FROM photo_review_undo_task u JOIN project p ON p.id=u.project AND p.archived_at IS NULL
+    LEFT JOIN board_change b ON u.kind='board' AND b.id=u.change
+    WHERE u.available_at<=now() ORDER BY u.available_at,b.created_at DESC NULLS LAST,u.project,u.change LIMIT 1 FOR UPDATE OF u SKIP LOCKED
+  ) UPDATE photo_review_undo_task u SET available_at=now()+interval '3 minutes'
+    FROM next WHERE (u.project,u.kind,u.change)=(next.project,next.kind,next.change) RETURNING next.*`);
+  if (!item) return;
+  try {
+    await decidePhotoReview(item.owner, item.project, { decision: "undo", kind: item.kind, change: item.change });
+  } catch (error) {
+    if (!(error instanceof BookError) || !["UNDO_STALE", "PHOTO_CHANGED", "PHOTO_NOT_FOUND", "BOOK_NOT_FOUND"].includes(error.code)) throw error;
+  }
+  await pool.query("DELETE FROM photo_review_undo_task WHERE project=$1 AND kind=$2 AND change=$3", [item.project, item.kind, item.change]);
+}
+
+export async function processPhotoReviewWork(signal: AbortSignal) {
+  const tasks = await Promise.allSettled([scanBook(), resolveSavedLookup(signal), applySavedSuggestion(), undoSavedSuggestion()]);
+  for (const task of tasks) if (task.status === "rejected") throw task.reason;
 }

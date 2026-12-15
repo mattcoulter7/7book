@@ -89,6 +89,8 @@ jobs:
           node --import tsx evals/book-workspace.ts
           node --import tsx evals/processing-review.ts
           node --import tsx evals/geoapify.ts
+          node --import tsx evals/background-photo-review.ts
+          node --import tsx evals/drive-oauth-reuse.ts
           SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
           python evals/pdf-size-limit.py
           test -s .local/wave31-evidence/board-interactions.webm

@@ -110,7 +110,9 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/projects/${one}?view=review&photo=${fallsPhoto}`, { waitUntil: "domcontentloaded" });
+    const lookUp = () => card.getByRole("button", { name: "Look up places", exact: true }).click();
     const waterfall = card.getByRole("heading", { name: "Raparapahoe Falls", exact: true });
+    await lookUp();
     await waterfall.waitFor();
     assert.deepEqual(await page.evaluate(() => Reflect.get(window, "googleNearbyRadii")), [35, 250]);
     await card.getByText("About 180 m from the camera pin", { exact: true }).waitFor();
@@ -128,6 +130,7 @@ async function main() {
     assert.equal((await fallsOverrides()).latitude, undefined);
     assert.equal((await fallsOverrides()).longitude, undefined);
     await page.getByRole("button", { name: "Undo", exact: true }).press("Enter");
+    await lookUp();
     await waterfall.waitFor();
     assert.deepEqual(await fallsOverrides(), {});
     await card.getByRole("button", { name: "Try another suggestion" }).press("Enter");
@@ -152,6 +155,7 @@ async function main() {
     await capture(page, "manual-place-1440");
 
     await page.goto(review + "&photo=" + signed);
+    await lookUp();
     await card.getByRole("heading", { name: "Nimbo Melbourne" }).waitFor();
     assert.match(await page.evaluate(() => JSON.stringify(Reflect.get(window, "googlePlaceQuery"))), /-37.9/);
     await card.getByRole("button", { name: "Apply suggestion" }).click();
@@ -161,16 +165,20 @@ async function main() {
     assert.equal(sign.placeLabel, "Nimbo");
     assert.equal(sign.googlePlaceId, "fixture-nimbo");
     await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await lookUp();
     await card.getByRole("heading", { name: "Nimbo Melbourne" }).waitFor();
 
     await page.goto(review);
+    await lookUp();
     await card.getByRole("heading", { name: "Nimbo Melbourne" }).waitFor();
     const picked = page.getByRole("checkbox", { name: "Only review photos picked for the book" });
     await picked.check();
     await page.waitForFunction(() => !document.querySelector(".photo-review article[aria-busy=true]"));
+    await lookUp();
     await card.getByRole("heading", { name: "Fixture Google Caf\u00e9" }).waitFor();
     assert.match((await card.getByRole("button", { name: "Open photo details" }).locator("img").getAttribute("src"))!, new RegExp(sameDay));
     await picked.uncheck();
+    await lookUp();
     await card.getByRole("heading", { name: "Nimbo Melbourne" }).waitFor();
 
     await page.goto(url + "?view=book");
@@ -181,6 +189,7 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(review + "&photo=" + gpsOnly);
+    await lookUp();
     await card.getByRole("heading", { name: "Fixture Google Caf\u00e9" }).waitFor().catch(async (error) => {
       await capture(page, "nearby-choice-failed-390");
       console.error(await card.innerText(), await page.evaluate(() => Reflect.get(window, "googleNearbyRequest")));
@@ -190,6 +199,7 @@ async function main() {
     await card.getByRole("button", { name: "Try another suggestion" }).click();
     await card.getByRole("heading", { name: "Fixture Bakery" }).waitFor();
     await page.reload();
+    await lookUp();
     await card.getByRole("heading", { name: "Fixture Bakery" }).waitFor();
     assert.equal(await card.getByRole("heading", { name: /Fixture Walk/ }).count(), 0);
     assert.equal(await card.getByRole("button", { name: "Try another suggestion" }).count(), 0);

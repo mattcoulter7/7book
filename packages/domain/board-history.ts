@@ -5,7 +5,8 @@ export type BoardBefore = { memories: { id: string; hero: string | null; selecti
   positions: { id: string; position: number }[]; items: unknown[]; picks: unknown[]; stacks: unknown[]; exceptions: unknown[];
   photos: string[]; created?: string; attachments?: { asset: string; imported_at: string | null }[];
   photoPositions?: { asset: string; board_position: number | null }[]; memoryOrder?: MemoryOrder;
-  reviewMove?: { asset: string; target: string; revisions: { id: string; revision: number }[] };
+  reviewMove?: { asset: string; target: string; revisions: { id: string; revision: number }[];
+    beforeRevisions?: { id: string; revision: number }[] };
   parent?: { id: string; trip: string | null; trip_confirmed: boolean };
   venueMerge?: string[];
   venueSplit?: {

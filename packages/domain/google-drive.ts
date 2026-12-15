@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -14,11 +14,23 @@ import { approvedPolicy } from "./hosted-policy";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "./photo-ingestion";
 
 export const driveSelectionLimit = 20;
-const encryptionKey = () => Buffer.from(process.env.GOOGLE_DRIVE_ENCRYPTION_KEY ?? "", "base64");
+function encryptionKey() {
+  const configured = process.env.GOOGLE_DRIVE_ENCRYPTION_KEY;
+  if (configured) return Buffer.from(configured, "base64");
+  const calendarKey = Buffer.from(process.env.GOOGLE_CALENDAR_ENCRYPTION_KEY ?? "", "base64");
+  return calendarKey.length === 32 ? createHmac("sha256", calendarKey).update("7book:drive-picker:v1").digest() : Buffer.alloc(0);
+}
+const driveSecret = () => process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() || process.env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim();
+const driveScope = "https://www.googleapis.com/auth/drive.file";
+const driveCallback = () => new URL("/api/drive/google/callback", process.env.APP_ORIGIN).href;
+const stateDigest = (value: string) => createHash("sha256").update(value).digest("base64url");
+
 export function googleDriveConfig() {
-  const { GOOGLE_DRIVE_CLIENT_ID: clientId, GOOGLE_DRIVE_PICKER_KEY: apiKey, GOOGLE_DRIVE_PROJECT_NUMBER: appId } = process.env;
-  return clientId && apiKey && appId && encryptionKey().length === 32 &&
-    (!hosted || process.env.GOOGLE_DRIVE_APPROVED === "1" && approvedPolicy("privacy")) ? { clientId, apiKey, appId } : null;
+  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || process.env.GOOGLE_CALENDAR_CLIENT_ID?.trim();
+  const apiKey = process.env.GOOGLE_DRIVE_PICKER_KEY?.trim() || process.env.GOOGLE_MAPS_BROWSER_KEY?.trim();
+  const appId = process.env.GOOGLE_DRIVE_PROJECT_NUMBER?.trim() || /^(\d+)-/u.exec(clientId ?? "")?.[1];
+  return clientId && apiKey && appId && /^\d+$/u.test(appId) && encryptionKey().length === 32 &&
+    (!hosted || process.env.GOOGLE_DRIVE_APPROVED === "1" && approvedPolicy("privacy")) ? { clientId, apiKey, appId, redirect: Boolean(driveSecret() && process.env.APP_ORIGIN) } : null;
 }
 
 const fileId = z.string().regex(/^[\w-]{1,255}$/u);
@@ -39,6 +51,57 @@ function decrypt(token: string, selection: string) {
   const cipher = createDecipheriv("aes-256-gcm", encryptionKey(), sealed.subarray(0, 12)).setAAD(Buffer.from(selection));
   cipher.setAuthTag(sealed.subarray(-16));
   return Buffer.concat([cipher.update(sealed.subarray(12, -16)), cipher.final()]).toString();
+}
+
+export async function authorizeDrive(owner: string, project: string) {
+  const config = googleDriveConfig();
+  if (!config?.redirect) throw new BookError("DRIVE_UNAVAILABLE", "Google Drive import is unavailable.", 503);
+  const state = randomBytes(32).toString("base64url");
+  const verifier = randomBytes(32).toString("base64url");
+  const inserted = await pool.query(`INSERT INTO google_drive_authorization(owner,project,state,verifier,expires_at)
+    SELECT owner,id,$3,$4,now()+interval '10 minutes' FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL`,
+  [project, owner, stateDigest(state), verifier]);
+  if (!inserted.rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.search = new URLSearchParams({ client_id: config.clientId, redirect_uri: driveCallback(), response_type: "code",
+    scope: driveScope, state, code_challenge_method: "S256", code_challenge: stateDigest(verifier), prompt: "select_account" }).toString();
+  return url.href;
+}
+
+export async function finishDriveAuthorization(owner: string, state: string, code: string) {
+  const config = googleDriveConfig();
+  if (!config?.redirect || !/^[\w-]{43}$/u.test(state) || !code || code.length > 8192) return null;
+  const { rows: [session] } = await pool.query<{ id: string; project: string; verifier: string }>(`WITH request AS (
+      SELECT id,verifier FROM google_drive_authorization WHERE owner=$1 AND state=$2 AND verifier IS NOT NULL AND expires_at>now()
+      FOR UPDATE
+    ) UPDATE google_drive_authorization a SET verifier=NULL FROM request WHERE a.id=request.id
+    RETURNING a.id,a.project,request.verifier`, [owner, stateDigest(state)]);
+  if (!session) return null;
+  try {
+    const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", redirect: "error", signal: AbortSignal.timeout(12000),
+      body: new URLSearchParams({ client_id: config.clientId, client_secret: driveSecret()!, redirect_uri: driveCallback(),
+        grant_type: "authorization_code", code, code_verifier: session.verifier }) });
+    if (!response.ok) return null;
+    const token = z.object({ access_token: z.string().regex(/^[\x21-\x7e]{1,4096}$/u),
+      expires_in: z.number().int().min(60).max(3600), scope: z.string() }).parse(await response.json());
+    if (!token.scope.split(" ").includes(driveScope)) return null;
+    await pool.query("UPDATE google_drive_authorization SET token=$2,expires_at=now()+$3*interval '1 second' WHERE id=$1",
+      [session.id, encrypt(token.access_token, session.id), token.expires_in]);
+    return { id: session.id, project: session.project };
+  } catch { return null; }
+}
+
+export async function readDriveAuthorization(owner: string, project: string, ticket: string) {
+  const { rows: [session] } = await pool.query<{ token: string; expires_in: number }>(`SELECT a.token,
+    floor(extract(epoch FROM a.expires_at-now()))::int AS expires_in FROM google_drive_authorization a
+    JOIN project p ON p.id=a.project AND p.owner=a.owner AND p.archived_at IS NULL
+    WHERE a.id=$1 AND a.owner=$2 AND a.project=$3 AND a.token IS NOT NULL AND a.expires_at>now()+interval '60 seconds'`,
+  [ticket, owner, project]);
+  return session ? { token: decrypt(session.token, ticket), expiresIn: session.expires_in } : null;
+}
+
+export async function pruneDriveAuthorizations() {
+  await pool.query("DELETE FROM google_drive_authorization WHERE expires_at<now()");
 }
 
 export async function startDriveImport(owner: string, input: z.infer<typeof driveImport>) {

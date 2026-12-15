@@ -281,7 +281,7 @@ export async function assignPhotos(owner: string, project: string, input: unknow
   });
 }
 
-export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string) {
+export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string, automatic = false) {
   const { rows } = await tx.query<{ asset: string; memory: string | null; pinned: boolean | null; excluded: boolean; focal_x: number; focal_y: number }>(`SELECT
     pa.asset,ma.memory,si.pinned,coalesce(ma.excluded,false) AS excluded,coalesce(ma.focal_x,0.5) AS focal_x,coalesce(ma.focal_y,0.5) AS focal_y
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
@@ -304,8 +304,8 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     await tx.query("UPDATE memory SET hero=NULL WHERE id=$1 AND hero=ANY($2::uuid[])", [source, assets]);
     await tx.query("DELETE FROM memory_asset WHERE memory=$1 AND asset=ANY($2::uuid[])", [source, assets]);
     await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,
-      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true,
-      included=included AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=$1) WHERE id=$1`, [source]);
+      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=protected OR NOT $2,
+      included=included AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=$1) WHERE id=$1`, [source, automatic]);
   }
   if (!target) {
     await tx.query(`INSERT INTO clustering_exception(project,asset,reasons,resolution)
@@ -316,7 +316,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack,excluded,focal_x,focal_y)
     SELECT $1,$2,asset,'confirmed',asset,excluded,focal_x,focal_y
       FROM jsonb_to_recordset($3::jsonb) item(asset uuid,excluded boolean,focal_x float8,focal_y float8)`, [target, project, JSON.stringify(rows)]);
-  await tx.query("UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,protected=true WHERE id=$1", [target]);
+  await tx.query("UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,protected=protected OR NOT $2 WHERE id=$1", [target, automatic]);
   for (const pair of constraints) await tx.query(
     "INSERT INTO stack_override(memory,left_asset,right_asset,together) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     [target, pair.left_asset, pair.right_asset, pair.together]);

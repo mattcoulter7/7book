@@ -15,15 +15,14 @@ import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
 import { queueVenueReconciliation, reconcilePendingVenues } from "@7book/domain/memory-venues";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis } from "@7book/domain/hosted-processing";
 import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
-import { runAutomaticRotation } from "@7book/domain/photo-edit";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
-import { processGoogleDrive } from "@7book/domain/google-drive";
+import { processGoogleDrive, pruneDriveAuthorizations } from "@7book/domain/google-drive";
 import { processGooglePicker } from "@7book/domain/google-picker";
 import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
 
-import { processAutomaticSuggestions } from "@7book/domain/photo-review";
+import { processPhotoReviewWork } from "@7book/domain/photo-review";
 
 import { pruneGeoapifyCache, usesGeoapify } from "@7book/domain/geoapify";
 
@@ -86,7 +85,6 @@ async function runTask(task: IngestionTask) {
       if (task.kind === "group") await runGrouping(task);
       if (task.kind === "story") await runStory(task);
       if (task.kind === "suggest") await runCuration(task, signal);
-      if (task.kind === "orientation") await runAutomaticRotation(task);
     });
     completed = !signal.aborted;
   } catch (error) {
@@ -153,14 +151,22 @@ async function execute(kinds: IngestionTask["kind"][]) {
 
 async function cleanup() {
   while (!shutdown.signal.aborted) {
-    try { await processAutomaticSuggestions(shutdown.signal); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { if (usesGeoapify()) await pruneGeoapifyCache(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await pruneDriveAuthorizations(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});
+  }
+}
+
+async function reviewWork() {
+  while (!shutdown.signal.aborted) {
+    try { await processPhotoReviewWork(shutdown.signal); }
+    catch (error) { if (!shutdown.signal.aborted && error instanceof Error) reportQueueError(error); }
+    await delay(550, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 }
 
@@ -192,7 +198,7 @@ async function calendarPlaces() {
   }
 }
 
-Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(), driveImports(),
-  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]), execute(["orientation"]),
+Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(), driveImports(), reviewWork(),
+  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

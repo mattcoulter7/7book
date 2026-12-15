@@ -89,7 +89,7 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
     if (!parsed.success) throw new BookError("PLACE_UNAVAILABLE", "Place lookup is temporarily unavailable.", 503);
     const rows = "features" in parsed.data ? parsed.data.features.map(({ properties }) => properties) : parsed.data.results;
     const results = rows.slice(0, 8).flatMap((row) => normalize(row, operation === "nearby"));
-    await client.query(`INSERT INTO geoapify_cache(key,result,expires_at) VALUES ($1,$2,now()+interval '30 days')
+    await client.query(`INSERT INTO geoapify_cache(key,result,expires_at) VALUES ($1,$2,now()+interval '180 days')
       ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, JSON.stringify(results)]);
     return results;
   } catch (error) {

@@ -71,6 +71,13 @@ x-calendar-env: &calendar-env
   GOOGLE_CALENDAR_CLIENT_SECRET: ${GOOGLE_CALENDAR_CLIENT_SECRET:-}
   GOOGLE_CALENDAR_ENCRYPTION_KEY: ${GOOGLE_CALENDAR_ENCRYPTION_KEY:-}
   GOOGLE_CALENDAR_SHARED_PROJECT: ${GOOGLE_CALENDAR_SHARED_PROJECT:-0}
+  GOOGLE_MAPS_BROWSER_KEY: ${GOOGLE_MAPS_BROWSER_KEY:-}
+  GOOGLE_DRIVE_CLIENT_ID: ${GOOGLE_DRIVE_CLIENT_ID:-}
+  GOOGLE_DRIVE_CLIENT_SECRET: ${GOOGLE_DRIVE_CLIENT_SECRET:-}
+  GOOGLE_DRIVE_PICKER_KEY: ${GOOGLE_DRIVE_PICKER_KEY:-}
+  GOOGLE_DRIVE_PROJECT_NUMBER: ${GOOGLE_DRIVE_PROJECT_NUMBER:-}
+  GOOGLE_DRIVE_ENCRYPTION_KEY: ${GOOGLE_DRIVE_ENCRYPTION_KEY:-}
+  GOOGLE_DRIVE_APPROVED: ${GOOGLE_DRIVE_APPROVED:-}
 x-ak-env: &ak-env
   AUTHENTIK_POSTGRESQL__HOST: auth-db
   AUTHENTIK_POSTGRESQL__NAME: authentik
@@ -190,7 +197,6 @@ services:
     build: {context: ., dockerfile: infra/app.Dockerfile, target: app}
     environment:
       <<: [*calendar-env, *app-env]
-      GOOGLE_MAPS_BROWSER_KEY: ${GOOGLE_MAPS_BROWSER_KEY:-}
     volumes: ["storage:/data", "${MAP_REGION_DIRECTORY:-./packages/book/data}:/map-data:ro"]
     depends_on:
       migrate: {condition: service_completed_successfully}
