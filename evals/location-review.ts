@@ -12,6 +12,7 @@ import { authenticate, origin, seed } from "./wave31-fixture";
 const output = ".local/location-review-evidence";
 const measured = (latitude: number) => ({ "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.98 });
 const shot = (day: number) => ({ "ExifIFD:DateTimeOriginal": "2025:06:0" + day + " 14:00:00" });
+const fallsPin = { latitude: -37.820275, longitude: 176.288269 };
 const variant = { "7book:Sidecars": { fixture: { source: "Google Photos", variantKey: "edited-same-photo" } } };
 const vector = (cosine: number) => JSON.stringify([cosine, Math.sqrt(1 - cosine ** 2), ...Array(766).fill(0)]);
 
@@ -25,15 +26,15 @@ async function capture(page: Page, name: string) {
 async function main() {
   await mkdir(output, { recursive: true });
   const { project, memories, assets, token } = await seed();
-  const [subject, stacked, edited, mostSimilar, sameDay, signed, isolated, badPrior, gpsOnly, dateTarget, dateOriginal] = assets.slice(6, 17);
+  const [subject, stacked, edited, mostSimilar, sameDay, signed, isolated, badPrior, gpsOnly, dateTarget, dateOriginal, fallsPhoto] = assets.slice(6, 18);
   const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
-  const scoped = [subject, stacked, edited, mostSimilar, sameDay, signed, isolated, badPrior, gpsOnly, dateTarget, dateOriginal];
+  const scoped = [subject, stacked, edited, mostSimilar, sameDay, signed, isolated, badPrior, gpsOnly, dateTarget, dateOriginal, fallsPhoto];
   await transaction(async (tx) => {
     await tx.query("UPDATE project SET map=false WHERE id=$1", [project]);
     await tx.query("UPDATE project_asset SET included=asset=ANY($2::uuid[]) WHERE project=$1", [project, scoped]);
     await tx.query("UPDATE memory SET included=id=$2,location='' WHERE project=$1", [project, memories[0]]);
     await tx.query("DELETE FROM selection_item WHERE memory=$1", [memories[0]]);
-    await tx.query("DELETE FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, [edited, isolated, gpsOnly, dateOriginal]]);
+    await tx.query("DELETE FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[])", [project, [edited, isolated, gpsOnly, dateOriginal, fallsPhoto]]);
     await tx.query("UPDATE memory_asset SET stack=$2 WHERE project=$1 AND asset=ANY($3::uuid[])", [project, subject, [subject, stacked]]);
     await tx.query(`INSERT INTO selection_item(memory,asset,stack,position,pinned)
       SELECT $1,a,a,idx,false FROM unnest($2::uuid[]) WITH ORDINALITY AS p(a,idx)`, [memories[0], [subject, sameDay]]);
@@ -45,6 +46,7 @@ async function main() {
       [badPrior, shot(4), .995, 88, null], [gpsOnly, { ...shot(7), ...measured(-37.68) }, .4, 81, null],
       [dateTarget, { "7book:Sidecars": { fixture: { source: "Google Photos", variantKey: "date-family" } } }, .3, 58, null],
       [dateOriginal, { ...shot(8), "7book:Sidecars": { fixture: { source: "Google Photos", variantKey: "date-family" } } }, .3, 62, null],
+      [fallsPhoto, { ...shot(9), "Composite:GPSLatitude": fallsPin.latitude, "Composite:GPSLongitude": fallsPin.longitude }, .3, 67, null],
     ] as const) {
       await tx.query("UPDATE asset_metadata SET raw=$2 WHERE asset=$1", [asset, raw]);
       await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
@@ -91,12 +93,46 @@ async function main() {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     await authenticate(context, token);
     await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript",
-      body: googleMapsFixture({ secondPlace: "Fixture Bakery", overlays: true }) }));
+      body: googleMapsFixture({ secondPlace: "Fixture Bakery", overlays: true, nearby: {
+        longitude: fallsPin.longitude, minRadius: 185, places: [
+          { id: "fixture-road", label: "4 Fixture Road", latitude: fallsPin.latitude + .001, longitude: fallsPin.longitude, types: ["street_address"] },
+          { id: "fixture-trailhead", label: "Raparapahoe Falls Trail Head", latitude: fallsPin.latitude + .00157, longitude: fallsPin.longitude, types: ["hiking_area", "point_of_interest"] },
+          { id: "fixture-falls", label: "Raparapahoe Falls", latitude: fallsPin.latitude + .00164, longitude: fallsPin.longitude, types: ["natural_feature"] },
+        ],
+      } }) }));
     const page = await context.newPage();
     page.setDefaultTimeout(20_000);
     const url = origin + "/projects/" + project;
     const review = url + "?view=review";
     const card = page.getByRole("article", { name: "Photo to review" });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(review + "&photo=" + fallsPhoto, { waitUntil: "domcontentloaded" });
+    const waterfall = card.getByRole("heading", { name: "Raparapahoe Falls", exact: true });
+    await waterfall.waitFor();
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, "googleNearbyRadii")), [35, 250]);
+    await card.getByText("About 180 m from the camera pin", { exact: true }).waitFor();
+    const landmarkLink = await card.getByRole("link", { name: "View suggested place on Google Maps" }).getAttribute("href");
+    assert.equal(new URL(landmarkLink!).searchParams.get("query_place_id"), "fixture-falls");
+    await capture(page, "nearby-falls-390");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await capture(page, "nearby-falls-1440");
+    await card.getByRole("button", { name: "Apply suggestion" }).press("Enter");
+    await page.getByText("Change applied.", { exact: true }).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const fallsOverrides = async () => (await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2",
+      [project, fallsPhoto])).rows[0].overrides;
+    assert.equal((await fallsOverrides()).googlePlaceId, "fixture-falls");
+    assert.equal((await fallsOverrides()).latitude, undefined);
+    assert.equal((await fallsOverrides()).longitude, undefined);
+    await page.getByRole("button", { name: "Undo", exact: true }).press("Enter");
+    await waterfall.waitFor();
+    assert.deepEqual(await fallsOverrides(), {});
+    await card.getByRole("button", { name: "Try another suggestion" }).press("Enter");
+    await card.getByRole("heading", { name: "Raparapahoe Falls Trail Head", exact: true }).waitFor();
+    console.log("Nearby landmark fallback, ranking, GPS preservation and Undo passed.");
+    if (process.argv.includes("--nearby-falls-only")) return;
+    await pool.query("UPDATE project_asset SET included=false WHERE project=$1 AND asset=$2", [project, fallsPhoto]);
 
     await page.goto(review + "&photo=" + subject);
     const pin = card.getByRole("link", { name: "Check pin on Google Maps" });
