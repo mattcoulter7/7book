@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { distanceKm } from "@7book/clustering";
-import { normalizeMetadata, parseCapture } from "@7book/clustering/metadata";
+import { normalizeMetadata, parseCapture, type RawMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";

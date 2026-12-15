@@ -56,8 +56,12 @@ async function main() {
     response.setHeader("Content-Type", "application/json");
     if (url.pathname === "/reverse") response.end(JSON.stringify(place));
     else if (url.pathname === "/search") response.end(JSON.stringify([{ ...place, name: restaurant, display_name: `${restaurant}, Melbourne`, category: "amenity", type: "cafe" }]));
+    else if (url.pathname === "/model/info") response.end(JSON.stringify({ data: [{
+      model_name: "photo-assessment", model_info: { input_cost_per_token: .000002, output_cost_per_token: .00001 },
+    }] }));
     else {
       providerCalls++;
+      response.setHeader("x-litellm-response-cost", "0.0123");
       const grade = { grade: 3, evidence: "Garden fixture" };
       const assessment = { axes: { impact: grade, composition: grade, lightColour: grade, technical: grade, timing: grade },
         positive: "Clear foreground.", limitation: null, tags: ["garden", "flower bed"], shotType: "wide", uncertainty: "low",
@@ -202,6 +206,7 @@ async function main() {
       WHERE kind='vision' AND input_key=$1 AND state='pending' RETURNING *`, [`${assets[0]}:${editorialVersion}:${checksum}:reassess`]);
     await runPhotoAnalysis(task, "vision");
     assert.equal(providerCalls, 1);
+    assert.equal((await pool.query("SELECT actual_cost_usd::float8 AS cost FROM photo_assessment_usage WHERE asset=$1", [assets[0]])).rows[0].cost, .0123);
     assert.equal((await pool.query("SELECT result->>'score' AS score FROM asset_analysis WHERE asset=$1 AND version=$2", [assets[0], editorialVersion])).rows[0].score, "75");
 
     for (const engine of [firefox, webkit]) {
