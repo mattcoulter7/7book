@@ -8,7 +8,7 @@ import { readBook } from "@7book/domain/books";
 import { reconcileBookVenues, saveVenueDecisions } from "@7book/domain/memory-venues";
 import { comparePlaceDetails } from "@7book/clustering/venue";
 import { authenticate, origin, seed } from "./wave31-fixture";
-import { googleMapsFixture, googleMapsScript } from "./google-maps-fixture";
+import { googleMapsFixture } from "./google-maps-fixture";
 
 const evidence = ".local/trips-places-evidence";
 const cafe = "Fixture Coffee";
@@ -70,7 +70,7 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, recordVideo: { dir: evidence } });
     await authenticate(context, token);
-    await context.route(googleMapsScript, (route) => route.fulfill({ contentType: "application/javascript", body: googleMapsFixture({ place: cafe }) }));
+    await context.addInitScript({ content: "window.google = { maps: { __ib__: () => {} } };\n" + googleMapsFixture({ place: cafe }) });
     const page = await context.newPage();
     page.setDefaultTimeout(35000);
     const base = `${origin}/projects/${project}?view=memories`;
