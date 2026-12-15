@@ -26,7 +26,8 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
   const section = `trip-children-${trip.id}`;
   const destinations = trip.destinations ?? [];
   const places = useMemoryPlaces(destinations);
-  const title = trip.title;
+  const singlePlace = !trip.namedByPlace && destinations.length === 1 ? places.places[0] : undefined;
+  const title = singlePlace?.name ? "Trip to " + singlePlace.name : trip.title;
   return <section id={"trip-" + trip.id} tabIndex={-1} className={"timeline-trip" + (receiving ? " receiving-trip" : "")}
     data-memory-trip={trip.id} data-board-shift={"trip:" + trip.id} aria-label={title}>
     <div className="timeline-trip-head">
@@ -36,6 +37,7 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
       </button>
       <div className="timeline-trip-info">
         <h3><span ref={places.ref}>{title}</span></h3>
+        {singlePlace?.fromGoogle && <div><MapsAttribution /></div>}
         <small>{[date, groupingLabel[trip.source], memoryTotal(memories.length), photoTotal(total)].filter(Boolean).join(" · ")}</small>
       </div>
       {!open && covers.length > 0 && <div className="timeline-trip-covers" aria-hidden="true">{covers.map(({ id }) =>

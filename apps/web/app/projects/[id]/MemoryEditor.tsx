@@ -203,7 +203,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const replaceable = (conflicts.length ? conflicts : selection.picks).filter((pick) => !pick.pinned);
 
   return <div className="workspace-content memory-editor">
-    <div className="photo-actions"><Link className="quiet" href={back} onNavigate={() => {
+    <div className="photo-actions"><Link className="quiet" href={back} scroll={!!returnPage} onNavigate={() => {
       if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
     }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link>
       {memory.trip && <Link className="quiet button" scroll={false} href={path + "?view=memories#trip-" + memory.trip}>Go to trip</Link>}

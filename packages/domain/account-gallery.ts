@@ -69,7 +69,9 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,version FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) editorial ON true
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text ORDER BY p.title,p.id) AS projects,
-      jsonb_agg(jsonb_build_object('id',m.id,'title',coalesce(nullif(m.location,''),nullif(m.title,''),'Untitled memory'),'project',p.id)
+      jsonb_agg(jsonb_build_object('id',m.id,'title',concat_ws(' · ',
+        coalesce(CASE WHEN m.title_manual THEN nullif(m.title,'') END,nullif(m.location,''),nullif(m.title,''),'Untitled memory'),
+        m.start_date::text),'project',p.id)
         ORDER BY p.title,m.position,m.id) FILTER (WHERE m.id IS NOT NULL) AS memories
       FROM project_asset f JOIN project p ON p.id=f.project AND p.owner=a.owner
       LEFT JOIN memory_asset assignment ON assignment.project=f.project AND assignment.asset=f.asset

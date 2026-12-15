@@ -513,7 +513,8 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   const [first, second, third] = fixture.memories;
   const path = `/projects/${fixture.project}?view=memories`;
   await pool.query(`INSERT INTO memory_trip(id,project,title,source) VALUES ($1,$2,'Coast trip','place')`, [trip, fixture.project]);
-  await pool.query(`UPDATE memory SET trip=$1,grouping='time' WHERE id=ANY($2::uuid[])`, [trip, [first, second]]);
+  await pool.query(`UPDATE memory SET trip=$1,grouping='time',place_regions='["Bellarine Peninsula","Victoria"]'
+    WHERE id=ANY($2::uuid[])`, [trip, [first, second]]);
   await pool.query(`UPDATE memory SET grouping='uncertain' WHERE id=$1`, [third]);
   await pool.query(`UPDATE project_asset pa SET overrides=pa.overrides||jsonb_build_object('placeLabel',m.name)
     FROM memory_asset ma JOIN (VALUES ($1::uuid,'Dune Trail'),($2::uuid,'Coast Jetty')) AS m(id,name) ON m.id=ma.memory
@@ -537,12 +538,12 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
     }
   }
   await page.setViewportSize(widths(1440));
-  const collapse = section.getByRole("button", { name: "Collapse Trip to Dune Trail" });
+  const collapse = section.getByRole("button", { name: "Collapse Trip to Bellarine Peninsula" });
   await collapse.focus();
   await page.keyboard.press("Enter");
   assert.deepEqual(await tripCards(), []);
   await visit(page, path);
-  await section.getByRole("button", { name: "Expand Trip to Dune Trail" }).click();
+  await section.getByRole("button", { name: "Expand Trip to Bellarine Peninsula" }).click();
   assert.deepEqual(await tripCards(), [first, second]);
 
   await memory(page, first).getByRole("button", { name: /Reorder/ }).focus();
@@ -555,7 +556,7 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await visit(page, path);
   assert.deepEqual(await tripCards(), [second, first]);
 
-  await section.getByRole("heading", { name: "Trip to Dune Trail", exact: true }).waitFor();
+  await section.getByRole("heading", { name: "Trip to Bellarine Peninsula", exact: true }).waitFor();
   await section.getByText("Places in this trip", { exact: true }).click();
   await section.getByText("Coast Jetty \u00b7 11 photos", { exact: true }).waitFor();
   assert.equal(await section.getByRole("button", { name: /Edit trip title/ }).count(), 0);

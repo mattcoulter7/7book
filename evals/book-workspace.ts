@@ -19,7 +19,7 @@ async function capture(page: Page, name: string) {
       image.src = node.getAttribute("href")!;
       await image.decode().catch(() => {});
     }));
-    await Promise.all([...document.querySelectorAll<HTMLImageElement>(".review-picture img, .board-picture img, .tile-image img")].filter((image) => {
+    await Promise.all([...document.querySelectorAll<HTMLImageElement>(".review-picture img, .review-filmstrip img, .board-picture img, .tile-image img")].filter((image) => {
       const box = image.getBoundingClientRect();
       return box.width && box.height && box.top < innerHeight && box.bottom > 0 && box.left < innerWidth && box.right > 0;
     }).map((image) => image.decode().catch(() => {})));
@@ -166,19 +166,31 @@ async function main() {
         await page.waitForFunction((before) => Math.abs(window.scrollY - before) < 6, offset);
         await tabs.getByRole("link", { name: "Action required" }).click();
         await page.waitForFunction((label) => document.querySelector(".review-filmstrip [aria-current]")?.getAttribute("aria-label") === label, selected);
+        await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".review-picture img, .review-filmstrip [aria-current] img")]
+          .filter((image) => image.complete && image.naturalWidth > 0).length === 2);
+        await strip.scrollIntoViewIfNeeded();
         await capture(page, `review-${width}`);
         await chosen.press("ArrowRight");
         assert.match(await strip.locator('[aria-current="true"]').getAttribute("aria-label") ?? "", /^3 of /);
         await page.goto(`${path}?view=memories&memory=${memories[0]}`, { waitUntil: "domcontentloaded" });
         await page.getByRole("link", { name: "Go to trip" }).click();
         await page.getByRole("heading", { name: "Trip to Melbourne", exact: true }).waitFor();
-        await page.goto(origin + "/photos", { waitUntil: "domcontentloaded" });
+        await page.goto(origin + "/photos", { waitUntil: "load" });
         const group = page.getByLabel("Group photos by");
-        for (const value of ["book", "place", "memory"]) await group.selectOption(value);
         await page.getByRole("button", { name: "Filter photos" }).click();
-        await page.getByLabel("Filter by photo details", { exact: true }).selectOption("missing-coordinates");
+        const filter = page.getByLabel("Filter by photo details", { exact: true });
+        await filter.waitFor();
+        await group.selectOption("book");
+        await page.getByRole("region", { name: "A weekend in Melbourne", exact: true }).waitFor();
+        await group.selectOption("place");
+        await page.getByRole("region", { name: "St Kilda Foreshore", exact: true }).waitFor();
+        await group.selectOption("memory");
+        await filter.selectOption("missing-coordinates");
         await page.getByRole("region", { name: "No memory", exact: true }).waitFor();
+        await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".tile-image img")]
+          .filter((image) => image.getBoundingClientRect().top < innerHeight && image.complete && image.naturalWidth > 0).length >= 3);
         await capture(page, `library-${width}`);
+        console.log(`${engine} ${width}: crop persistence, sizes, trip navigation, review cursor and library filters passed`);
         await context.close();
       }
     } finally { await browser.close(); }

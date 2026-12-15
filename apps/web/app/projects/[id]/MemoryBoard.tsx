@@ -210,6 +210,11 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
     function save() {
       const view = new URLSearchParams(window.location.search);
       if (!restored || window.location.pathname !== route || view.get("view") !== "memories" || view.has("memory")) return;
+      const list = board.current?.querySelector("[data-board-list]");
+      const offset = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight + 24 : 30;
+      // Activating an offscreen workspace tab can move focus above the timeline.
+      // Keep the last position in the memories when the viewport moves up to the tabs.
+      if (!list || list.getBoundingClientRect().top > offset) return;
       try { sessionStorage.setItem(key, String(window.scrollY)); } catch {}
     }
     window.addEventListener("scroll", save, { passive: true });
