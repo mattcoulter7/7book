@@ -73,6 +73,7 @@ async function main() {
     await context.addInitScript({ content: "window.google = { maps: { __ib__: () => {} } };\n" + googleMapsFixture({ place: cafe }) });
     const page = await context.newPage();
     page.setDefaultTimeout(35000);
+    assert.ok((await page.request.get(`${origin}/api/map?config=1&picker=1`)).ok());
     const base = `${origin}/projects/${project}?view=memories`;
     await page.goto(base);
     const branch = page.locator(`[data-memory-trip="${trip}"]`);

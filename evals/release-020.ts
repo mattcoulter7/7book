@@ -68,7 +68,7 @@ export async function verifyRelease020(page: Page) {
   await order([far, near, unknown]);
   await page.screenshot({ path: evidencePath + "/oldest-first.png", animations: "disabled" });
   await sort.press("Enter");
-  await page.route(/\/api\/map$/u, (route) => route.fulfill({ json: {
+  await page.route((url) => url.pathname === "/api/map" && url.searchParams.has("picker"), (route) => route.fulfill({ json: {
     centre: [144.9631, -37.8136], googleMapsBrowserKey: "browser-sdk-fixture",
   } }));
   await page.route(googleMapsScript, (route) => route.fulfill({ contentType: "text/javascript", body:
