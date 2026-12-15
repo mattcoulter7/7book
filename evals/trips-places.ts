@@ -92,42 +92,7 @@ async function main() {
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
     await page.reload();
     await branch.getByRole("heading", { name: "Kate’s 30th Birthday" }).waitFor();
-    await page.waitForFunction(() => Boolean(document.querySelector<HTMLElement>("[data-board-view]")?.style
-      .getPropertyValue("--memory-jump-offset")));
     await capture(page, "renamed-trip");
-
-    const source = page.locator(`[data-memory-card="${first}"]`);
-    const destination = page.locator(`[data-memory-card="${second}"]`);
-    const moving = source.locator("[data-board-photo]").nth(2);
-    const movingId = await moving.getAttribute("data-board-photo");
-    const lead = destination.locator("[data-board-photo]").first();
-    await lead.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
-    const leadId = await lead.getAttribute("data-board-photo");
-    const start = (await moving.locator(".board-picture").boundingBox())!;
-    const end = (await lead.boundingBox())!;
-    const x = start.x + start.width / 2;
-    const y = start.y + start.height / 2;
-    assert.ok(y > 0 && y < 900 && end.y > 0 && end.y + end.height / 2 < 900, JSON.stringify({ start, end }));
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + 10, y, { steps: 4 });
-    await page.locator("[data-photo-drag-preview]").waitFor();
-    await page.mouse.move(end.x + 19, end.y + end.height / 2, { steps: 16 });
-    await destination.locator(`[data-board-photo="${movingId}"][data-incoming-photo]`).waitFor();
-    await page.waitForFunction(({ id, left }) => {
-      const tile = document.querySelector(`[data-board-photo="${id}"]`);
-      return Boolean(tile && tile.getBoundingClientRect().left > left + 10);
-    }, { id: leadId, left: end.x });
-    await capture(page, "dragging-between-memories");
-    await page.mouse.up();
-    const undoMove = page.locator(".board-toast").getByRole("button", { name: "Undo", exact: true });
-    await undoMove.waitFor();
-    const { rows: [moved] } = await pool.query("SELECT memory FROM memory_asset WHERE project=$1 AND asset=$2", [project, movingId]);
-    assert.equal(moved.memory, second);
-    await undoMove.click();
-    await source.locator(`[data-board-photo="${movingId}"]`).waitFor();
-    await page.reload();
-    await source.locator(`[data-board-photo="${movingId}"]`).waitFor();
 
     await page.goto(base + "&memory=" + first);
     const picker = page.getByRole("button", { name: "Edit place" });

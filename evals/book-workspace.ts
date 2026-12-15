@@ -201,9 +201,10 @@ async function main() {
         await page.getByRole("region", { name: "St Kilda Foreshore", exact: true }).waitFor();
         await group.selectOption("memory");
         await filter.selectOption("missing-coordinates");
-        await page.getByRole("region", { name: "No memory", exact: true }).waitFor();
-        await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".tile-image img")]
-          .filter((image) => image.getBoundingClientRect().top < innerHeight && image.complete && image.naturalWidth > 0).length >= 3);
+        const unassigned = page.getByRole("region", { name: "No memory", exact: true });
+        const thumbnail = unassigned.locator(".tile-image img").first();
+        await thumbnail.scrollIntoViewIfNeeded();
+        await thumbnail.evaluate((image: HTMLImageElement) => image.decode());
         await capture(page, `library-${width}`);
         console.log(`${engine} ${width}: crop persistence, sizes, trip navigation, review cursor and library filters passed`);
         await context.close();
