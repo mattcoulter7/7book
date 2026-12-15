@@ -134,6 +134,21 @@ async function main() {
         assert.notDeepEqual(saved, original);
         await capture(page, `collage-${width}`);
         if (width === 1440) {
+          await page.route("**/workspace", async (route) => {
+            if (route.request().method() !== "POST" || route.request().postDataJSON()?.input?.op !== "focal") return route.continue();
+            await route.fulfill({ status: 503, json: { message: "The crop could not be saved." } });
+          }, { times: 1 });
+          await target.press((await target.getAttribute("aria-keyshortcuts"))!.split(" ")[0]);
+          await page.getByRole("alert").filter({ hasText: "The crop could not be saved." }).waitFor();
+          await page.reload({ waitUntil: "load" });
+          await page.getByRole("alert").filter({ hasText: "There’s an unsaved crop change." }).waitFor();
+          await page.getByRole("button", { name: "Retry crop" }).click();
+          await page.getByText("Crop saved.", { exact: true }).waitFor();
+          await page.getByRole("button", { name: "Undo crop" }).click();
+          await page.getByText("Saving crop…", { exact: true }).waitFor({ state: "hidden" });
+          await page.waitForFunction((before) => [...document.querySelectorAll(".book-leaf svg svg[viewBox]")]
+            .every((frame, index) => frame.getAttribute("viewBox")!.split(" ").every((value, part) =>
+              Math.abs(Number(value) - Number(before[index]?.split(" ")[part])) < .01)), saved);
           await page.getByLabel("Book size").selectOption("8x6");
           await page.getByText("Small landscape · 8 × 6 inches · 300 PPI target", { exact: true }).waitFor();
           const rehydrated = page.waitForResponse((response) => response.url().endsWith("/workspace?venues=1"));

@@ -15,6 +15,8 @@
 | Melbourne print map | Chromium desktop and phone | Three numbered pins and the corresponding names. 1000 Steps appears on land east of the detailed regional extract. | [Desktop](screenshots/book-workspace/map-1440.png) · [Phone](screenshots/book-workspace/map-390.png) |
 | Mixed-aspect fill | Chromium desktop mouse and phone touch | Both collages fill their cells. The crop moves during the gesture and survives reload. | [During drag](screenshots/book-workspace/dragging-crop-1440.png) · [Saved spread](screenshots/book-workspace/collage-1440.png) · [Phone](screenshots/book-workspace/collage-390.png) |
 | Size and caption | Chromium desktop | A5 portrait reflows the same picks. The caption keeps the trip region, date and place. | [A5 portrait](screenshots/book-workspace/a5-proof-1440.png) |
+| Review cursor | Chromium desktop and phone | Switching tabs returns to the same item. Suggestions precede place issues and low print resolution follows them. | [Action required](screenshots/book-workspace/review-1440.png) |
+| Library grouping | Chromium desktop | Memory groups show their capture dates. The missing map coordinates filter narrows the same gallery. | [Library filters](screenshots/book-workspace/library-1440.png) |
 
 The [workspace browser suite](../../evals/book-workspace.ts) runs against a seeded app and uploads viewport checks, thumbnails, trip navigation and crop video with the workspace CI artifacts. The [render suite](../../evals/photobook-render.ts) verified all 16 physical PDF trims, facing order, raster dimensions, outer edges and the panorama seam.
 

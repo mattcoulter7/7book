@@ -231,7 +231,8 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     const coordinates = knownStops.flatMap(({ place, places }) => places.length ? places : place ? [place] : []);
     const melbourne = knownStops.length > 1 && knownStops.every(({ place, places }) => place || places.length) &&
       coordinates.every((point) => distanceKm(point, { latitude: -37.814, longitude: 144.9633 }) <= 42);
-    const region = sharedRegion || (melbourne ? "Melbourne" : undefined);
+    const region = melbourne && (!sharedRegion || /^(?:Greater Melbourne|Victoria|Australia)$/iu.test(sharedRegion))
+      ? "Melbourne" : sharedRegion;
     const destination = knownStops.length <= 1 && tripDestinations.length === 1 ? main?.name : undefined;
     const name = region || destination;
     return [id, { tripName: name ? (`Trip to ${name}`).slice(0, 100) : null, tripPlaces, tripDestinations }];
