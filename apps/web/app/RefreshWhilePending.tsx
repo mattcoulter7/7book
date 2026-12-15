@@ -8,7 +8,7 @@ export function RefreshWhilePending({ pending, timeout = 60_000 }: { pending: bo
   useEffect(() => {
     if (!pending) return;
     const timer = window.setInterval(() => router.refresh(), 3500);
-    const stop = window.setTimeout(() => window.clearInterval(timer), timeout);
+    const stop = timeout > 0 ? window.setTimeout(() => window.clearInterval(timer), timeout) : undefined;
     return () => { window.clearInterval(timer); window.clearTimeout(stop); };
   }, [pending, router, timeout]);
   return null;

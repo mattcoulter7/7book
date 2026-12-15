@@ -153,7 +153,8 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     const request = ++search.current;
     setSearchStatus("Finding places…");
     try {
-      const found = await map.current.find(query.trim(), chosen ?? start.current ?? undefined);
+      const near = purpose === "area" ? undefined : chosen ?? (existingPoint(initial) ? start.current ?? undefined : undefined);
+      const found = await map.current.find(query.trim(), near);
       if (request !== search.current) return;
       if (chooseFirst && found.length) select(found[0]);
       else {

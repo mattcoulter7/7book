@@ -7,12 +7,12 @@ import { BookError, id, revision } from "@7book/contracts";
 import { fullCrop, rotationSuggestion, type PhotoTransform } from "@7book/contracts/photo-edit";
 import { pool, transaction, type Tx } from "@7book/db";
 import { similarity } from "@7book/selection";
-import { correctPhotos, updateGallery } from "./account-gallery";
+import { correctPhotos, undoPhotoCorrection, updateGallery } from "./account-gallery";
 import { editBoard } from "./board";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { calendarApplies, destinationNames, independentLocation, memoryDestinations, nearbyCapture } from "./memory-order";
-import { searchPhotoPlaces } from "./photo-place";
+import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
 import { readReviewWarnings } from "./books";
 import { compareVenues } from "@7book/clustering/venue";
@@ -27,7 +27,11 @@ type ReviewChange = { kind: "place"; value: PlaceCorrection; lookup?: PlaceLooku
   | { kind: "rotation"; value: { revision: number; turn: 90 | 180 | 270 } }
   | { kind: "move"; value: { memory: string } }
   | { kind: "exception"; value: { reason: string } };
-export type ReviewCard = { key: string; asset: string; title: string; evidence: string; references: string[];
+export const suggestionTypes = ["gps", "calendar", "place", "date", "rotation", "move", "exception"] as const;
+export const automaticSuggestionTypes = ["gps", "calendar", "place", "date"] as const;
+type AutomaticType = typeof automaticSuggestionTypes[number];
+type SuggestionType = typeof suggestionTypes[number];
+export type ReviewCard = { type: SuggestionType; key: string; asset: string; title: string; evidence: string; references: string[];
   change: ReviewChange; guard?: string; affected?: number; rejectedVenues?: string[]; alternatives: number; thumbnail: boolean; memory: string | null; repairable?: boolean };
 
 type Row = {
@@ -107,6 +111,9 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
   const thumbnails = new Set(photos.filter(({ thumb }) => thumb).map(({ asset }) => asset));
   const venueRelations = await bookVenueRelations(db, project);
   const memories = Map.groupBy(photos.filter((photo) => photo.memory), (photo) => photo.memory);
+  const pinKey = ({ latitude, longitude }: Place) => `${latitude.toFixed(6)}:${longitude.toFixed(6)}`;
+  const pins = Map.groupBy(photos.filter(({ metadata }) => metadata.place && !metadata.placeConflict),
+    ({ metadata }) => pinKey(metadata.place!));
   const byDay = Map.groupBy(photos.filter((photo) => photo.day !== null && photo.state === "ready"), (photo) => photo.day);
   const byTrip = Map.groupBy(photos.filter((photo) => photo.trip && photo.memory && photo.memory_included && photo.grouping !== "theme"), (photo) => photo.trip);
   const variants = Map.groupBy(photos.flatMap((photo) => photo.metadata.variantKeys.map((key) => ({ key, photo }))), ({ key }) => key);
@@ -130,7 +137,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     const stack = [...siblings].filter((peer) => peer.state === "ready" && !photo.split.includes(peer.asset)
       && !members.some((member) => member.split.includes(peer.asset)));
     const proposals: (Candidate & { support: Map<string, number> })[] = [];
-    const add = (confidence: number, change: ReviewChange, title: string, evidence: string, references: string[] = []) => {
+    const add = (confidence: number, change: ReviewChange, title: string, evidence: string, references: string[] = [], type: SuggestionType = change.kind) => {
       const identity = change.kind === "rotation" ? [change.kind, change.value.turn, photo.embed_checksum]
         : change.kind === "place" && change.value.googlePlaceId ? [change.kind, change.value.googlePlaceId]
           : change.kind === "place" && change.lookup ? [change.kind, change.value, change.lookup] : [change.kind, change.value];
@@ -150,14 +157,18 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
         (!peer.metadata.localDate || peer.metadata.dateConflict ||
           !peer.metadata.localDateTime && peer.metadata.localDate === metadata.localDate ||
           "capture" in change.value && peer.metadata.localDateTime === metadata.localDateTime)) : [];
-      const targets = [asset, ...related.map((peer) => peer.asset)].sort();
-      const guard = change.kind === "date" || change.kind === "place" ? hash([key, change.value, targets, related.concat(photo)
+      const samePin = type === "gps" && metadata.place ? (pins.get(pinKey(metadata.place)) ?? []).filter((peer) =>
+        peer !== photo && peer.state === "ready" && peer.anchor && !peer.metadata.label && !peer.metadata.googlePlaceId
+        && peer.metadata.placeSource !== "Your correction") : [];
+      const affected = [...new Set([photo, ...related, ...samePin])];
+      const targets = affected.map((peer) => peer.asset).sort();
+      const guard = change.kind === "date" || change.kind === "place" ? hash([key, change.value, targets, affected
         .sort((a, b) => a.asset.localeCompare(b.asset))
         .map(({ metadata: info }) => change.kind === "place" ? [info.place, info.label, info.googlePlaceId, info.placeConflict]
           : [info.localDate, info.localDateTime, info.dateRange, info.dateConflict, info.dateSource])]) : undefined;
       const rejectedVenues = change.kind === "place" && change.lookup ? photo.dismissals
         .filter((value) => value.startsWith(venuePrefix(key))).map((value) => value.slice(venuePrefix(key).length)) : undefined;
-      const card = { key, asset, title, evidence, references: [], support, change, confidence, targets, guard, rejectedVenues, affected: targets.length,
+      const card = { type, key, asset, title, evidence, references: [], support, change, confidence, targets, guard, rejectedVenues, affected: targets.length,
         fromPhoto: change.kind === "place" && references.length > 0,
         conflictingCapturePins: change.kind === "place" && metadata.placeConflict ? metadata.places : undefined,
         alternatives: 0, thumbnail: photo.thumb, memory,
@@ -165,10 +176,10 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       if (existing >= 0) proposals[existing] = card;
       else proposals.push(card);
     };
-    const addPlace = (confidence: number, place: Place | null, label: string, evidence: string, anchor?: string, googlePlaceId?: string | null) => {
+    const addPlace = (confidence: number, place: Place | null, label: string, evidence: string, anchor?: string, googlePlaceId?: string | null, type: SuggestionType = "place") => {
       if (!place && !label && !googlePlaceId) return;
       add(confidence, { kind: "place", value: { ...place, placeLabel: label.slice(0, 100), ...(googlePlaceId ? { googlePlaceId } : {}) } },
-        label || (googlePlaceId ? "Use this saved place" : "Use this reference pin"), evidence, anchor ? [anchor] : []);
+        label || (googlePlaceId ? "Use this saved place" : "Use this reference pin"), evidence, anchor ? [anchor] : [], type);
     };
     if (photo.state === "ready") {
       const rotation = rotationSuggestion.safeParse(photo.rating?.rotation);
@@ -194,13 +205,14 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
         const region = center ? { latitude: Math.round(center.latitude * 10) / 10, longitude: Math.round(center.longitude * 10) / 10 } : undefined;
         const lookup = { text: venueText || undefined, near: atPin ? metadata.place ?? undefined : region, atPin };
         add(venueText ? .98 : .69, { kind: "place", value: { placeLabel: "" }, lookup }, venueText || "Find the place at this pin",
-          venueText ? "This name is visible in the photo. Check the matching place." : "This photo has camera coordinates. Check the place at that pin.");
+          venueText ? "This name is visible in the photo. Check the matching place." : "This photo has camera coordinates. Check the place at that pin.",
+          [], atPin ? "gps" : "place");
       }
       const peers = memory ? (memories.get(memory) ?? []).filter((item) => item.asset !== asset) : [];
       if (!metadata.googlePlaceId && photo.calendar && calendarApplies(photo.raw, photo.overrides, metadata)) {
         const matched = photo.calendar_state === "matched";
         addPlace(matched ? .99 : .73, metadata.place ?? point(photo.calendar_latitude, photo.calendar_longitude, true),
-          photo.calendar, matched ? "The photo and a Google Calendar event point to this place." : "A Google Calendar event lists this place near the capture time.");
+          photo.calendar, matched ? "The photo and a Google Calendar event point to this place." : "A Google Calendar event lists this place near the capture time.", undefined, undefined, "calendar");
       }
       if (needsPlace && photo.grouping !== "theme") {
         const recent = peers.filter((peer) => nearbyCapture(metadata, peer.metadata));
@@ -299,18 +311,18 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
   return cards.sort((a, b) => b.confidence - a.confidence);
 }
 
-export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string, onlyPicked = false, placeFirst = false, printOnly = false) {
+export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string, onlyPicked = false, placeFirst = false, printOnly = false, type?: SuggestionType) {
   const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  const [all, print] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
-    focus && !printOnly ? [] : readReviewWarnings(owner, project)]);
+  const [all, print, settings] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
+    focus && !printOnly ? [] : readReviewWarnings(owner, project), readSuggestionSettings(pool, project)]);
   const reported = new Set(all.filter((item) => item.title === "Full-size photo unavailable").map(({ asset }) => asset));
   for (const warning of print.sort((left, right) => left.ppi - right.ppi)) {
     if (reported.has(warning.asset)) continue;
     reported.add(warning.asset);
     const reason = "Low print resolution";
-    all.push({ key: createHash("sha256").update(reason + warning.asset).digest("hex"), asset: warning.asset,
+    all.push({ type: "exception", key: createHash("sha256").update(reason + warning.asset).digest("hex"), asset: warning.asset,
       title: reason, evidence: `This photo prints at ${warning.ppi} PPI after cropping. The print target is 300 PPI.`,
       change: { kind: "exception", value: { reason } }, thumbnail: true, references: [], repairable: Boolean(warning.memory),
       alternatives: 0, confidence: 0, targets: [warning.asset], memory: warning.memory });
@@ -321,27 +333,30 @@ export async function photoReview(owner: string, project: string, after?: string
   const scoped = printOnly ? all.filter(({ title, change }) => change.kind === "exception" &&
     (title === "Full-size photo unavailable" || title === "Low print resolution"))
     : focus ? all.filter(({ asset, change }) => asset === focus && change.kind !== "exception") : all;
-  const assets = [...new Set(scoped.map(({ asset }) => asset))];
+  const counts: Partial<Record<SuggestionType, number>> = {};
+  for (const item of scoped) counts[item.type] = (counts[item.type] ?? 0) + 1;
+  const filtered = type ? scoped.filter((item) => item.type === type) : scoped;
+  const assets = [...new Set(filtered.map(({ asset }) => asset))];
   const remaining = new Set(assets.slice(after ? assets.indexOf(after) + 1 : 0));
-  const cards = scoped.filter(({ asset }) => remaining.has(asset));
+  const cards = filtered.filter(({ asset }) => remaining.has(asset));
   const alternative = prefer ? cards.find(({ asset, change }) => asset === prefer && change.kind !== "exception") : undefined;
-  const nextPlace = placeFirst ? scoped.find(({ asset, change }) => asset === prefer && change.kind === "place") : undefined;
-  const requested = preferKey ? scoped.find(({ asset, key }) => asset === prefer && key === preferKey) : undefined;
+  const nextPlace = placeFirst ? filtered.find(({ asset, change }) => asset === prefer && change.kind === "place") : undefined;
+  const requested = preferKey ? filtered.find(({ asset, key }) => asset === prefer && key === preferKey) : undefined;
   const current = requested ?? nextPlace ?? alternative ?? cards[0];
   const publicCard = ({ targets: _, confidence: __, conflictingCapturePins: ___, fromPhoto: ____, ...card }: Candidate) => card;
-  const queue = [...Map.groupBy(scoped, ({ asset, change, key }) => change.kind === "exception" ? asset + ":" + key : asset).values()]
+  const queue = [...Map.groupBy(filtered, ({ asset, change, key }) => change.kind === "exception" ? asset + ":" + key : asset).values()]
     .map(([item]) => publicCard(item));
-  return { card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
+  return { counts, settings, card: current ? publicCard(current) : undefined, queue, revision: book.revision, remaining: remaining.size,
     nextAsset: cards.find(({ asset, thumbnail }) => asset !== current?.asset && thumbnail)?.asset,
     placeExhausted: Boolean(placeFirst && !nextPlace),
     suggestions: cards.filter(({ change }) => change.kind !== "exception").length,
     exceptions: new Set(cards.filter(({ change }) => change.kind === "exception").map(({ asset }) => asset)).size };
 }
 
-const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), onlyPicked: z.boolean().optional(), printOnly: z.boolean().optional() });
+const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), onlyPicked: z.boolean().optional(), printOnly: z.boolean().optional(), type: z.enum(suggestionTypes).optional() });
 export const reviewDecision = z.discriminatedUnion("decision", [
   z.object({ asset: id, key: reviewKey, decision: z.enum(["apply", "dismiss"]), revision,
-    guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
+    automatic: z.literal(true).optional(), guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
       point: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).optional() }).optional(),
     navigation: reviewNavigation.optional() }),
   z.object({ decision: z.literal("undo"), kind: z.enum(["correction", "board", "rotation"]), change: id }),
@@ -372,6 +387,14 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     const card = (await candidates(tx, owner, project, input.asset)).find(({ asset, key }) => asset === input.asset && key === input.key);
     if (!card || input.guard && card.guard !== input.guard || card.change.kind === "move" && book.revision !== input.revision) {
       throw new BookError("REVIEW_CHANGED", "This suggestion changed. Refresh to get the latest one.", 409);
+    }
+    if (input.automatic) {
+      const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type='gps' AND enabled", [project]);
+      if (!enabled.rowCount || input.decision !== "apply" || card.type !== "gps" || card.change.kind !== "place"
+        || !card.change.lookup?.atPin || !card.change.lookup.near || !input.venue?.point
+        || distanceKm(card.change.lookup.near, input.venue.point) > .05) {
+        throw new BookError("REVIEW_CHANGED", "Automatic place lookup is unavailable for this photo.", 409);
+      }
     }
     if (input.decision === "dismiss") {
       if (input.rejectVenue && (card.change.kind !== "place" || !card.change.lookup)) {
@@ -428,7 +451,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
       }
     }
     const { change } = await correctPhotos(tx, owner, { op: "correct", project, assets: card.targets, fields },
-      card.change.kind === "place" && card.fromPhoto ? "reference" : undefined);
+      card.change.kind === "place" && card.fromPhoto ? "reference" : undefined, { type: card.type, automatic: Boolean(input.automatic) });
     return { undo: { kind: "correction", change } as ReviewUndo };
   });
   let undo = "undo" in pending ? pending.undo : undefined;
@@ -441,7 +464,74 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     undo = { kind: "rotation", change };
   }
   const next = input.navigation ? await photoReview(owner, project, input.decision === "apply" ? undefined : input.navigation.after, input.asset, undefined,
-    input.navigation.focus, input.navigation.onlyPicked, "placeDismissed" in pending && pending.placeDismissed, input.navigation.printOnly)
+    input.navigation.focus, input.navigation.onlyPicked, "placeDismissed" in pending && pending.placeDismissed, input.navigation.printOnly, input.navigation.type)
     .catch(() => undefined) : undefined;
   return { saved: true, undo, next };
+}
+
+
+export const suggestionPreference = z.object({
+  type: z.enum(automaticSuggestionTypes), enabled: z.boolean(), undo: z.boolean().optional(),
+});
+
+async function readSuggestionSettings(db: Tx | typeof pool, project: string) {
+  const { rows } = await db.query<{ type: AutomaticType; enabled: boolean; applied: number }>(`
+    SELECT types.type,coalesce(p.enabled,false) AS enabled,
+      (SELECT count(*)::int FROM photo_metadata_change c WHERE c.project=$1 AND c.suggestion_type=types.type
+        AND c.automatic AND c.undone_at IS NULL) AS applied
+    FROM unnest($2::text[]) types(type) LEFT JOIN book_suggestion_preference p ON p.project=$1 AND p.type=types.type`,
+  [project, automaticSuggestionTypes]);
+  return rows;
+}
+
+export async function saveSuggestionPreference(owner: string, project: string, input: z.infer<typeof suggestionPreference>) {
+  return transaction(async (tx) => {
+    await lockProject(tx, owner, project);
+    await tx.query(`INSERT INTO book_suggestion_preference(project,type,enabled) VALUES ($1,$2,$3)
+      ON CONFLICT(project,type) DO UPDATE SET enabled=excluded.enabled,checked_at=NULL`, [project, input.type, input.enabled]);
+    if (!input.enabled && input.undo) {
+      const { rows } = await tx.query<{ id: string }>(`SELECT id FROM photo_metadata_change WHERE project=$1 AND owner=$2
+        AND suggestion_type=$3 AND automatic AND undone_at IS NULL ORDER BY created_at DESC,id DESC`, [project, owner, input.type]);
+      for (const { id } of rows) await undoPhotoCorrection(tx, owner, id, project, undefined, true);
+    }
+    return readSuggestionSettings(tx, project);
+  });
+}
+
+export async function processAutomaticSuggestions(signal: AbortSignal) {
+  const { rows: [work] } = await pool.query<{ project: string; type: AutomaticType; owner: string }>(`
+    WITH next AS (SELECT s.project,s.type,p.owner FROM book_suggestion_preference s JOIN project p ON p.id=s.project
+      WHERE s.enabled AND p.archived_at IS NULL AND (s.checked_at IS NULL OR s.checked_at<now()-interval '1 minute')
+      ORDER BY s.checked_at NULLS FIRST,s.project,s.type LIMIT 1 FOR UPDATE OF s SKIP LOCKED)
+    UPDATE book_suggestion_preference s SET checked_at=now() FROM next WHERE s.project=next.project AND s.type=next.type
+    RETURNING s.project,s.type,next.owner`);
+  if (!work || signal.aborted) return;
+  const { owner, project, type } = work;
+  const eligible = (item: Candidate) => item.type === type && (item.type === "gps"
+    ? item.change.kind === "place" && item.change.lookup?.atPin && item.change.lookup.near
+    : item.confidence >= .9 && (item.change.kind === "date" || item.change.kind === "place" && item.change.value.placeLabel && !item.change.lookup));
+  const ready = (await candidates(pool, owner, project)).filter(eligible);
+  // Rotate through batches whose first pins cannot be independently identified.
+  const first = ready.length > 0 ? Math.floor(Date.now() / 60_000) * 12 % ready.length : 0;
+  const found = [...ready.slice(first), ...ready.slice(0, first)];
+  const considered = new Set<string>();
+  for (const card of found) {
+    if (signal.aborted || considered.size >= 12) break;
+    if (considered.has(card.asset)) continue;
+    considered.add(card.asset);
+    const lookup = card.change.kind === "place" ? card.change.lookup : undefined;
+    const resolved = type === "gps" && lookup?.near ? await resolvePhotoPlace(lookup.near, signal, true) : null;
+    if (type === "gps" && !resolved?.specific) continue;
+    await transaction(async (tx) => {
+      await lockProject(tx, owner, project);
+      const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type=$2 AND enabled", [project, type]);
+      if (!enabled.rowCount) return;
+      const fresh = (await candidates(tx, owner, project, card.asset)).find(eligible);
+      if (!fresh || fresh.key !== card.key || fresh.guard !== card.guard) return;
+      const fields = fresh.change.kind === "place" ? { ...fresh.change.value,
+        placeLabel: resolved?.name ?? fresh.change.value.placeLabel } : fresh.change.kind === "date" ? fresh.change.value : null;
+      if (fields) await correctPhotos(tx, owner, { op: "correct", project, assets: fresh.targets, fields },
+        fresh.fromPhoto ? "reference" : undefined, { type, automatic: true });
+    });
+  }
 }

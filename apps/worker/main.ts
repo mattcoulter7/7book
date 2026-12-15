@@ -18,8 +18,11 @@ import { runAutomaticRotation } from "@7book/domain/photo-edit";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
 import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
+import { processGoogleDrive } from "@7book/domain/google-drive";
 import { processGooglePicker } from "@7book/domain/google-picker";
 import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
+
+import { processAutomaticSuggestions } from "@7book/domain/photo-review";
 
 const shutdown = new AbortController();
 const reportQueueError = (error: Error) => console.warn("Background work error", error.name);
@@ -59,6 +62,8 @@ async function runGrouping(task: IngestionTask) {
 }
 
 async function runTask(task: IngestionTask) {
+  const started = performance.now();
+  let completed = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, shutdown.signal]);
   const lease = setInterval(() => {
@@ -77,6 +82,7 @@ async function runTask(task: IngestionTask) {
     if (task.kind === "story") await runStory(task);
     if (task.kind === "suggest") await runCuration(task, signal);
     if (task.kind === "orientation") await runAutomaticRotation(task);
+    completed = !signal.aborted;
   } catch (error) {
     if (signal.aborted) return;
     console.warn("Background task failed", task.kind, error instanceof Error ? error.name : "Error");
@@ -105,6 +111,12 @@ async function runTask(task: IngestionTask) {
   } finally {
     clearInterval(lease);
     clearInterval(watch);
+    await pool.query(`INSERT INTO processing_attempt(task,lease,owner,kind,asset,elapsed_ms,outcome)
+      SELECT id,$2,owner,kind,(payload->>'asset')::uuid,$3,
+        CASE WHEN $4 THEN CASE WHEN state='done' THEN 'done' ELSE 'deferred' END
+          WHEN $5 THEN 'interrupted' ELSE 'failed' END
+      FROM processing_task WHERE id=$1 AND owner IS NOT NULL ON CONFLICT DO NOTHING`,
+    [task.id, task.lease_token, Math.round(performance.now() - started), completed, signal.aborted]).catch(reportQueueError);
   }
 }
 
@@ -135,12 +147,21 @@ async function execute(kinds: IngestionTask["kind"][]) {
 
 async function cleanup() {
   while (!shutdown.signal.aborted) {
+    try { await processAutomaticSuggestions(shutdown.signal); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});
+  }
+}
+
+async function driveImports() {
+  while (!shutdown.signal.aborted) {
+    try { await processGoogleDrive(shutdown.signal); }
+    catch (error) { if (error instanceof Error) reportQueueError(error); }
+    await delay(2500, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 }
 
@@ -168,3 +189,5 @@ Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), c
   execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]), execute(["orientation"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });
+
+void driveImports();

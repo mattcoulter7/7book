@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { BookError, id } from "@7book/contracts";
 import { requireAccount } from "@7book/domain/auth";
-import { assessmentModel, assessmentPrice, saveAssessmentPrice } from "@7book/domain/assessment-cost";
+import { assessmentModel, assessmentPrice, backfillAssessmentCosts, saveAssessmentPrice } from "@7book/domain/assessment-cost";
 import { approveUploadReview, discardAwaitingUpload } from "@7book/domain/upload-review";
 
 export async function savePrice(form: FormData) {
@@ -52,4 +52,10 @@ export async function discardBatch(form: FormData) {
   revalidatePath("/photos");
   revalidatePath("/reports");
   redirect("/reports?batch=" + batch + "&notice=discarded");
+}
+
+export async function recalculateCosts() {
+  const user = await requireAccount(await headers());
+  await backfillAssessmentCosts(user.id);
+  redirect("/reports?period=all&notice=recalculated");
 }

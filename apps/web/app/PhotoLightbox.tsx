@@ -350,7 +350,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {historyStatus && <p role="status">{historyStatus}</p>}
           <details className="photo-edit-history"><summary>Edit history{detail.history.length > 0 && ` · ${detail.history.length}`}</summary>
             {detail.history.length ? <ul className="activity-list">{detail.history.map((entry) => <li key={entry.id}>
-              <span>{editNames[entry.kind] ?? "Photo edited"}{entry.title && ` · ${entry.title}`}{entry.undone && " · Undone"}</span>
+              <span>{editNames[entry.kind] ?? "Photo edited"}{entry.title && ` · ${entry.title}`}{entry.automatic && " · Automatic"}{entry.undone && " · Undone"}</span>
               <small><time dateTime={new Date(entry.created_at).toISOString()}>{formatDay.format(new Date(entry.created_at))}</time>
                 {editValue(entry) && ` · ${editValue(entry)}`}</small>
               {entry.can_undo && <button type="button" className="quiet" disabled={saving} onClick={() => void undoHistory(entry)}
@@ -359,7 +359,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           </details>
           {detail.processing && <details className="photo-edit-history"><summary>Processing history</summary>
             {detail.processing.credits !== null ? <p>{detail.processing.credits} credits used</p> :
-              <p>{detail.processing.totals.length ? "Estimated cost to date · " + detail.processing.totals.map(({ currency, cost }) =>
+              <p>{detail.processing.totals.length ? "Assessment cost to date · " + detail.processing.totals.map(({ currency, cost }) =>
                 new Intl.NumberFormat("en-AU", { style: "currency", currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(cost)).join(" · ")
                 : "No priced assessments recorded."}</p>}
             {detail.processing.creditEvents.length > 0 && <ul className="activity-list">{detail.processing.creditEvents.map((entry) =>
@@ -370,7 +370,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
                 {formatDay.format(new Date(entry.created_at))}</time></span>
                 {detail.processing.credits === null && <small>{entry.cost !== null && entry.currency
                   ? new Intl.NumberFormat("en-AU", { style: "currency", currency: entry.currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(entry.cost)
-                  : "Price unavailable"} · {entry.input_tokens} input and {entry.output_tokens} output tokens{entry.measured ? "" : " (estimated)"}</small>}
+                  : "Price unavailable"} · {entry.input_tokens} input and {entry.output_tokens} output tokens{entry.measured ? "" : " (estimated)"}{entry.elapsed_ms !== null ? " · " + entry.elapsed_ms + " ms" : ""}{entry.actual ? " · Reported cost" : entry.cost !== null ? " · Estimated cost" : ""}</small>}
               </li>)}</ul> : <p>No recent processing entries.</p>}
           </details>}
           <h3>7book assessment</h3>

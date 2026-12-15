@@ -82,6 +82,7 @@ export function UploadManager({ children }: { children: ReactNode }) {
       });
       uploader.on("complete", ({ successful }) => {
         for (const file of successful ?? []) uploader.removeFile(file.id);
+        if (successful?.length) window.dispatchEvent(new Event("7book-transfer-finished"));
       });
       uploader.on("upload-progress", (file, progress) => {
         if (!file) return;

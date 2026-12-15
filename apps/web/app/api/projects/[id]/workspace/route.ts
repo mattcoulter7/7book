@@ -11,7 +11,7 @@ import { checkStoryFit } from "@7book/book/layout";
 import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
-import { decidePhotoReview, photoReview, reviewDecision, reviewKey } from "@7book/domain/photo-review";
+import { decidePhotoReview, photoReview, reviewDecision, reviewKey, suggestionTypes, suggestionPreference, saveSuggestionPreference } from "@7book/domain/photo-review";
 import { latestVenueChange, saveVenueDecisions, venueDecisions, venuePairs } from "@7book/domain/memory-venues";
 
 type Context = { params: Promise<{ id: string }> };
@@ -26,6 +26,7 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renameBook"), title: z.string().trim().min(1).max(100), previous: z.string().max(400) }),
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
+  z.object({ type: z.literal("suggestionPreference"), input: suggestionPreference }),
   z.object({ type: z.literal("review"), input: reviewDecision }),
   z.object({ type: z.literal("venues"), input: venueDecisions }),
   z.object({ type: z.literal("standout"), input: z.object({ revision, asset: id, memory: id, replace: id }) }),
@@ -64,7 +65,7 @@ export async function GET(request: Request, { params }: Context) {
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
       const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
       const focus = id.optional().parse(query.get("focus") ?? undefined);
-      const result = await photoReview(user.id, project, after, prefer, preferKey, focus, query.has("onlyPicked"), query.has("placeFirst"), query.has("print"));
+      const result = await photoReview(user.id, project, after, prefer, preferKey, focus, query.has("onlyPicked"), query.has("placeFirst"), query.has("print"), z.enum(suggestionTypes).optional().parse(query.get("suggestion") ?? undefined));
       return Response.json(query.has("count") ? { suggestions: result.suggestions } : result, { headers: { "cache-control": "private, no-store" } });
     }
     const memory = query.get("memory");
@@ -107,6 +108,7 @@ export async function POST(request: Request, { params }: Context) {
       await substituteStandout(user.id, project, data.input);
       return Response.json({ saved: true });
     }
+    if (data.type === "suggestionPreference") return Response.json(await saveSuggestionPreference(user.id, project, data.input));
     if (data.type === "review") {
       return Response.json(await decidePhotoReview(user.id, project, data.input));
     }

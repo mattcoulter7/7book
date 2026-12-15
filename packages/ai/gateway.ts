@@ -46,6 +46,9 @@ export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, pr
   const result = await response.json();
   const content = result.choices?.[0]?.message?.content;
   if (typeof content !== "string" || content.length > 24_000) throw new Error("Invalid structured result");
-  return { value: schema.parse(JSON.parse(content)), elapsedMs: Math.round(performance.now() - started),
+  const charge = response.headers.get("x-litellm-response-cost");
+  const parsedCost = charge?.trim() ? Number(charge) : NaN;
+  const costUsd = Number.isFinite(parsedCost) && parsedCost >= 0 && parsedCost < 1_000_000 ? parsedCost : null;
+  return { costUsd, value: schema.parse(JSON.parse(content)), elapsedMs: Math.round(performance.now() - started),
     model: String(result.model ?? "").slice(0, 200), usage: result.usage };
 }

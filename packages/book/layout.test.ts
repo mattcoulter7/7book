@@ -19,6 +19,7 @@ test("photo counts paginate in order with compact place captions and bounded cro
   for (let count = 1; count <= 7; count++) {
     const spread = layoutMemory({ ...memory, photos: photos.slice(0, count) }, 2, true);
     assert.deepEqual(spread.map((page) => page.side), spread.map((_, index) => index % 2 ? "right" : "left"));
+    assert.ok(spread.every(({ label }) => label === "São Paulo"));
     assert.equal(new Set(spread.flatMap((page) => page.frames.map((item) => item.asset))).size, count);
     const text = spread[0].text.flatMap((row) => row.bounds ? [row.bounds] : []);
     for (const [index, box] of text.entries()) {
@@ -37,7 +38,7 @@ test("photo counts paginate in order with compact place captions and bounded cro
 test("trip names and short notes appear on the relevant spread outside the photo frames", () => {
   const spread = layoutMemory({ ...memory, chapter: "Trip to Daylesford",
     description: "An old description", photos: [{ ...photos[0], note: "A little detail by the lake" }], hero: photos[0].id }, 2, true);
-  assert.ok(spread[0].text.some(({ text }) => text.startsWith("Trip to Daylesford")));
+  assert.ok(spread[0].text.some(({ text }) => text.startsWith("São Paulo · Trip to Daylesford")));
   assert.ok(!spread.flatMap(({ text }) => text).some(({ text }) => text.includes("old description")));
   const note = spread[0].text.find(({ text }) => text === "A little detail by the lake");
   assert.ok(note?.bounds && note.bounds.y > spread[0].frames[0].y + spread[0].frames[0].h);

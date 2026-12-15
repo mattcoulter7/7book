@@ -128,11 +128,16 @@ export function googleVenue(key: string, placeId: string) {
   return value;
 }
 
+export async function searchWorldwidePlaces(key: string, text: string) {
+  configure(key);
+  return findPlaces(text);
+}
+
 async function findPlaces(text: string, near?: Point): Promise<GooglePlace[]> {
   const { Place } = await importLibrary("places");
   const { places } = await Place.searchByText({ textQuery: text, maxResultCount: 6,
     fields: ["id", "displayName", "formattedAddress", "location", "viewport", "attributions"],
-    locationBias: near ? { center: coordinate(near), radius: 10_000 } : undefined });
+    locationBias: near ? { center: coordinate(near), radius: 10_000 } : { north: 85, south: -85, west: -180, east: 180 } });
   return places.flatMap((place) => place.displayName && place.location ? [{ id: place.id, name: place.displayName,
     address: place.formattedAddress ?? null, location: place.location, viewport: place.viewport ?? null, attributions: place.attributions ?? [] }] : []);
 }

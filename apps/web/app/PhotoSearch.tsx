@@ -33,6 +33,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const [facets, setFacets] = useState<SearchFacet[]>(() => initialDay ? [{ kind: "date", label: initialDay }] : []);
   const [area, setArea] = useState<{ label: string; value: SearchArea }>();
   const [showMap, setShowMap] = useState(false);
+  const [worldwide, setWorldwide] = useState<import("./google-place-map").GooglePlace[]>([]);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
   const [people, setPeople] = useState<PhotoPersonOption[]>([]);
   const [hasMe, setHasMe] = useState(false);
@@ -105,13 +106,33 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [active, activity, area, description, details, facets, me, memory, peopleMode, project, ready, reuse, sharedLibrary, text, version]);
 
+  useEffect(() => {
+    setWorldwide([]);
+    const query = text.trim();
+    if (!onBrowse || shared || description || query.length < 3 || !showSuggestions || pending ||
+      suggestions.some(({ kind, label }) => kind === "place" && label.toLowerCase() === query.toLowerCase())) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void import("./google-place-map").then(async ({ googleMapsKey, searchWorldwidePlaces }) => {
+        const key = await googleMapsKey();
+        if (active && key) {
+          const matches = await searchWorldwidePlaces(key, query);
+          if (active) setWorldwide(matches.slice(0, 3));
+        }
+      }).catch(() => {});
+    }, 350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [Boolean(onBrowse), shared, description, text, suggestions, pending, showSuggestions]);
+
   function clear() {
     setText(""); setFacets([]); setArea(undefined); setDescription(undefined); setSuggestions([]); setShowMap(false);
     setPeopleMode("include"); setMe(false); setShowSuggestions(true); publish.current(null);
   }
 
   const pickedPeople = facets.filter(({ kind }) => kind === "person");
-  const suggestionsToShow = suggestions.filter(({ kind }) => kind !== "person" || text.trim());
+  const suggestionsToShow: SearchFacet[] = [...suggestions.filter(({ kind }) => kind !== "person" || text.trim()),
+    ...[...new Set(worldwide.map(({ name }) => name))].filter((name) => !suggestions.some(({ kind, label }) => kind === "place" && label === name))
+      .map((label) => ({ kind: "place" as const, label }))];
   const expanded = Boolean(showSuggestions && text.trim() && suggestionsToShow.length && !showMap && facets.length < 12);
   const listId = panel + "-suggestions";
   const selected = activeSuggestion < suggestionsToShow.length ? activeSuggestion : -1;
@@ -130,7 +151,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   function add(facet: SearchFacet) {
     setActiveSuggestion(-1);
     if (facet.kind === "place" && onBrowse) {
-      onBrowse({ name: facet.label });
+      const result = worldwide.find(({ name }) => name === facet.label);
+      onBrowse(result ? { name: result.name, point: { latitude: result.location.lat(), longitude: result.location.lng() } }
+        : { name: facet.label });
       setText(""); setArea(undefined); setDescription(undefined); setSuggestions([]);
       return;
     }
@@ -190,7 +213,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             {suggestionsToShow.map((facet, index) => <li role="presentation" key={`${facet.kind}:${facet.personKey ?? facet.label}`}>
               <button type="button" tabIndex={-1} id={`${listId}-${index}`} role="option" aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => add(facet)}>
-                <small>{names[facet.kind]}</small> {facet.label}
+                <small>{names[facet.kind]}</small> {facet.label}{facet.kind === "place" && worldwide.some(({ name }) => name === facet.label) && <small>Google Maps</small>}
               </button>
             </li>)}
           </ul>}

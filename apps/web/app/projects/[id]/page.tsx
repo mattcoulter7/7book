@@ -12,6 +12,7 @@ import { libraryImport, readAccountGallery } from "@7book/domain/account-gallery
 import { readBookPhotos } from "@7book/domain/photos";
 import { getProject } from "@7book/domain/projects";
 import { getCreditBalance, hosted } from "@7book/domain/credits";
+import { googleDriveConfig } from "@7book/domain/google-drive";
 import { googlePickerEnabled } from "@7book/domain/google-picker";
 import { BookPhotos } from "./BookPhotos";
 import { MemoryBoard } from "./MemoryBoard";
@@ -114,7 +115,7 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>
     <WorkspaceRefresh enabled={view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} />
     <VenueReview project={project.id} revision={project.revision} />
-    {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled}>
+    {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()}>
       {gallery && <PhotoGallery project={project.id} initial={gallery} initialPhoto={photo.success && gallery.photos.some(({ id }) => id === photo.data) ? photo.data : undefined} />}
     </BookPhotos>}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected}

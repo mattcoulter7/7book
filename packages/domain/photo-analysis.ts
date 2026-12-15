@@ -84,7 +84,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       await finishIngestionTask(tx, task);
     });
   } else {
-    const { assessment, elapsedMs, usage } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
+    const { assessment, elapsedMs, usage, costUsd } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
       if (error instanceof z.ZodError) throw new Error("Photo assessment returned incomplete data.");
       throw error;
     });
@@ -94,7 +94,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (asset,kind,version,input_checksum) DO UPDATE
         SET result=excluded.result,elapsed_ms=excluded.elapsed_ms,created_at=now() WHERE $7`,
       [asset, kind, modelVersion, checksum, assessment, elapsedMs, Boolean(reassess)]);
-      await recordAssessment(tx, asset, file.owner, Boolean(reassess) || file.previously_assessed, usage, !reassess);
+      await recordAssessment(tx, asset, file.owner, Boolean(reassess) || file.previously_assessed, usage, !reassess, costUsd, elapsedMs);
       const rotation = rotationSuggestion.safeParse("rotation" in assessment ? assessment.rotation : undefined);
       if (rotation.success && rotation.data.confidence >= .85) {
         await tx.query(`INSERT INTO processing_task(kind,input_key,payload,owner)

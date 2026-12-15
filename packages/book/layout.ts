@@ -201,8 +201,8 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
 
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
   if (!first) return undefined;
-  const place = story.location || story.places?.find(({ name }) => name)?.name || "";
-  const content = [...new Set([story.chapter, story.dates, story.captionTitle, place].filter(Boolean))].join(" · ");
+  const place = story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || "";
+  const content = [...new Set((place ? [place, story.chapter, story.dates, story.captionTitle] : [story.chapter, story.dates, story.captionTitle]).filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
@@ -239,9 +239,10 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   const featured = (photo: AssetGeometry, spread = false) =>
     story.photoFit === "fit" || photo.note?.trim() ? undefined : featuredFrame(photo, dimensions, spread);
   function newPage(): Page {
-    const page = blank(number + pages.length, story.title, memoryPaper(story.accent));
+    const page = blank(number + pages.length, story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || story.title, memoryPaper(story.accent));
     page.side = pages.length % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
     page.memory = story.id;
+    if (story.googlePlaceId) page.googlePlaceId = story.googlePlaceId;
     return page;
   }
   function fullCaption(page: Page, first: boolean) {

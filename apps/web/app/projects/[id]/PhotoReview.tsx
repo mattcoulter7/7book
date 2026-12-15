@@ -15,6 +15,9 @@ type Review = Awaited<ReturnType<typeof photoReview>>;
 type Applied = ReviewUndo & { asset: string; key: string };
 const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const time = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" });
+const typeLabels = { gps: "Place from camera pin", calendar: "Google Calendar", place: "Other place suggestions",
+  date: "Capture date or time", rotation: "Rotation", move: "Memory move", exception: "Photo issues" };
+type Filter = ReviewCard["type"] | "";
 const identity = (card?: ReviewCard) => card ? card.asset + ":" + card.key : "";
 const queueIndex = (queue: ReviewCard[], card?: ReviewCard) => {
   const index = queue.findIndex((item) => identity(item) === identity(card));
@@ -30,6 +33,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const [issue, setIssue] = useState("");
   const [notice, setNotice] = useState("");
   const [details, setDetails] = useState<{ asset: string; panel?: "info" | "place" }>();
+  const [filter, setFilter] = useState<Filter>("");
+  const [undoType, setUndoType] = useState<Review["settings"][number]["type"]>();
   const [onlyPicked, setOnlyPicked] = useState(false);
   const [places, setPlaces] = useState<{ key: string; options: PlaceOption[]; index: number; unavailable?: boolean }>();
   const [address, setAddress] = useState<{ key: string; label: string }>();
@@ -159,6 +164,25 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     } catch {}
   }, [focus, storageKey]);
 
+  const triedAutomatic = useRef(new Set<string>());
+  useEffect(() => {
+    const first = matched?.options[0];
+    if (busy || details || !card || card.type !== "gps" || !lookup?.atPin || !first ||
+      first.cameraDistanceMeters === undefined || first.cameraDistanceMeters > 50 ||
+      !review.settings?.some(({ type, enabled }) => type === "gps" && enabled) || triedAutomatic.current.has(cardScope)) return;
+    triedAutomatic.current.add(cardScope);
+    active.current = true;
+    setBusy(true);
+    void workspaceRequest(project, { type: "review", input: { decision: "apply", automatic: true,
+      asset: card.asset, key: card.key, revision: review.revision, guard: card.guard,
+      venue: { id: first.id, label: first.label, text: lookup.text, point: first.point },
+      navigation: { focus, onlyPicked, printOnly, type: filter || undefined },
+    } }).then(({ next }: { next?: Review }) => {
+      if (next) show(next, next.card);
+      setNotice("Place applied automatically.");
+    }).catch(() => {}).finally(() => { active.current = false; setBusy(false); });
+  }, [busy, cardScope, details, matched, review.settings]);
+
   function remember(value?: Applied) {
     setApplied(value);
     try {
@@ -173,7 +197,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     setDetails({ asset, panel: panel ?? (asset === card?.asset ? "info" : undefined) });
   }
 
-  async function advance(decision?: "apply" | "dismiss" | "skip" | "undo", restart = false, keepFocus = false, picked = onlyPicked, rejectVenue?: string) {
+  async function advance(decision?: "apply" | "dismiss" | "skip" | "undo", restart = false, keepFocus = false, picked = onlyPicked, rejectVenue?: string, type = filter) {
     if (active.current) return;
     if (decision === "skip") {
       const next = review.queue[currentIndex + 1];
@@ -193,11 +217,12 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       if (focus) query.set("focus", focus);
       if (printOnly) query.set("print", "1");
       if (picked) query.set("onlyPicked", "1");
+      if (type) query.set("suggestion", type);
       let next: Review | undefined;
       if (card && (decision === "apply" || decision === "dismiss")) {
         const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key,
           revision: review.revision, guard: card.guard, rejectVenue,
-          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, printOnly },
+          navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, printOnly, type: type || undefined },
           venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point } : undefined } });
         if (rejectVenue && matched) {
           setPlaces({ ...matched, index: matched.index + 1 });
@@ -228,6 +253,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         alternative || same || next.queue.find((item) => identity(item) === successor) ||
         (currentIndex < 0 && !finished ? next.card : undefined);
       show(next, choice, !choice && next.queue.length > 0, picked);
+      setFilter(type);
       if (decision === "dismiss" && card && next.placeExhausted) {
         opener.current = heading.current;
         setDetails({ asset: card.asset, panel: "place" });
@@ -254,6 +280,25 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     return () => { window.clearTimeout(timer); window.removeEventListener("focus", refresh); };
   }, [review, busy, details, printOnly, finished]);
 
+  async function setAutomation(type: Review["settings"][number]["type"], enabled: boolean, undo = false) {
+    if (active.current) return;
+    active.current = true;
+    setBusy(true);
+    setIssue("");
+    try {
+      const settings: Review["settings"] = await workspaceRequest(project, { type: "suggestionPreference", input: { type, enabled, undo } });
+      setReview((current) => ({ ...current, settings }));
+      setUndoType(undefined);
+      setNotice(enabled ? "Automatic suggestions are on." : undo ? "Automatic changes with no newer edits were undone." : "Automatic suggestions are off.");
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not save suggestion settings.");
+    } finally {
+      active.current = false;
+      setBusy(false);
+    }
+    if (undo) await advance(undefined, true);
+  }
+
   return <section className="workspace-content photo-review">
     <div className="section-heading">
       <h2 ref={heading} tabIndex={-1}>{printOnly ? "Print quality" : "Action required"}</h2>
@@ -268,6 +313,32 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         </>}
       </nav>
     </div>
+    {!printOnly && <div className="review-filter">
+      <label>Suggestion type <select value={filter} disabled={busy} onChange={(event) =>
+        void advance(undefined, true, false, onlyPicked, undefined, event.currentTarget.value as Filter)}>
+        <option value="">All types</option>
+        {Object.entries(typeLabels).map(([type, label]) => <option key={type} value={type}>
+          {label} ({review.counts?.[type as ReviewCard["type"]] ?? 0})
+        </option>)}
+      </select></label>
+      {!focus && <details><summary>Automatic suggestions</summary>
+        <p>Automatically apply high-confidence suggestions in this book.</p>
+        {(review.settings ?? []).map(({ type, enabled, applied }) => <div key={type}>
+          <label><input type="checkbox" checked={enabled} disabled={busy || Boolean(undoType)} onChange={(event) => {
+            if (!event.target.checked && applied) setUndoType(type);
+            else void setAutomation(type, event.target.checked);
+          }} /> {typeLabels[type]}</label>
+          {undoType === type && <div role="group" aria-label="Undo automatic changes">
+            <p>Also undo previous automatic changes for {typeLabels[type].toLowerCase()} in this book? Your manual edits will stay.</p>
+            <div className="photo-actions">
+              <button type="button" className="quiet" disabled={busy} onClick={() => void setAutomation(type, false, true)}>Turn off and undo</button>
+              <button type="button" className="quiet" disabled={busy} onClick={() => void setAutomation(type, false)}>Turn off and keep changes</button>
+              <button type="button" className="quiet" disabled={busy} onClick={() => setUndoType(undefined)}>Cancel</button>
+            </div>
+          </div>}
+        </div>)}
+      </details>}
+    </div>}
     {!focus && !printOnly && <div className="review-filter">
       <label><input type="checkbox" checked={onlyPicked} disabled={busy}
         onChange={(event) => void advance(undefined, true, true, event.target.checked)} /> Only review photos picked for the book</label>
@@ -287,6 +358,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           }} /> : <ImageOff size={36} />}
       </button>
       <div className="review-choice">
+        {!printOnly && <small>{typeLabels[card.type]}</small>}
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
         {label && <small className="google-place-attribution" translate="no">Google Maps</small>}
         {option?.address && option.address !== option.label && <p>{option.address}</p>}
@@ -297,7 +369,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         {lookup && !matched && <small role="status">Looking up places…</small>}
         {lookup && matched && !option && <small>{matched.unavailable ? "Place lookup is unavailable. You can pick a place on the map." : "No matching place found."}</small>}
         {option && matched && matched.options.length > 1 && <small>Place {matched.index + 1} of {matched.options.length}</small>}
-        {(card.affected ?? 1) > 1 && <small>This updates {card.affected} versions of the photo together.</small>}
+        {(card.affected ?? 1) > 1 && <small>This updates {card.affected} photos together.</small>}
         {card.change.kind === "date" && <strong>{"day" in card.change.value
           ? date.format(new Date(card.change.value.day + "T12:00:00Z"))
           : time.format(new Date(card.change.value.capture.replace(" ", "T").slice(0, 19) + "Z"))}</strong>}

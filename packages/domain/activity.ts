@@ -66,7 +66,7 @@ export async function readActivity(owner: string, project?: string) {
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
       WHERE state IN ('pending','running','blocked','credit')) AS current_total
-    FROM activity ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'pending' THEN 1 WHEN 'credit' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END,
+    FROM activity ORDER BY CASE WHEN review_batch IS NOT NULL THEN -1 ELSE CASE state WHEN 'running' THEN 0 WHEN 'pending' THEN 1 WHEN 'credit' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END END,
       CASE WHEN state IN ('running','pending') THEN available_at END NULLS LAST,created_at DESC,id LIMIT 80`, [owner, project ?? null]);
   const waiting = rows.filter((row) => row.asset && ["vision", "embedding", "prepare"].includes(row.kind) &&
     (row.state === "running" || row.state === "pending" && !row.attempt)).map((row) => row.asset);

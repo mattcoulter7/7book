@@ -76,3 +76,9 @@ Set `ASSESSMENT_COMPATIBLE_ROUTE_VERSIONS` and `COMPARISON_COMPATIBLE_ROUTE_VERS
 | Privacy disclosure | Browser screenshots with synthetic data under `.local/deployment-evidence/` were inspected. The existing Activity disclosure appeared in external mode at five Chromium widths from 390 to 1920 px, in Firefox at 1440 px and in WebKit at 390 px. It survived reload and was absent in local mode. Overlay geometry, touch, keyboard and a targeted axe check passed. No visual baseline needed updating. |
 
 Live verification is **BLOCKED** pending the first credentialed GitHub release and a live Gemini key. Docker Hub authentication and publishing, real Gemini output quality and quota, and server capacity are pending. The local checks were self-reviewed.
+
+## Google Drive imports
+
+Enable the Google Drive API and Google Picker API in the same Google Cloud project. Register the public 7book origin on the web OAuth client. Set `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_PROJECT_NUMBER`, and a Picker API key in `GOOGLE_DRIVE_PICKER_KEY`. Follow Google's [Picker web setup](https://developers.google.com/workspace/drive/picker/guides/web-picker) for API key restrictions. Give the web app and worker the same dedicated base64-encoded 32-byte `GOOGLE_DRIVE_ENCRYPTION_KEY`. Hosted deployments also require an approved privacy policy covering the integration and `GOOGLE_DRIVE_APPROVED=1`.
+
+The Add photos menu offers Google Drive when configured. The picker grants access to the selected files, including Takeout ZIPs saved to Drive. 7book transfers the files server-side and waits for processing approval.

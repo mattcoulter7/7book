@@ -78,14 +78,14 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
       embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const published = ordered.filter(({ memory }) => memory.included);
-  const stories = published.map(({ memory, day, end, location, place, places, tripName, destinations }) => ({
+  const stories = published.map(({ memory, day, end, location, place, places, tripName, destinations, googlePlaceId }) => ({
     id: memory.id, title: (memory.title_manual ? memory.title : location || rememberedName(memory.title)) || day || "Undated memory",
     captionTitle: memory.title_manual ? memory.title : !location ? rememberedName(memory.title) : undefined,
     description: "", note: memory.note,
     chapter: memory.chapter_confirmed ? memory.chapter : tripName,
     accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
-    coordinates: place, destinations, places: memory.location_confirmed && place
+    coordinates: place, destinations, googlePlaceId, places: memory.location_confirmed && place
       ? [{ ...place, name: memory.location || null, photos: 0 }, ...places].reduce<typeof places>((all, item) => {
         const same = all.find((saved) => Math.abs(saved.latitude - item.latitude) < .0005 &&
           Math.abs(saved.longitude - item.longitude) < .0005 && (!item.name || !saved.name || item.name === saved.name));

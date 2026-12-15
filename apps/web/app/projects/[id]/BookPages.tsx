@@ -21,7 +21,8 @@ const sheet = (dimensions: BookDimensions, page?: Page, id?: string, sharedSourc
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
-const spreadLabel = (pages: Page[]) => [...new Set(pages.map((page) => page.label === "Title" ? "Cover" : page.label))].join(" · ");
+const spreadLabel = (pages: Page[], names: Record<string, string>) => [...new Set(pages.map((page) =>
+  page.googlePlaceId && names[page.googlePlaceId] || (page.label === "Title" ? "Cover" : page.label)))].join(" · ");
 
 function TurningLeaf({ turn, dimensions, front, back, sharedSource }: {
   turn: Curl; dimensions: BookDimensions; front?: Page; back?: Page; sharedSource?: (asset: string) => string;
@@ -114,6 +115,22 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   useEffect(() => { setTurn(null); }, [zoom, dimensions]);
 
   const page = spread?.[0];
+  const [placeNames, setPlaceNames] = useState<Record<string, string>>({});
+  const visiblePlaces = [...new Set((spread ?? []).flatMap((page) => page.googlePlaceId ? [page.googlePlaceId] : []))].join("\n");
+  useEffect(() => {
+    if (!visiblePlaces) return;
+    let active = true;
+    void import("../../google-place-map").then(async ({ googleMapsKey, googlePlaceLabel }) => {
+      const key = await googleMapsKey();
+      if (!key || !active) return;
+      for (const place of visiblePlaces.split("\n")) {
+        if (placeNames[place]) continue;
+        const name = await googlePlaceLabel(key, undefined, place).catch(() => "");
+        if (name && active) setPlaceNames((current) => ({ ...current, [place]: name }));
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [visiblePlaces]);
   const isMap = spread?.some(({ label }) => label === "Memory map");
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
   const memoryPages = [...new Map((spread ?? []).filter(({ memory }) => memory).map((item) => [item.memory, item])).values()];
@@ -234,7 +251,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const offset = center(spread) + (turn?.progress ?? 0) * (center(target) - center(spread));
   const shadow = turn ? Math.sin(turn.progress * Math.PI) : 0;
   const content = <>
-    <div className="section-heading"><h2>{spread ? spreadLabel(spread) : "Book preview"}</h2>
+    <div className="section-heading"><h2>{spread ? spreadLabel(spread, placeNames) : "Book preview"}</h2>
       {focusedPage && <Link ref={zoom ? undefined : enlarge} href={pageUrl(focusedPage.number, !zoom)} className="icon-button" scroll={false}
         aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>
         {zoom ? <Minimize2 size={22} /> : <Maximize2 size={22} />}
@@ -287,7 +304,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
       </div>
       <nav className="spread-index" aria-label="Jump to a spread">
         {spreads.map((items, position) => <button type="button" className="quiet" key={items[0].number} aria-disabled={!!turn}
-          onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{spreadLabel(items)}</button>)}
+          onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{spreadLabel(items, placeNames)}</button>)}
       </nav>
     </> : <p>Include a page to see your book here.</p>}
   </>;

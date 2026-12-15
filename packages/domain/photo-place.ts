@@ -47,6 +47,7 @@ function geocoder(operation: "reverse" | "search") {
   try {
     const url = new URL(endpoint);
     if (!["https:", "http:"].includes(url.protocol) || url.hostname === "nominatim.openstreetmap.org") return null;
+    if (operation === "search") for (const filter of ["countrycodes", "viewbox", "bounded"]) url.searchParams.delete(filter);
     if (operation === "search") url.pathname = url.pathname.replace(/\/reverse(?:\.php)?\/?$/u, "/search");
     if (operation === "search" && !url.pathname.endsWith("/search")) return null;
     url.searchParams.set("format", "jsonv2");
