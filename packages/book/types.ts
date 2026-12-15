@@ -1,6 +1,6 @@
 export const WIDTH = 720;
 export const HEIGHT = 576;
-export const STYLE = "7book-v5";
+export const STYLE = "7book-v6";
 export const PAPER = "#fff8ee";
 export const INK = "#272238";
 export const ACCENTS = ["#ff795f", "#f7d66b", "#b7b0ed", "#b8ddc9"];

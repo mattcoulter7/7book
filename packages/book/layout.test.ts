@@ -57,6 +57,20 @@ test("adding the offline map preserves memory parity and the cover uses the high
   assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
 });
 
+test("places sharing a pin stay separate and named places without coordinates stay in the directory", () => {
+  const place = { latitude: -37.814, longitude: 144.963, photos: 1 };
+  const scene = layoutBook("Together in Melbourne", 1, [{ ...memory, coordinates: place,
+    places: [{ ...place, name: "First stop" }, { ...place, name: "Second stop" }],
+    destinations: [{ name: "One more stop", photos: 2 }],
+  }], true);
+  const map = scene.pages.find(({ label }) => label === "Memory map")!;
+  const directory = scene.pages.find(({ label }) => label === "Places in this book")!;
+  assert.equal(map.paths?.filter(({ fill }) => fill === ACCENTS[memory.accent]).length, 2);
+  assert.deepEqual(map.text.filter(({ text }) => /^\d+$/.test(text)).map(({ text }) => text), ["1", "2"]);
+  assert.deepEqual(directory.text.filter(({ text }) => text.includes("stop") || text === "No map pin").map(({ text }) => text),
+    ["First stop", "Second stop", "One more stop", "No map pin"]);
+});
+
 test("strong photos can fill several pages and each page holds a single memory", () => {
   const strong = Array.from({ length: 4 }, (_, id) => ({ ...photos[0], id: "strong-" + id, score: 94 }));
   const low = { ...photos[0], id: "low", score: 35 };

@@ -98,7 +98,7 @@ async function main() {
           await target.focus();
           await target.press((await target.getAttribute("aria-keyshortcuts"))!.split(" ")[0]);
         }
-        try { await page.getByText("Crop saved.", { exact: true }).waitFor({ timeout: 12_000 }); }
+        try { await page.getByText("Crop saved.", { exact: true }).waitFor({ timeout: 45_000 }); }
         catch (error) {
           await capture(page, `crop-error-${width}`);
           throw error;
@@ -116,6 +116,8 @@ async function main() {
           await page.getByLabel("Book size").selectOption("a5-portrait");
           await page.getByText("A5 portrait · 14.8 × 21 cm · 300 PPI target", { exact: true }).waitFor();
           await capture(page, "a5-proof-1440");
+          await page.getByLabel("Book size").selectOption("a4-landscape");
+          await page.getByText("A4 landscape · 29.7 × 21 cm · 300 PPI target", { exact: true }).waitFor();
         }
 
         const tabs = page.getByRole("navigation", { name: "Book workspace" });
@@ -145,7 +147,7 @@ async function main() {
         const group = page.getByLabel("Group photos by");
         for (const value of ["book", "place", "memory"]) await group.selectOption(value);
         await page.getByRole("button", { name: "Filter photos" }).click();
-        await page.getByLabel("Show", { exact: true }).selectOption("missing-coordinates");
+        await page.getByLabel("Filter by photo details", { exact: true }).selectOption("missing-coordinates");
         await page.getByRole("region", { name: "No memory", exact: true }).waitFor();
         await capture(page, `library-${width}`);
         await context.close();

@@ -328,7 +328,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision}
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {showFilters && <div className="photo-actions gallery-filters">
-      <label>Show <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+      <label>Show <select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
         <option value="missing-date">Missing capture date</option><option value="missing-place">Missing place name</option>
         <option value="missing-coordinates">Missing map coordinates</option>

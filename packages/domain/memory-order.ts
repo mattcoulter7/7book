@@ -222,7 +222,8 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     const tripDestinations = memoryDestinations(photos);
     const tripPlaces = rankMemoryPlaces(photos);
     const main = tripDestinations[0];
-    const knownStops = summaries.filter(({ location, place, places }) => location || place || places.length);
+    const knownStops = summaries.filter(({ memory, location, place, places, destinations }) =>
+      place || places.length || destinations.length || memory.location_confirmed && location);
     const paths = knownStops.map(({ memory, places }) =>
       memory.place_regions?.length ? memory.place_regions : places.find(({ regions }) => regions.length)?.regions ?? []);
     const sharedRegion = paths[0]?.find((region) => paths.every((path) => path.some((name) =>

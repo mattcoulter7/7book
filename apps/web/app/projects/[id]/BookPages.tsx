@@ -77,9 +77,20 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const router = useRouter();
   const [draft, setDraft] = useState<{ memory: string; asset: string; point: CropPoint }>();
   const [cropEdit, setCropEdit] = useState<(CropEdit & { revision?: number })>();
-  const [undoCrop, setUndoCrop] = useState<CropEdit>();
+  const [undoCrop, setUndoCrop] = useState<CropEdit & { revision: number }>();
   const [cropIssue, setCropIssue] = useState("");
   const savingCrop = useRef(false);
+  const cropStorage = "7book-crop:" + project;
+  useEffect(() => {
+    if (!memoryRevisions) return;
+    try {
+      const saved: CropEdit | null = JSON.parse(sessionStorage.getItem(cropStorage) ?? "null");
+      if (saved && memoryRevisions[saved.memory] !== undefined) {
+        setCropEdit(saved);
+        setCropIssue("There’s an unsaved crop change.");
+      }
+    } catch {}
+  }, [cropStorage]);
   useEffect(() => { setNumber(requestedPage); }, [requestedPage]);
   const index = Math.max(0, spreads.findIndex((items) => items.some((page) => page.number === number)));
   const spread = spreads[index];
@@ -117,11 +128,14 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
     savingCrop.current = true;
     setCropEdit(edit);
     setCropIssue("");
+    try { sessionStorage.setItem(cropStorage, JSON.stringify(edit)); } catch {}
     try {
       const result = await workspaceRequest(project, { type: "memory", memory: edit.memory,
         input: { op: "focal", asset: edit.asset, revision, point: edit.point } });
-      setCropEdit({ ...edit, revision: Number(result.revision) });
-      setUndoCrop(undo ? undefined : edit);
+      const savedRevision = Number(result.revision);
+      setCropEdit({ ...edit, revision: savedRevision });
+      setUndoCrop(undo ? undefined : { ...edit, revision: savedRevision });
+      try { sessionStorage.removeItem(cropStorage); } catch {}
     } catch (error) {
       setCropIssue(error instanceof Error ? error.message : "Could not save the crop.");
     } finally {
@@ -249,10 +263,13 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
         close={() => setMapPhoto(undefined)} />}
       {cropIssue && cropEdit ? <div className="photo-actions"><small role="alert">{cropIssue}</small>
         <button type="button" className="quiet" onClick={() => void saveCrop(cropEdit)}>Retry crop</button>
-        <button type="button" className="quiet" onClick={() => { setCropEdit(undefined); setCropIssue(""); }}>Discard crop change</button>
+        <button type="button" className="quiet" onClick={() => {
+          setCropEdit(undefined); setCropIssue("");
+          try { sessionStorage.removeItem(cropStorage); } catch {}
+        }}>Discard crop change</button>
       </div> : cropEdit && waitingForCrop && !draft ? <small role="status">Saving crop…</small>
         : undoCrop && <div className="photo-actions"><small role="status">Crop saved.</small>
-          <button type="button" className="quiet" disabled={waitingForCrop}
+          <button type="button" className="quiet" disabled={waitingForCrop || memoryRevisions?.[undoCrop.memory] !== undoCrop.revision}
             onClick={() => void saveCrop({ ...undoCrop, point: undoCrop.before, before: undoCrop.point }, true)}>Undo crop</button></div>}
       <div className="section-heading print-nav">
         <div className="photo-actions">
