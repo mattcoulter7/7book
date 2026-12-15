@@ -5,6 +5,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { BoardMemory } from "@7book/domain/board";
 import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import type { Trip } from "./board-layout";
+import { InlineField } from "./InlineMemory";
 
 export const photoTotal = (count: number) => `${count} ${count === 1 ? "photo" : "photos"}`;
 const memoryTotal = (count: number) => `${count} ${count === 1 ? "memory" : "memories"}`;
@@ -13,9 +14,10 @@ export const groupingLabel: Record<NonNullable<BoardMemory["grouping"]>, string>
   uncertain: "Check this grouping", theme: "Check this grouping",
 };
 
-export function TripBranch({ trip, memories, open, toggle, busy, addMemory, children, receiving }: {
+export function TripBranch({ trip, memories, open, toggle, busy, addMemory, children, receiving, rename }: {
   trip: Trip; memories: BoardMemory[]; open: boolean; toggle: () => void; busy: boolean;
   addMemory?: () => void; children: ReactNode; receiving?: boolean;
+  rename?: { revision: number; storageKey: string; save: (title: string, revision: number, previous: string) => Promise<number> };
 }) {
   const total = memories.reduce((sum, memory) => sum + memory.photos.length, 0);
   const dates = memories.flatMap(({ day }) => day ?? []).sort();
@@ -25,9 +27,8 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
   const covers = memories.flatMap((memory) => memory.photos.find((photo) => photo.id === memory.hero) ?? memory.photos[0] ?? []).slice(0, 3);
   const section = `trip-children-${trip.id}`;
   const destinations = trip.destinations ?? [];
-  const places = useMemoryPlaces(destinations);
-  const singlePlace = !trip.namedByPlace && destinations.length === 1 ? places.places[0] : undefined;
-  const title = singlePlace?.name ? "Trip to " + singlePlace.name : trip.title;
+  const places = useMemoryPlaces<HTMLDivElement>(destinations);
+  const title = trip.title;
   return <section id={"trip-" + trip.id} tabIndex={-1} className={"timeline-trip" + (receiving ? " receiving-trip" : "")}
     data-memory-trip={trip.id} data-board-shift={"trip:" + trip.id} aria-label={title}>
     <div className="timeline-trip-head">
@@ -35,9 +36,8 @@ export function TripBranch({ trip, memories, open, toggle, busy, addMemory, chil
         aria-label={(open ? "Collapse " : "Expand ") + title} title={(open ? "Collapse " : "Expand ") + title} disabled={busy}>
         <ChevronDown size={22} aria-hidden="true" />
       </button>
-      <div className="timeline-trip-info">
-        <h3><span ref={places.ref}>{title}</span></h3>
-        {singlePlace?.fromGoogle && <div><MapsAttribution /></div>}
+      <div className="timeline-trip-info" ref={places.ref}>
+        {rename ? <InlineField kind="trip-title" value={title} {...rename} /> : <h3>{title}</h3>}
         <small>{[date, groupingLabel[trip.source], memoryTotal(memories.length), photoTotal(total)].filter(Boolean).join(" · ")}</small>
       </div>
       {!open && covers.length > 0 && <div className="timeline-trip-covers" aria-hidden="true">{covers.map(({ id }) =>

@@ -87,6 +87,9 @@ jobs:
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
           node --import tsx evals/book-workspace.ts
+          node --import tsx evals/processing-review.ts
+          SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
+          python evals/pdf-size-limit.py
           test -s .local/wave31-evidence/board-interactions.webm
       - name: Check Google Maps and the shared Calendar project mode
         env:
@@ -100,6 +103,7 @@ jobs:
           node --import tsx evals/location-review.ts
           node --import tsx evals/saved-place-review.ts
           node --import tsx evals/memory-venues.ts
+          node --import tsx evals/trips-places.ts
           node --import tsx evals/audience-map-history.ts
           node --import tsx evals/v050-calendar.ts
       - uses: actions/upload-artifact@v4
@@ -120,5 +124,7 @@ jobs:
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png
             .local/workspace-evidence/
+            .local/processing-review-evidence/
+            .local/trips-places-evidence/
           include-hidden-files: true
           retention-days: 7

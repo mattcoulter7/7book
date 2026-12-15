@@ -17,17 +17,24 @@ import { hosted, originalPhotoLimit, takeHostedUsage } from "./credits";
 import { admitPhotoAnalysis } from "./hosted-processing";
 import { InvalidPhotoArchive, scanPhotoArchive } from "./photo-archive";
 import { notify } from "./notifications";
+import { assessmentModel } from "./assessment-cost";
+import type { ApprovedUpload } from "./upload-review";
 
 export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
-  upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string; device?: boolean;
+  upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string;
+  device?: boolean; review?: boolean;
 }) {
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
+    const parent = input.archive ? (await tx.query<{ review_required: boolean; approval: string | null }>(
+      "SELECT review_required,approval FROM upload_session WHERE id=$1 AND owner=$2 AND state='transferring'",
+      [input.archive, input.owner])).rows[0] : null;
     if ((await tx.query("SELECT 1 FROM canceled_transfer WHERE id=$1 AND owner=$2", [input.upload, input.owner])).rowCount ||
-      input.archive && !(await tx.query("SELECT 1 FROM upload_session WHERE id=$1 AND owner=$2 AND state='transferring'",
-        [input.archive, input.owner])).rowCount) throw new BookError("TRANSFER_CANCELED", "This transfer was canceled.", 409);
+      input.archive && (!parent || parent.review_required && !parent.approval)) {
+      throw new BookError("TRANSFER_CANCELED", "This transfer was canceled.", 409);
+    }
     if ((await tx.query("SELECT 1 FROM upload_session WHERE id=$1 AND owner=$2", [input.upload, input.owner])).rowCount) {
       if (input.device) throw new BookError("TRANSFER_EXISTS", "This transfer already exists.", 409);
       return;
@@ -38,8 +45,9 @@ export async function registerPhotoUpload(input: {
     }
     const { rows: [quota] } = await tx.query<{ bytes: string }>(`SELECT
       coalesce((SELECT sum(bytes) FROM asset WHERE owner=$1 AND ($2::boolean OR deleted_at IS NULL)),0)
-      + coalesce((SELECT sum(bytes) FROM upload_session WHERE owner=$1 AND state='transferring'
-        AND created_at>now()-interval '7 days' AND id IS DISTINCT FROM $3),0) AS bytes`,
+      + coalesce((SELECT sum(bytes) FROM upload_session WHERE owner=$1
+        AND (state='staged' OR state='transferring' AND (approval IS NOT NULL OR created_at>now()-interval '7 days'))
+        AND id IS DISTINCT FROM $3),0) AS bytes`,
     [input.owner, hosted, input.archive ?? null]);
     const limit = originalPhotoLimit();
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
@@ -50,8 +58,10 @@ export async function registerPhotoUpload(input: {
         SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name)
       WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [input.upload, input.owner, input.project, batch.id, input.name, input.bytes, input.relative ? directoryName(input.relative, input.name) : ""]);
+    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [input.upload, input.owner, input.project, batch.id, input.name, input.bytes,
+      input.relative ? directoryName(input.relative, input.name) : "", Boolean(parent?.review_required || input.device || input.review), parent?.approval ?? null]);
     // Persist reconciliation before accepting any bytes. A lost last PATCH still gets processed.
     await tx.query(`INSERT INTO processing_task(kind,input_key,payload,available_at)
       VALUES ('complete',$1,$2,now()+interval '30 seconds')`, [input.upload, { upload: input.upload }]);
@@ -128,7 +138,9 @@ async function completeArchive(task: IngestionTask, upload: string, staged: stri
 async function completeUpload(task: IngestionTask, upload: string, signal?: AbortSignal) {
   const { rows: [session] } = await pool.query<{
     owner: string; project: string; batch: string; name: string; bytes: string; created_at: Date; state: string; relative_dir: string;
-  }>(`SELECT owner,project,batch,name,bytes,created_at,state,relative_dir FROM upload_session WHERE id=$1`, [upload]);
+    review_required: boolean; approval: string | null; quote: ApprovedUpload | null;
+  }>(`SELECT u.owner,u.project,u.batch,u.name,u.bytes,u.created_at,u.state,u.relative_dir,u.review_required,u.approval,i.quote
+    FROM upload_session u LEFT JOIN import_approval i ON i.id=u.approval WHERE u.id=$1`, [upload]);
   if (!session || session.state !== "transferring") {
     await transaction((tx) => finishIngestionTask(tx, task));
     return;
@@ -152,22 +164,56 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     return;
   }
 
-  if (isPhotoArchive(session.name)) return completeArchive(task, upload, staged, session, signal);
+  const archive = isPhotoArchive(session.name);
+  if (session.review_required && (!session.quote || session.quote.model !== (hosted ? null : assessmentModel))) {
+    const hashes: string[] = [];
+    try {
+      if (archive) {
+        await scanPhotoArchive(staged, async (file) => {
+          if (file.sidecar) return;
+          try { hashes.push(await file.digest()); }
+          catch (error) { if (!(error instanceof InvalidPhotoArchive)) throw error; }
+        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000));
+      } else hashes.push(await checksum(staged));
+    } catch (error) {
+      if (!(error instanceof InvalidPhotoArchive)) throw error;
+      hashes.length = 0;
+    }
+    const inspected = await transaction(async (tx) => {
+      await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
+      if (!await lockIngestionTask(tx, task)) return false;
+      await tx.query(`UPDATE upload_session SET state=$2,approval=NULL,photo_hashes=$3,updated_at=now() WHERE id=$1`,
+        [upload, hashes.length ? "staged" : "excluded", hashes]);
+      if (!hashes.length) await notify(tx, session.owner, "archive_import_failed", "archive-import:" + upload, {});
+      await finishIngestionTask(tx, task);
+      return true;
+    });
+    if (inspected && !hashes.length) await clearStaging(upload);
+    return;
+  }
+  if (archive) return completeArchive(task, upload, staged, session, signal);
   const sha = await checksum(staged);
   await transaction(async (tx) => {
     // Match the batch lock order used by cancellation and sidecar uploads.
     await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
     if (!await lockIngestionTask(tx, task)) return;
     await lockOriginal(tx, session.owner, sha);
-    await clearPendingPurge(tx, session.owner, sha);
-    const original = await immutableOriginal(session.owner, staged, sha);
     const { rows: [previous] } = await tx.query<{ canceled: boolean }>(`SELECT processing_canceled_at IS NOT NULL AS canceled
       FROM asset WHERE owner=$1 AND sha256=$2 FOR UPDATE`, [session.owner, sha]);
-    const { rows: [asset] } = await tx.query<{ id: string; state: string; created: boolean }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL,
+    if (session.quote && (!previous || previous.canceled) && !session.quote.newHashes.includes(sha)) {
+      await tx.query(`UPDATE upload_session SET state='staged',approval=NULL,photo_hashes=ARRAY[$2::text],updated_at=now() WHERE id=$1`,
+        [upload, sha]);
+      await finishIngestionTask(tx, task);
+      return;
+    }
+    await clearPendingPurge(tx, session.owner, sha);
+    const original = await immutableOriginal(session.owner, staged, sha);
+    const { rows: [asset] } = await tx.query<{ id: string; state: string; created: boolean }>(`INSERT INTO asset(owner,sha256,original_key,bytes,name,assessment_approval)
+      VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (owner,sha256) DO UPDATE SET deleted_at=NULL,
+        assessment_approval=CASE WHEN asset.processing_canceled_at IS NOT NULL THEN excluded.assessment_approval ELSE asset.assessment_approval END,
         state=CASE WHEN asset.processing_canceled_at IS NOT NULL AND asset.state='failed' THEN 'queued' ELSE asset.state END,
         issue=CASE WHEN asset.processing_canceled_at IS NOT NULL THEN NULL ELSE asset.issue END,processing_canceled_at=NULL
-      RETURNING id,state,(xmax=0) AS created`, [session.owner, original.sha, original.key, session.bytes, session.name]);
+      RETURNING id,state,(xmax=0) AS created`, [session.owner, original.sha, original.key, session.bytes, session.name, session.approval]);
     const { rows: [book] } = await tx.query<{ id: string; timezone: string; timezone_confirmed: boolean; library_import: boolean }>(
       `SELECT id,timezone,timezone_confirmed,library_import FROM project WHERE id=$1 AND owner=$2 FOR UPDATE`, [session.project, session.owner],
     );
@@ -209,7 +255,7 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now(),asset=$2,started_processing=$3 WHERE id=$1",
       [upload, asset.id, asset.created || Boolean(previous?.canceled)]);
     await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS
-      (SELECT 1 FROM upload_session WHERE batch=$1 AND state='transferring')`, [session.batch]);
+      (SELECT 1 FROM upload_session WHERE batch=$1 AND state IN ('transferring','staged'))`, [session.batch]);
     await finishIngestionTask(tx, task);
   });
 }

@@ -13,7 +13,8 @@ const batchDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", time
 const batchDetails = (batch: Batch) => [batch.book, batch.started !== null ? batchDate.format(new Date(batch.started)) : null].filter(Boolean).join(" · ");
 
 export function needsAttention(item: ActivityItem) {
-  return item.status === "Could not finish" || item.status === "Could not open this photo";
+  return item.status === "Could not finish" || item.status === "Could not open this photo" || item.status === "Could not open this upload"
+    || item.status === "Awaiting approval";
 }
 
 const bytes = (count: number) => count < 1024 ** 2 ? Math.round(count / 1024) + " KB" : (count / 1024 ** 2).toFixed(1) + " MB";
@@ -72,7 +73,8 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
 
   return <>
     {transferring > 0 && <div>
-      <p>Uploading {transferring} {transferring === 1 ? "file" : "files"} · {bytes(uploads.bytes)} of {bytes(uploads.total)}</p>
+      <p>Uploading {transferring} {transferring === 1 ? "file" : "files"} · {bytes(uploads.bytes)} of {bytes(uploads.total)}
+        {uploads.bytesPerSecond > 0 && <> · {bytes(uploads.bytesPerSecond)}/s</>}</p>
       <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
     </div>}
     {uploads.failed > 0 && <p>Some uploads need attention. Open the book’s photo uploads to resume them.</p>}

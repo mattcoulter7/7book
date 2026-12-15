@@ -9,7 +9,11 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const headers = { "cache-control": "private, no-store" };
   if (url.searchParams.has("config")) {
-    return Response.json({ googleMapsBrowserKey: process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null }, { headers });
+    const googleMapsBrowserKey = process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null;
+    if (!url.searchParams.has("picker")) return Response.json({ googleMapsBrowserKey }, { headers });
+    const [region] = await mapRegions();
+    const [west, south, east, north] = region.bounds;
+    return Response.json({ googleMapsBrowserKey, centre: [(west + east) / 2, (south + north) / 2] }, { headers });
   }
   if (url.searchParams.has("tiles")) {
     const source = process.env.MAP_PMTILES_URL;

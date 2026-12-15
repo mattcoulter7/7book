@@ -16,6 +16,8 @@ import { photoRemovalImpact } from "./photo-removal";
 import { reassessPhotos } from "./photo-analysis";
 import { editorialVersion } from "@7book/ai/editorial";
 import { calendarApplies, memoryEvidence, nearbyCapture, summarizeMemory, type MemoryPosition } from "./memory-order";
+import { readUploadReviews } from "./upload-review";
+import { readPhotoProcessing } from "./processing-report";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -26,10 +28,11 @@ export async function libraryImport(owner: string) {
 }
 
 type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
-export type GalleryUpload = { id: string; at: string; archiveNames: string[] };
+export type GalleryUpload = { id: string; at: string; archiveNames: string[]; approved?: boolean };
 export type GalleryMemory = { id: string; title: string; project: string };
 export type GalleryPhoto = {
   people?: string[];
+  peopleCount?: number | null;
   upload?: GalleryUpload | null;
   id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
@@ -51,11 +54,11 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     coalesce(thumb.width,a.width) AS width,coalesce(thumb.height,a.height) AS height,count(*) OVER ()::int AS total,
     CASE WHEN ma.memory IS NULL THEN 0 ELSE (SELECT count(*)::int FROM memory_asset peer
       WHERE peer.memory=ma.memory AND peer.stack=ma.stack) END AS "stackSize",
-    selection.asset IS NOT NULL AS keeper,md.asset IS NOT NULL AS prepared,
+    CASE WHEN $2::uuid IS NULL THEN coalesce(uses.picked,false) ELSE selection.asset IS NOT NULL END AS keeper,md.asset IS NOT NULL AS prepared,
     thumb.asset IS NOT NULL AS thumbnail,a.processing_canceled_at IS NOT NULL AS canceled,
     rating.state AS rating,rating.attempt AS rating_attempt,embedding.state AS embedding,embedding.attempt AS embedding_attempt,
     EXISTS(SELECT 1 FROM asset_embedding b WHERE b.asset=a.id) AS comparison_cached,
-    editorial.score IS NOT NULL AS rating_cached, editorial.score,coalesce(editorial.version<>$6,false) AS previous_rating,
+    editorial.score IS NOT NULL AS rating_cached, editorial.score,editorial."peopleCount",coalesce(editorial.version<>$6,false) AS previous_rating,
     coalesce(uses.projects,'{}') AS projects, coalesce(uses.memories,'[]'::jsonb) AS memories, source.upload
     FROM asset a LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
@@ -66,9 +69,12 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       ORDER BY created_at DESC LIMIT 1) rating ON true
     LEFT JOIN LATERAL (SELECT state,attempt FROM processing_task t WHERE t.kind='embedding' AND t.payload->>'asset'=a.id::text
       ORDER BY created_at DESC LIMIT 1) embedding ON true
-    LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,version FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
+    LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score,version,
+      CASE WHEN jsonb_typeof(result->'peopleCount')='number' THEN (result->>'peopleCount')::int END AS "peopleCount"
+      FROM asset_analysis aa WHERE aa.asset=a.id AND result ? 'score'
       ORDER BY created_at DESC LIMIT 1) editorial ON true
     LEFT JOIN LATERAL (SELECT array_agg(f.project::text ORDER BY p.title,p.id) AS projects,
+      bool_or(m.included AND m.selection_accepted AND NOT assignment.excluded AND pick.asset IS NOT NULL) AS picked,
       jsonb_agg(jsonb_build_object('id',m.id,'title',concat_ws(' · ',
         coalesce(CASE WHEN m.title_manual THEN nullif(m.title,'') END,nullif(m.location,''),nullif(m.title,''),'Untitled memory'),
         m.start_date::text),'project',p.id)
@@ -77,8 +83,10 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       LEFT JOIN memory_asset assignment ON assignment.project=f.project AND assignment.asset=f.asset
         AND ($2::uuid IS NULL OR assignment.project=$2)
       LEFT JOIN memory m ON m.id=assignment.memory AND m.project=f.project
+      LEFT JOIN selection_item pick ON pick.memory=m.id AND pick.asset=a.id
       WHERE f.asset=a.id AND f.included AND NOT p.library_import AND p.archived_at IS NULL) uses ON true
-    LEFT JOIN LATERAL (SELECT jsonb_build_object('id',b.id,'at',b.created_at,'archiveNames',b.archive_names) AS upload
+    LEFT JOIN LATERAL (SELECT jsonb_build_object('id',b.id,'at',b.created_at,'archiveNames',b.archive_names,
+      'approved',EXISTS(SELECT 1 FROM import_approval WHERE batch=b.id)) AS upload
       FROM imported_photo_name origin JOIN import_batch b ON b.id=origin.batch AND b.owner=a.owner
       WHERE origin.asset=a.id AND ($2::uuid IS NULL OR $3)
       ORDER BY b.created_at,b.id LIMIT 1) source ON true
@@ -97,7 +105,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   }
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
-    return { id: row.id, people: meta.people, upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
+    return { id: row.id, people: meta.people, peopleCount: row.peopleCount === null && !meta.people.length ? null
+      : Math.max(row.peopleCount ?? 0, meta.people.length), upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
       state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       memories: row.memories, placeGroup: meta.placeConflict ? undefined : meta.label || undefined,
@@ -111,7 +120,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   });
   result.sort((a, b) => (b.day ?? "").localeCompare(a.day ?? "") || a.id.localeCompare(b.id));
   const total = rows[0].total ?? 0;
-  return { photos: result, total, revision: rows[0].revision, truncated: total > result.length };
+  return { photos: result, total, revision: rows[0].revision, truncated: total > result.length,
+    uploadReviews: !project && !assets ? await readUploadReviews(owner) : [] };
 }
 
 export async function inspectAsset(owner: string, asset: string, project?: string) {
@@ -174,7 +184,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
     WHERE c.owner=$1 AND c.photos @> jsonb_build_array(jsonb_build_object('asset',$2::uuid)) AND item.asset=$2
       AND (c.project IS NULL OR c.project=$3 OR $3 IS NULL AND p.archived_at IS NULL)
     ) h ORDER BY created_at DESC,id LIMIT 40`, [owner, asset, project ?? null]);
-  return { ...rest, metadata, nearby, calendar, history };
+  return { ...rest, metadata, nearby, calendar, history, processing: await readPhotoProcessing(owner, asset) };
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);

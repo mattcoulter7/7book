@@ -167,9 +167,8 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     };
     const addPlace = (confidence: number, place: Place | null, label: string, evidence: string, anchor?: string, googlePlaceId?: string | null) => {
       if (!place && !label && !googlePlaceId) return;
-      const coordinate = place ? place.latitude.toFixed(5) + ", " + place.longitude.toFixed(5) : "";
       add(confidence, { kind: "place", value: { ...place, placeLabel: label.slice(0, 100), ...(googlePlaceId ? { googlePlaceId } : {}) } },
-        label || (googlePlaceId ? "Use this saved place" : coordinate), evidence, anchor ? [anchor] : []);
+        label || (googlePlaceId ? "Use this saved place" : "Use this reference pin"), evidence, anchor ? [anchor] : []);
     };
     if (photo.state === "ready") {
       const rotation = rotationSuggestion.safeParse(photo.rating?.rotation);

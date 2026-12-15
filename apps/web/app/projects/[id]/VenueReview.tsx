@@ -21,6 +21,7 @@ export function VenueReview({ project, revision }: { project: string; revision: 
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState("");
   const [undo, setUndo] = useState<string>();
+  const [merged, setMerged] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLElement>(null);
@@ -35,10 +36,11 @@ export function VenueReview({ project, revision }: { project: string; revision: 
     if (busy) return;
     let active = true;
     void (async () => {
-      const fresh: { pairs: Pair[]; undo?: string } = await workspaceRequest(project, undefined, "?venues=1");
+      const fresh: { pairs: Pair[]; undo?: string; merged?: boolean } = await workspaceRequest(project, undefined, "?venues=1");
       let pending = fresh.pairs;
       if (!active) return;
       setUndo(fresh.undo);
+      setMerged(Boolean(fresh.merged));
       if (!pending.length) { setPair(undefined); return; }
       const { googleMapsKey, googleVenue } = await import("../../google-place-map");
       const key = await googleMapsKey().catch(() => null);
@@ -69,14 +71,17 @@ export function VenueReview({ project, revision }: { project: string; revision: 
           const result: Result = await workspaceRequest(project, { type: "venues", input });
           if (!active) return;
           pending = result.pairs;
-          if (result.split) {
+          if (result.split || result.merged) {
             setUndo(result.undo);
-            setNotice(result.split === 1 ? "Separated a visit into its own memory." : `Separated ${result.split} visits into their own memories.`);
+            setMerged(Boolean(result.merged));
+            setNotice(result.merged ? "Combined memories from the same place." :
+              result.split === 1 ? "Separated a visit into its own memory." : `Separated ${result.split} visits into their own memories.`);
             router.refresh();
           }
         }
       }
-      const next = pending.find(({ checked }) => checked) ?? pending[0];
+      const withinMemory = pending.filter(({ acrossMemories }) => !acrossMemories);
+      const next = withinMemory.find(({ checked }) => checked) ?? withinMemory[0];
       if (next) await Promise.all([read(next.first), read(next.second)]);
       if (active) { setPair(next); setNames(Object.fromEntries(details)); }
     })().catch(() => { if (active) setError("Couldn’t check these places. Open the memory to review its photos."); });
@@ -88,12 +93,12 @@ export function VenueReview({ project, revision }: { project: string; revision: 
     setBusy(true);
     setError("");
     try {
-      const { split, undo }: Result = await workspaceRequest(project, { type: "venues", input: [{
+      const { split, merged, undo }: Result = await workspaceRequest(project, { type: "venues", input: [{
         first: pair.first, second: pair.second, relation, reviewed: true,
       }] });
       setPair(undefined);
-      if (undo) setUndo(undo);
-      setNotice(split ? "Memory separated by place." : "Place comparison saved.");
+      if (undo) { setUndo(undo); setMerged(Boolean(merged)); }
+      setNotice(merged ? "Combined memories from the same place." : split ? "Memory separated by place." : "Place comparison saved.");
       router.refresh();
       requestAnimationFrame(() => region.current?.focus({ preventScroll: true }));
     } catch (error) {
@@ -116,8 +121,8 @@ export function VenueReview({ project, revision }: { project: string; revision: 
 
   if (!pair && !notice && !error && !undo) return null;
   return <aside ref={region} tabIndex={-1} className="workspace-content" aria-label="Saved places">
-    {(notice || undo) && <div className="photo-actions"><span role="status">{notice || "Memories separated by place."}</span>
-      {undo && <button type="button" className="quiet" disabled={busy} onClick={() => void undoSplit()}>Undo place split</button>}
+    {(notice || undo) && <div className="photo-actions"><span role="status">{notice || (merged ? "Memories combined by place." : "Memories separated by place.")}</span>
+      {undo && <button type="button" className="quiet" disabled={busy} onClick={() => void undoSplit()}>{merged ? "Undo place merge" : "Undo place split"}</button>}
     </div>}
     {pair && <details className="chip-panel">
       <summary>Review places in a memory</summary>

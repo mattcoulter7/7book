@@ -110,15 +110,21 @@ async function main() {
     await page.goto(`${origin}/projects/${project}`);
     const tile = page.locator(`[data-gallery-photo="${outside}"]`);
     await tile.getByRole("button", { name: "Select photo" }).click();
-    const input = page.getByRole("searchbox", { name: "Search photos", exact: true });
+    const input = page.getByRole("combobox", { name: "Search photos", exact: true });
     await input.fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
-    await page.getByRole("combobox", { name: "Search suggestions" }).waitFor();
+    const suggestions = page.getByRole("listbox", { name: "Search suggestions" });
+    await suggestions.waitFor();
+    const bounds = (await input.boundingBox())!;
+    const popup = (await suggestions.boundingBox())!;
+    assert.ok(popup.y >= bounds.y + bounds.height && popup.y - bounds.y - bounds.height < 8);
+    assert.ok(Math.abs(popup.x - bounds.x) < 2 && Math.abs(popup.width - bounds.width) < 2);
     await input.press("ArrowDown");
-    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search suggestions");
-    await page.getByRole("combobox", { name: "Search suggestions" }).selectOption({ label: "Tag · coffee" });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search photos");
+    assert.ok(await input.getAttribute("aria-activedescendant"));
+    await suggestions.getByRole("option", { name: "Tag coffee", exact: true }).click();
     await input.fill("zoe");
-    await page.getByRole("combobox", { name: "Search suggestions" }).selectOption({ label: "Person · Zoë Reed" });
+    await suggestions.getByRole("option", { name: "Person Zoë Reed", exact: true }).click();
     await page.getByText("1 matching photo", { exact: true }).waitFor();
     assert.deepEqual(await page.locator("[data-gallery-photo]").evaluateAll((items) => items.map((item) => item.getAttribute("data-gallery-photo"))), [coffee]);
     await page.getByText(/1 selected.*1 hidden by filters/).waitFor();
@@ -126,7 +132,7 @@ async function main() {
     await page.screenshot({ path: `${evidence}/photo-search-facets-1440.png` });
     for (const [width, height] of [[320, 800], [768, 1024], [1024, 768], [1920, 1080]]) {
       await page.setViewportSize({ width, height });
-      await page.getByRole("searchbox", { name: "Search photos", exact: true }).waitFor();
+      await page.getByRole("combobox", { name: "Search photos", exact: true }).waitFor();
       assert.ok(await page.evaluate(() => document.fonts.ready.then(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)));
       await page.waitForFunction(() => {
         const input = document.querySelector(".photo-search-entry input")?.getBoundingClientRect();
@@ -169,7 +175,7 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/projects/${project}?view=memories`);
-    await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");
+    await page.getByRole("combobox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
     assert.equal(await page.getByLabel("Matching photos", { exact: true }).getByRole("button", { name: /^Open / }).count(), 2);
     await geometry(page);
@@ -180,7 +186,7 @@ async function main() {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${origin}/projects/${project}?view=memories&memory=${groups[0]}`);
-    await page.getByRole("searchbox", { name: "Search photos", exact: true }).fill("coffee");
+    await page.getByRole("combobox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
     assert.equal(await page.locator(".curation-grid .curation-tile").count(), 2);
     for (const engine of [firefox, webkit]) {
@@ -192,7 +198,7 @@ async function main() {
         const hydrated = other.waitForResponse((response) => response.url().endsWith("/api/photo-search") && response.ok());
         await other.goto(`${origin}/projects/${project}`);
         await hydrated;
-        await other.getByRole("searchbox", { name: "Search photos", exact: true }).fill("Fixture Café");
+        await other.getByRole("combobox", { name: "Search photos", exact: true }).fill("Fixture Café");
         await other.getByText("1 matching photo", { exact: true }).waitFor();
       } finally { await alternate.close(); }
     }

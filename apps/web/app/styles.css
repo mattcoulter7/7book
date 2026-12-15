@@ -92,6 +92,7 @@ legend { margin-bottom: 8px; }
 }
 .project-head h1 { margin-top: 4px; font-size: clamp(1.8rem, 3.4vw, 2.65rem); }
 .project-head .inline-book-title > input { width: 100%; font-family: var(--display); font-size: clamp(1.8rem, 3.4vw, 2.65rem); }
+.inline-trip-title > input, .inline-memory-title > input { width: 100%; font-family: var(--display); }
 .standouts-score { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center; width: fit-content; margin-block: 1rem; }
 .standouts-score input { width: min(42vw, 14rem); }
 .book-audience .photo-search-people { max-block-size: 15rem; overflow: auto; }
@@ -761,3 +762,5 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .wave-gallery > .section-heading { flex-wrap: nowrap; }
   .wave-gallery > .section-heading h2 { font-size: 1.35rem; }
 }
+.lightbox-book-list { list-style: none; padding-inline-start: 0; }
+.lightbox-book-list li { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .65rem; margin-block: .4rem; }

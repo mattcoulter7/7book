@@ -39,7 +39,12 @@ export function comparePlaceDetails(a: Details, b: Details): VenueRelation {
     /^\d/u.test(label.trim()) && venueWords(label) === venueWords(address.split(",")[0]);
   if (geographicLabel(a) || geographicLabel(b)) return "uncertain";
   const gap = distanceKm(a.point, b.point);
-  const sameName = x === y || x.replaceAll(" ", "") === y.replaceAll(" ", "");
+  const unqualified = (details: Details) => {
+    const [name, ...suffix] = details.label.split(",");
+    return suffix.length && suffix.every((part) => venueWords(details.address).includes(venueWords(part)))
+      ? venueWords(name) : venueWords(details.label);
+  };
+  const sameName = x === y || x.replaceAll(" ", "") === y.replaceAll(" ", "") || unqualified(a) === unqualified(b);
   if (sameName && addressA === addressB && gap <= .06) return "same";
   if (sameName && gap < 1) return "uncertain";
   const relatedNames = x.includes(y) || y.includes(x) || x.split(" ").some((term) => term.length > 3 && y.split(" ").includes(term));

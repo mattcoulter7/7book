@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { readBook } from "@7book/domain/books";
 import { bookFormats, bookSize, inchBookSizes, paperBookSizes, type BookSize } from "@7book/book/formats";
+import { pdfMegabyte } from "@7book/book/pdf-size";
 import { PhotoScore } from "../../PhotoScore";
 import { BookPages } from "./BookPages";
 import { PhotoStrip } from "./PhotoStrip";
@@ -11,6 +12,7 @@ import { useWorkspace } from "./workspace-client";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
 type PageOption = "include_cover" | "map" | "include_closing";
+const pdfSize = (bytes: number) => new Intl.NumberFormat("en-AU", { maximumFractionDigits: 1 }).format(bytes / pdfMegabyte) + " MB";
 const metricBookSizes = (Object.keys(bookFormats) as BookSize[]).filter((size) =>
   size !== "legacy" && ![...inchBookSizes, ...paperBookSizes].some((other) => other === size));
 
@@ -34,6 +36,10 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
     | { op: "cover"; asset: string | null; revision: number } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [cropPending, setCropPending] = useState(false);
+  const [pdfDraft, setPdfLimit] = useState<string | null>(null);
+  const [limitIssue, setLimitIssue] = useState("");
+  const pdfLimit = pdfDraft ?? String(book.pdf_limit_mb ?? "");
+  const pdfLimitChanged = pdfLimit.trim() !== String(book.pdf_limit_mb ?? "");
   const { busy, error, mutate } = useWorkspace(project);
   const pending = pageEdit?.revision === book.revision ? pageEdit : null;
   const sizeControl = useRef<HTMLSelectElement>(null);
@@ -49,6 +55,22 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
   const options = [...available, ...audience.filter((key) => !available.some((option) => option.key === key))
     .map((key) => ({ key, label: key.startsWith("person:") ? key.slice(7) : "Unavailable profile", kind: "unavailable" }))];
   const interiorCount = scene.pages.length - Number(book.include_cover);
+  const estimate = "pdfEstimate" in data ? data.pdfEstimate : undefined;
+
+  async function savePdfLimit(badInput: boolean) {
+    if (badInput) { setLimitIssue("Enter a whole number from 1 to 10,000 MB."); return; }
+    if (!pdfLimitChanged || busy) return;
+    const value = pdfLimit.trim() === "" ? null : Number(pdfLimit);
+    if (value !== null && (!Number.isInteger(value) || value < 1 || value > 10000)) {
+      setLimitIssue("Enter a whole number from 1 to 10,000 MB.");
+      return;
+    }
+    setLimitIssue("");
+    setExporting(false);
+    if (await mutate({ type: "book", input: { op: "pdfLimit", revision: book.revision, megabytes: value } })) {
+      setPdfLimit(null);
+    } else setLimitIssue("The limit couldn’t be saved. Leave the field again to retry.");
+  }
 
   async function chooseCover(photo?: Book["coverPhotos"][number]) {
     const input = { op: "cover" as const, asset: photo?.id ?? null, revision: book.revision };
@@ -135,6 +157,18 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
       {!collaborator && <section className="workspace-section form-stack" id="export">
         <h2>Print &amp; export</h2>
         <p>{bookFormats[book.size].label} · 300 PPI target</p>
+        {estimate && <p>Estimated PDF size at full quality · {pdfSize(estimate.low)} to {pdfSize(estimate.high)}</p>}
+        <label>Maximum PDF size (MB)
+          <input type="number" min={1} max={10000} step={1} value={pdfLimit} placeholder="No limit" disabled={busy}
+            aria-describedby="pdf-limit-help" aria-invalid={Boolean(limitIssue)} onChange={(event) => {
+              setPdfLimit(event.currentTarget.value);
+              setLimitIssue("");
+             }} onBlur={(event) => void savePdfLimit(event.currentTarget.validity.badInput)} onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }} />
+        </label>
+        <small id="pdf-limit-help">Leave blank for full quality. A limit may reduce photo detail in the book PDF. Print page files stay at full quality.</small>
+        {limitIssue && <small role="alert">{limitIssue}</small>}
         <p>7book designs and exports your pages. You arrange printing separately.</p>
         {book.size !== "legacy" && <details>
           <summary>Printing with VistaPrint</summary>
@@ -161,7 +195,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
         {reviewNeeded && !blocked && <label className="check-line"><input type="checkbox" checked={confirmed}
           onChange={(event) => setReview(event.target.checked ? reviewKey : "")} />
           I’ve reviewed the preview and want to export it as shown.</label>}
-        <button disabled={busy || !!pending || cropPending || blocked || (reviewNeeded && !confirmed)}
+          <button disabled={busy || !!pending || cropPending || pdfLimitChanged || Boolean(limitIssue) || blocked || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
             manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
           () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>
@@ -173,8 +207,9 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
               <strong role="status">{job.state === "done" ? "Ready" : job.state === "running" ? "Making your book" : job.state === "failed" ? "Could not finish" : "Waiting"}</strong>
               <time suppressHydrationWarning dateTime={job.created_at.toISOString()}>{new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short" }).format(job.created_at)}</time>
               <small>{bookFormats[bookSize(job.size)].label}</small>
+              {job.pdfBytes !== null && <small>PDF · {pdfSize(job.pdfBytes)}{job.pdfLimitMb ? ` · ${job.pdfLimitMb} MB limit` : ""}</small>}
               {job.issue && job.state === "failed" && <span>{job.issue}</span>}
-              {job.state === "failed" && <button type="button" className="quiet" disabled={busy || !!pending}
+              {job.state === "failed" && !job.issue?.includes("size limit") && <button type="button" className="quiet" disabled={busy || !!pending}
                 onClick={() => {
                   setExporting(true);
                   void mutate({ type: "book", input: { op: "retryExport", job: job.id, revision: book.revision } },

@@ -68,10 +68,10 @@ export async function cancelActivity(owner: string, target: ActivityTarget) {
     await tx.query(`INSERT INTO canceled_transfer(id,owner,project) SELECT id,$1,$2 FROM unnest($3::uuid[]) id ON CONFLICT DO NOTHING`,
       [owner, project, ids]);
     await tx.query(`UPDATE processing_task t SET state='canceled',lease_token=NULL,lease_until=NULL,finished_at=now(),error=NULL
-      FROM upload_session u WHERE u.id=ANY($3::uuid[]) AND u.owner=$1 AND u.project=$2 AND u.state='transferring'
+      FROM upload_session u WHERE u.id=ANY($3::uuid[]) AND u.owner=$1 AND u.project=$2 AND u.state IN ('transferring','staged')
       AND t.kind='complete' AND t.input_key=u.id::text AND t.state IN ('pending','running','blocked','failed')`, [owner, project, ids]);
     const transferred = await tx.query(`UPDATE upload_session SET state='excluded',updated_at=now()
-      WHERE owner=$1 AND project=$2 AND id=ANY($3::uuid[]) AND state='transferring' RETURNING id`, [owner, project, ids]);
+      WHERE owner=$1 AND project=$2 AND id=ANY($3::uuid[]) AND state IN ('transferring','staged') RETURNING id`, [owner, project, ids]);
     const { rows: assets } = await tx.query<{ asset: string }>(`SELECT DISTINCT asset FROM upload_session WHERE owner=$1 AND project=$2
       AND id=ANY($3::uuid[]) AND state='uploaded' AND started_processing AND asset IS NOT NULL ORDER BY asset`, [owner, project, ids]);
     const canceled: string[] = [];

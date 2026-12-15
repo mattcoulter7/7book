@@ -4,6 +4,7 @@ import { normalizeMetadata, point, type RawMetadata } from "@7book/clustering/me
 import { compareVenues, venuePairKey, type Venue, type VenueRelation } from "@7book/clustering/venue";
 import { pool, transaction, type Tx } from "@7book/db";
 import { BookError } from "@7book/contracts";
+import { distanceKm } from "@7book/clustering";
 import { newMemory, newTrip } from "./memory-grouping";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
 
@@ -13,7 +14,9 @@ export const venueDecisions = z.array(z.object({
 }).refine(({ first, second }) => first !== second)).min(1).max(80);
 
 type Member = Venue & { asset: string; day: string | null; excluded: boolean; pin: boolean };
-type Pair = { first: string; second: string; firstName: string | null; secondName: string | null; memory: string; checked: boolean };
+type Pair = { first: string; second: string; firstName: string | null; secondName: string | null; memory: string; checked: boolean;
+  acrossMemories?: boolean };
+type Visit = { id: string; day: string; trip: string | null; automatic: boolean; venues: Venue[]; members: Member[] };
 
 export async function bookVenueRelations(db: Tx | typeof pool, project: string) {
   const { rows } = await db.query<{ first_id: string; second_id: string; relation: VenueRelation }>(
@@ -56,7 +59,85 @@ export async function venuePairs(db: Tx | typeof pool, project: string, includeD
         pairs.set(key, { first, second, firstName, secondName, memory, checked: Boolean(relation) });
     }
   }
+  const visits = await sameDayVisits(db, project, groups);
+  for (const day of Map.groupBy(visits, ({ day }) => day).values()) {
+    for (const [index, left] of day.entries()) for (const right of day.slice(index + 1)) {
+      if (left.trip && right.trip && left.trip !== right.trip || !left.automatic || !right.automatic) continue;
+      for (const a of left.venues) for (const b of right.venues) {
+        if (!a.googlePlaceId || !b.googlePlaceId || a.googlePlaceId === b.googlePlaceId ||
+          a.place && b.place && distanceKm(a.place, b.place) > .25) continue;
+        const key = venuePairKey(a.googlePlaceId, b.googlePlaceId);
+        if (decisions.has(key) || pairs.has(key)) continue;
+        pairs.set(key, { first: a.googlePlaceId, second: b.googlePlaceId, firstName: a.label ?? null, secondName: b.label ?? null,
+          memory: left.id, checked: false, acrossMemories: true });
+      }
+    }
+  }
   return includeDecided ? [...pairs.values()] : [...pairs.values()].slice(0, 160);
+}
+
+async function sameDayVisits(db: Tx | typeof pool, project: string, groups: Awaited<ReturnType<typeof venueMembers>>): Promise<Visit[]> {
+  const { rows } = await db.query<{ id: string; trip: string | null; day: string; location: string; google_place_id: string | null;
+    latitude: number | null; longitude: number | null; automatic: boolean }>(`SELECT m.id,m.trip,m.start_date::text AS day,m.location,
+    m.google_place_id,m.latitude,m.longitude,(m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.location_confirmed
+      AND NOT m.date_confirmed AND NOT m.trip_confirmed AND m.context_note='' AND m.description=''
+      AND NOT EXISTS (SELECT 1 FROM selection_item WHERE memory=m.id AND pinned)
+      AND NOT EXISTS (SELECT 1 FROM stack_override WHERE memory=m.id)
+      AND NOT EXISTS (SELECT 1 FROM memory_asset ma JOIN asset a ON a.id=ma.asset
+        JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset
+        WHERE ma.memory=m.id AND (ma.provenance<>'suggested' OR ma.excluded OR ma.focal_x<>.5 OR ma.focal_y<>.5
+          OR a.state<>'ready' OR a.deleted_at IS NOT NULL OR p.cover_asset=ma.asset
+          OR NOT pa.included OR pa.board_position IS NOT NULL))) AS automatic
+    FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND m.included AND m.start_date IS NOT NULL
+      AND (m.end_date IS NULL OR m.end_date=m.start_date) ORDER BY m.position,m.id`, [project]);
+  return rows.flatMap(({ id, trip, day, location, google_place_id, latitude, longitude, automatic }) => {
+    const members = groups.get(id);
+    if (!members?.length || members.some((member) => !member.excluded && member.day && member.day !== day)) return [];
+    const venues: Venue[] = members.filter(({ excluded, googlePlaceId, label }) => !excluded && (googlePlaceId || label));
+    if (google_place_id || location && latitude !== null && longitude !== null)
+      venues.push({ googlePlaceId: google_place_id, label: location, place: point(latitude, longitude, true) });
+    return venues.length ? [{ id, trip, day, automatic, venues, members }] : [];
+  });
+}
+
+async function combineVisits(tx: Tx, project: string, groups: Awaited<ReturnType<typeof venueMembers>>, decisions: ReadonlyMap<string, VenueRelation>) {
+  const visits = await sameDayVisits(tx, project, groups);
+  const used = new Set<string>();
+  const changes: { target: Visit; source: Visit }[] = [];
+  for (const day of Map.groupBy(visits, ({ day }) => day).values()) {
+    const ordered = [...day].sort((a, b) => Number(a.automatic) - Number(b.automatic) || Number(!a.trip) - Number(!b.trip)
+      || b.members.length - a.members.length);
+    for (const target of ordered) {
+      if (!target.automatic || used.has(target.id)) continue;
+      const combinedPlaces = [...target.venues];
+      for (const source of ordered) {
+        if (source === target || !source.automatic || used.has(source.id) || source.trip && source.trip !== target.trip) continue;
+        const compatible = combinedPlaces.every((a) => source.venues.every((b) =>
+          (a.googlePlaceId && b.googlePlaceId || a.place && b.place) && compareVenues(a, b, decisions) === "same"));
+        if (!compatible) continue;
+        changes.push({ target, source });
+        combinedPlaces.push(...source.venues);
+        used.add(source.id);
+      }
+      used.add(target.id);
+    }
+  }
+  if (!changes.length) return null;
+  const affected = [...new Map(changes.flatMap(({ target, source }) => [target, source]).map((visit) => [visit.id, visit])).values()];
+  const before = await captureBoardChange(tx, project, affected.map(({ id }) => id), affected.flatMap(({ members }) => members.map(({ asset }) => asset)));
+  before.venueMerge = changes.map(({ source }) => source.id);
+  for (const { target, source } of changes) {
+    await tx.query("UPDATE memory SET hero=NULL,included=false,revision=revision+1,membership_revision=membership_revision+1 WHERE id=$1", [source.id]);
+    await tx.query("DELETE FROM selection_item WHERE memory=$1", [source.id]);
+    await tx.query("UPDATE memory_asset SET memory=$2 WHERE memory=$1", [source.id, target.id]);
+    await tx.query(`UPDATE clustering_exception SET suggestion=CASE WHEN suggestion=$1 THEN $2 ELSE suggestion END,
+      resolution=CASE WHEN resolution->>'memory'=$1::text THEN jsonb_set(resolution,'{memory}',to_jsonb($2::text)) ELSE resolution END
+      WHERE project=$3 AND asset=ANY($4::uuid[]) AND (suggestion=$1 OR resolution->>'memory'=$1::text)`,
+    [source.id, target.id, project, source.members.map(({ asset }) => asset)]);
+    await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,
+      refresh_picks_at=CASE WHEN automatic_picks THEN now() ELSE refresh_picks_at END WHERE id=$1`, [target.id]);
+  }
+  return { before, count: changes.length, target: changes[0].target.id };
 }
 
 export function partitionVenues<T extends Member>(members: T[], decisions: ReadonlyMap<string, VenueRelation>) {
@@ -199,19 +280,26 @@ export async function reconcileBookVenues(tx: Tx, project: string) {
     }
     split += siblings.length;
   }
+  const combined = split ? null : await combineVisits(tx, project, groups, decisions);
+  const merged = combined?.count ?? 0;
   const { rows: [book] } = await tx.query<{ owner: string; revision: number }>(`UPDATE project
-    SET reconcile_venues_at=NULL,revision=revision+CASE WHEN $2 THEN 1 ELSE 0 END,
-    updated_at=CASE WHEN $2 THEN now() ELSE updated_at END WHERE id=$1 RETURNING owner,revision`, [project, split > 0]);
-  if (!before) return { split };
-  before.venueSplit = { created, trips, sources };
+    SET reconcile_venues_at=CASE WHEN $3 THEN now() ELSE NULL END,
+    revision=revision+CASE WHEN $2 THEN 1 ELSE 0 END,updated_at=CASE WHEN $2 THEN now() ELSE updated_at END
+    WHERE id=$1 RETURNING owner,revision`, [project, split + merged > 0, split > 0]);
+  if (combined) before = combined.before;
+  if (!before) return { split, merged };
+  if (split) before.venueSplit = { created, trips, sources };
   const undo = randomUUID();
-  await saveBoardChange(tx, book.owner, project, before, { change: undo, revision: book.revision, memory: sources[0].id, message: "Memories separated by place." });
-  return { split, undo };
+  await saveBoardChange(tx, book.owner, project, before, { change: undo, revision: book.revision,
+    memory: combined?.target ?? sources[0].id, message: merged ? "Memories combined by place." : "Memories separated by place." });
+  return { split, merged, undo };
 }
 
-export async function latestVenueSplit(owner: string, project: string) {
-  return (await pool.query<{ id: string }>(`SELECT c.id FROM board_change c JOIN project p ON p.id=c.project AND p.revision=c.after_revision
-    WHERE c.project=$1 AND c.owner=$2 AND NOT c.undone AND c.before_state ? 'venueSplit' ORDER BY c.created_at DESC LIMIT 1`, [project, owner])).rows[0]?.id;
+export async function latestVenueChange(owner: string, project: string) {
+  return (await pool.query<{ id: string; merged: boolean }>(`SELECT c.id,c.before_state ? 'venueMerge' AS merged
+    FROM board_change c JOIN project p ON p.id=c.project AND p.revision=c.after_revision
+    WHERE c.project=$1 AND c.owner=$2 AND NOT c.undone AND (c.before_state ? 'venueSplit' OR c.before_state ? 'venueMerge')
+    ORDER BY c.created_at DESC LIMIT 1`, [project, owner])).rows[0];
 }
 
 export async function saveVenueDecisions(owner: string, project: string, input: z.infer<typeof venueDecisions>) {
@@ -223,7 +311,7 @@ export async function saveVenueDecisions(owner: string, project: string, input: 
       const key = venuePairKey(first, second);
       const pair = available.get(key);
       if (!pair) {
-        if (reviewed) throw new BookError("VENUES_CHANGED", "These places are no longer in the same memory.", 409);
+        if (reviewed) throw new BookError("VENUES_CHANGED", "These places changed. Open the memories to check them again.", 409);
         continue;
       }
       if (pair.checked && !reviewed) continue;

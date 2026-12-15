@@ -187,7 +187,7 @@ try {
   assert.equal((await shared.reload())?.status(), 404);
 
   await page.keyboard.press("Escape");
-  await page.getByRole("searchbox", { name: "Search photos" }).fill("Fixture Person");
+  await page.getByRole("combobox", { name: "Search photos" }).fill("Fixture Person");
   await page.getByRole("button", { name: "Person Fixture Person", exact: true }).click();
   await page.getByText("2 matching photos", { exact: true }).waitFor();
   assert.equal(await page.locator("[data-gallery-photo]").count(), 2);

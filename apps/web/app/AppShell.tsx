@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Archive, Bell, BookOpen, CircleHelp, Images, PanelTop, X } from "lucide-react";
+import { Activity, Archive, Bell, BookOpen, ChartNoAxesColumn, CircleHelp, Images, PanelTop, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUploadStatus } from "./UploadManager";
 import { ActivityList, needsAttention } from "./ActivityList";
@@ -94,7 +94,8 @@ export function AppShell({ name, avatar, external, hosted, children }: {
   const active = (activity[0]?.currentTotal ?? 0) + uploads.files.filter((file) =>
     !file.failed && !activity.some((item) => item.cancelable && item.upload === file.transfer)).length;
   const fresh = shown.some((item) => item.status === "Ready" && item.finished && Date.now() - new Date(item.finished).getTime() < 90_000);
-  const attention = shown.some((item) => needsAttention(item) && item.finished && Date.now() - new Date(item.finished).getTime() < 86_400_000);
+  const attention = shown.some((item) => item.status === "Awaiting approval" ||
+    needsAttention(item) && item.finished && Date.now() - new Date(item.finished).getTime() < 86_400_000);
   const showActivity = active > 0 || fresh || attention || uploads.failed > 0;
   function openActivity(from: HTMLButtonElement | null) {
     activityOpener.current = from;
@@ -134,6 +135,7 @@ export function AppShell({ name, avatar, external, hosted, children }: {
       <nav aria-label="Workspace">
         <Link href="/" aria-current={pathname === "/" ? "page" : undefined}><BookOpen size={18} /> My books</Link>
         <Link href="/photos" aria-current={pathname === "/photos" ? "page" : undefined}><Images size={18} /> All photos</Link>
+        <Link href="/reports" aria-current={pathname === "/reports" ? "page" : undefined}><ChartNoAxesColumn size={18} /> Reports</Link>
         {hosted && <>
           <Link href="/archive" aria-current={pathname === "/archive" ? "page" : undefined}><Archive size={18} /> Archive</Link>
           <Link href="/notifications" aria-current={pathname === "/notifications" ? "page" : undefined}><Bell size={18} /> Notifications</Link>

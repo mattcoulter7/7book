@@ -65,7 +65,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     };
     async function initialize() {
       try {
-        const response = await fetch("/api/map", { signal });
+        const response = await fetch("/api/map?config=1&picker=1", { signal });
         if (!response.ok) throw new Error();
         const data = await response.json();
         const target = container.current;

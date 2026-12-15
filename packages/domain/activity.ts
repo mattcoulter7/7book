@@ -24,15 +24,20 @@ export async function readActivity(owner: string, project?: string) {
   const { rows } = await pool.query<{ id: string; kind: string; state: string; attempt: number; asset: string | null;
     started_at: Date | null; finished_at: Date | null; project: string | null; upload: string | null; name: string | null;
     memory: string | null; can_open_book: boolean; archive_book: boolean; asset_ready: boolean; reassess: boolean;
-    batch: string | null; batch_started: Date | null; batch_book: string | null; current_total: number; reason: string | null }>(`WITH activity AS (
+    batch: string | null; batch_started: Date | null; batch_book: string | null; current_total: number; reason: string | null;
+    upload_state: string | null; review_batch: string | null; checking: boolean }>(`WITH activity AS (
     SELECT t.id,t.kind,t.state,t.attempt,t.started_at,t.finished_at,(t.payload->>'asset') AS asset,t.created_at,t.payload->>'upload' AS upload,
       coalesce(a.name,u.name,m.title) AS name,coalesce(b.client_key,source.client_key) AS batch,
       coalesce(p.id,u.project,source.project,task_book.id)::text AS project,t.error AS reason,t.available_at,
       coalesce(b.created_at,source.created_at) AS batch_started,upload_book.title AS batch_book,m.id::text AS memory,
       coalesce(p.archived_at,upload_book.archived_at,task_book.archived_at) IS NULL AND NOT coalesce(p.library_import,upload_book.library_import,task_book.library_import,false) AS can_open_book,
-      coalesce(upload_book.library_import,false) AS archive_book,coalesce(a.state='ready',false) AS asset_ready,t.payload ? 'reassess' AS reassess
+      coalesce(upload_book.library_import,false) AS archive_book,coalesce(a.state='ready',false) AS asset_ready,t.payload ? 'reassess' AS reassess,
+      u.state AS upload_state,CASE WHEN u.state='staged' THEN u.batch
+        WHEN a.awaiting_assessment_approval AND t.error='Assessment needs approval' THEN consent.batch END AS review_batch,
+      coalesce(u.review_required AND u.approval IS NULL,false) AS checking
     FROM processing_task t
     LEFT JOIN asset a ON a.id=(t.payload->>'asset')::uuid
+    LEFT JOIN import_approval consent ON consent.id=a.assessment_approval
     LEFT JOIN upload_session u ON u.id=(t.payload->>'upload')::uuid
     LEFT JOIN import_batch b ON b.id=u.batch
     LEFT JOIN LATERAL (SELECT ib.client_key,ib.created_at,us.project FROM upload_session us JOIN import_batch ib ON ib.id=us.batch
@@ -46,16 +51,17 @@ export async function readActivity(owner: string, project?: string) {
       AND ($2::uuid IS NULL OR u.project=$2 OR p.id=$2 OR t.payload->>'project'=$2::text OR EXISTS(
         SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
       AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest','orientation')
-      AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day')
+      AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day' OR u.state='staged'
+        OR a.awaiting_assessment_approval AND t.error='Assessment needs approval')
       AND (a.id IS NULL OR a.deleted_at IS NULL)
-    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL,r.created_at,NULL,NULL,NULL,false,false,a.state='ready',false
+    UNION ALL SELECT a.id,'credit','credit',0,NULL,NULL,a.id::text,r.created_at,NULL,a.name,NULL,NULL,NULL,r.created_at,NULL,NULL,NULL,false,false,a.state='ready',false,NULL,NULL,false
       FROM photo_processing_request r JOIN asset a ON a.id=r.asset AND a.owner=r.owner
       WHERE r.owner=$1 AND r.state='waiting' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
     UNION ALL SELECT e.id,'export',e.state,e.attempt,NULL,
       CASE WHEN e.state IN ('done','failed') THEN coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at) END,NULL,
       coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at),NULL,p.title,NULL,e.project::text,e.issue,e.created_at,NULL,NULL,NULL,
-      p.archived_at IS NULL,false,false,false
+      p.archived_at IS NULL,false,false,false,NULL,NULL,false
       FROM export_job e JOIN project p ON p.id=e.project WHERE e.owner=$1 AND e.expires_at>now() AND ($2::uuid IS NULL OR e.project=$2)
       AND (e.state<>'done' OR coalesce((e.artifact->>'completedAt')::timestamptz,e.created_at)>now()-interval '1 day')
     ) SELECT activity.*, (SELECT count(DISTINCT coalesce(asset,upload,id::text))::int FROM activity
@@ -77,16 +83,18 @@ export async function readActivity(owner: string, project?: string) {
     for (const { asset, ahead } of positions) estimates.set(asset, { ahead, perMinute: rate, minutes: Math.max(1, Math.ceil((ahead + 1) / rate)) });
   }
   return rows.map((row) => ({ id: row.id, asset: row.asset, upload: row.upload, name: row.name, batch: row.batch, reassess: row.reassess,
-    link: row.asset && row.asset_ready ? { href: `/photos?photo=${row.asset}`, label: "Open photo" }
+    link: row.review_batch ? { href: `/reports?batch=${row.review_batch}`, label: "Review processing" }
+      : row.asset && row.asset_ready ? { href: `/photos?photo=${row.asset}`, label: "Open photo" }
       : row.project && row.can_open_book ? row.memory ? { href: `/projects/${row.project}?view=memories&memory=${row.memory}`, label: "Open memory" }
         : row.kind === "export" ? { href: `/projects/${row.project}?view=book#export`, label: "Open export" }
           : { href: `/projects/${row.project}`, label: "Open book" }
       : row.archive_book ? { href: "/photos", label: "Open photos" } : null,
     batchStarted: row.batch_started, batchBook: row.batch_book,
-    label: row.reassess ? "Reassessing photo" : stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
-    cancelable: row.state === "credit" || ["pending", "running", "blocked"].includes(row.state) &&
+    label: row.reassess ? "Reassessing photo" : row.checking ? "Checking upload" : stageLabels[row.kind], estimate: row.asset ? estimates.get(row.asset) : undefined,
+    cancelable: row.review_batch !== null && Boolean(row.upload) || row.state === "credit" || ["pending", "running", "blocked"].includes(row.state) &&
       ["complete", "prepare", "group", "vision", "embedding", "suggest"].includes(row.kind) && Boolean(row.asset || row.upload),
-    status: row.state === "running" ? "In progress" : row.state === "failed"
+    status: row.review_batch ? "Awaiting approval" : row.upload_state === "excluded" && row.checking ? "Could not open this upload"
+      : row.state === "running" ? "In progress" : row.state === "failed"
       ? row.kind === "prepare" && row.reason?.includes("supported still photo") ? "Could not open this photo" : "Could not finish"
       : row.state === "credit" ? "Waiting for credits" : row.state === "canceled" ? "Canceled"
         : row.state === "done" ? "Ready" : row.state === "blocked" || row.attempt ? "Will try again" : "Waiting",

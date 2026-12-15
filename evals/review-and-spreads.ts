@@ -105,7 +105,9 @@ async function main() {
     assert.deepEqual(restored.overrides, {});
     await capture(desktop, "suggestion-undone-1440");
     await review.getByRole("button", { name: "Try another suggestion" }).click();
-    await review.getByRole("heading", { name: "-37.90000, 144.93000" }).waitFor();
+    await review.getByRole("heading", { name: "Use this reference pin" }).waitFor();
+    const referenceMap = await review.getByRole("link", { name: "Check pin on Google Maps" }).getAttribute("href");
+    assert.equal(new URL(referenceMap!).searchParams.get("query"), "-37.9,144.93");
     assert.equal(await references.count(), 1);
 
     for (const [name, number] of [["full-page", hero.number], ["facing-panorama", pano[0].number], ["mixed-collage", collage.number]] as const) {

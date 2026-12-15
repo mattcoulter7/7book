@@ -7,6 +7,7 @@ export type BoardBefore = { memories: { id: string; hero: string | null; selecti
   photoPositions?: { asset: string; board_position: number | null }[]; memoryOrder?: MemoryOrder;
   reviewMove?: { asset: string; target: string; revisions: { id: string; revision: number }[] };
   parent?: { id: string; trip: string | null; trip_confirmed: boolean };
+  venueMerge?: string[];
   venueSplit?: {
     created: string[]; trips: string[];
     sources: { id: string; trip: string | null; grouping: string | null; location: string; start_date: string | null;

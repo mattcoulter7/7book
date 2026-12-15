@@ -65,7 +65,7 @@ async function main() {
   for (const name of ["St Kilda Foreshore", "1000 Steps", "Southbank Promenade"]) {
     assert.ok(directory.text.some(({ text }) => text === name));
   }
-  assert.ok(collage.text.some(({ text }) => text.includes("Trip to Melbourne · 2025-06-01 · St Kilda Foreshore")));
+  assert.ok(collage.text.some(({ text }) => text.includes("Melbourne · 2025-06-01 · St Kilda Foreshore")));
   const review = await photoReview(owner, project);
   const unknown = review.queue.findIndex(({ title }) => title === "Place unknown");
   const low = review.queue.findIndex(({ title }) => title === "Low print resolution");
@@ -189,7 +189,7 @@ async function main() {
         assert.match(await strip.locator('[aria-current="true"]').getAttribute("aria-label") ?? "", /^3 of /);
         await page.goto(`${path}?view=memories&memory=${memories[0]}`, { waitUntil: "domcontentloaded" });
         await page.getByRole("link", { name: "Go to trip" }).click();
-        await page.getByRole("heading", { name: "Trip to Melbourne", exact: true }).waitFor();
+        await page.getByRole("heading", { name: "Melbourne", exact: true }).waitFor();
         await page.goto(origin + "/photos", { waitUntil: "load" });
         const group = page.getByLabel("Group photos by");
         await page.getByRole("button", { name: "Filter photos" }).click();
@@ -201,9 +201,10 @@ async function main() {
         await page.getByRole("region", { name: "St Kilda Foreshore", exact: true }).waitFor();
         await group.selectOption("memory");
         await filter.selectOption("missing-coordinates");
-        await page.getByRole("region", { name: "No memory", exact: true }).waitFor();
-        await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".tile-image img")]
-          .filter((image) => image.getBoundingClientRect().top < innerHeight && image.complete && image.naturalWidth > 0).length >= 3);
+        const unassigned = page.getByRole("region", { name: "No memory", exact: true });
+        const thumbnail = unassigned.locator(".tile-image img").first();
+        await thumbnail.scrollIntoViewIfNeeded();
+        await thumbnail.evaluate((image: HTMLImageElement) => image.decode());
         await capture(page, `library-${width}`);
         console.log(`${engine} ${width}: crop persistence, sizes, trip navigation, review cursor and library filters passed`);
         await context.close();

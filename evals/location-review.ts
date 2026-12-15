@@ -65,7 +65,7 @@ async function main() {
   const focused = (asset: string) => photoReview(owner, project, undefined, undefined, undefined, asset);
   const correction = await focused(subject);
   const first = correction.card!;
-  assert.equal(first.title, "-37.83000, 144.98000");
+  assert.equal(first.title, "Use this reference pin");
   assert.deepEqual(first.references, [mostSimilar]);
   assert.equal(first.affected, 3);
 
@@ -102,7 +102,7 @@ async function main() {
     const pin = card.getByRole("link", { name: "Check pin on Google Maps" });
     await pin.waitFor();
     assert.match((await pin.getAttribute("href"))!, /-37.83/);
-    await card.getByRole("heading", { name: "24 Fixture Walk, Fixture Bay" }).waitFor();
+    await card.getByRole("heading", { name: "Use this reference pin" }).waitFor();
     await capture(page, "reference-pin-1440");
     await card.getByRole("button", { name: "Try another suggestion" }).click();
     await page.waitForFunction(() => document.querySelector(".review-place-pin a")?.getAttribute("href")?.includes("-37.9"));
@@ -144,14 +144,19 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(review + "&photo=" + gpsOnly);
-    await card.getByRole("heading", { name: "Fixture Google Caf\u00e9" }).waitFor();
+    await card.getByRole("heading", { name: "Fixture Google Caf\u00e9" }).waitFor().catch(async (error) => {
+      await capture(page, "nearby-choice-failed-390");
+      console.error(await card.innerText(), await page.evaluate(() => Reflect.get(window, "googleNearbyRequest")));
+      throw error;
+    });
     await capture(page, "nearby-choice-390");
     await card.getByRole("button", { name: "Try another suggestion" }).click();
     await card.getByRole("heading", { name: "Fixture Bakery" }).waitFor();
     await page.reload();
     await card.getByRole("heading", { name: "Fixture Bakery" }).waitFor();
-    await card.getByRole("button", { name: "Try another suggestion" }).click();
-    await card.getByRole("heading", { name: "24 Fixture Walk, Fixture Bay" }).waitFor();
+    assert.equal(await card.getByRole("heading", { name: /Fixture Walk/ }).count(), 0);
+    assert.equal(await card.getByRole("button", { name: "Try another suggestion" }).count(), 0);
+    await card.getByRole("button", { name: "Dismiss suggestion" }).waitFor();
 
     for (const width of [1440, 390, 320, 768, 1024, 1920]) {
       await page.setViewportSize({ width, height: 900 });

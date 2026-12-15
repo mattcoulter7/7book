@@ -4,6 +4,7 @@ import type { Place } from "@7book/clustering/metadata";
 import { mapRegions } from "@7book/book/map-source";
 import { mapPlaces, regionPlaces } from "@7book/book/regional-map";
 import { searchBoundary, type SearchBoundary } from "@7book/contracts/photo-search";
+import { isAddressLabel } from "@7book/contracts/place-label";
 
 const label = z.string().trim().min(1).max(100).refine((value) => !/[<>\p{Cc}]/u.test(value));
 const reverseResult = z.object({
@@ -29,8 +30,9 @@ export function placeFromReverseResult(raw: unknown) {
   const locality = [address.town, address.village, address.city, address.suburb, address.hamlet, address.municipality]
     .map((value) => label.safeParse(value)).find((value) => value.success)?.data;
   const namedAddress = Object.entries(address).find(([key, value]) => venueTypes.has(key) && label.safeParse(value).success)?.[1];
-  const venue = (venueCategories.has(category ?? "") || venueTypes.has(type ?? "") || venueTypes.has(addresstype ?? "") ? name : undefined)
+  const candidate = (venueCategories.has(category ?? "") || venueTypes.has(type ?? "") || venueTypes.has(addresstype ?? "") ? name : undefined)
     || namedAddress;
+  const venue = candidate && !isAddressLabel(candidate, addressText) ? candidate : undefined;
   const place = venue || locality;
   const regions = [...new Set(regionLevels.flatMap((key) => {
     const region = label.safeParse(address[key]);
@@ -110,7 +112,7 @@ export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retr
       const { boundingbox, lat, lon } = reply.data;
       const contains = boundingbox && point.latitude >= boundingbox[0] && point.latitude <= boundingbox[1] &&
         point.longitude >= boundingbox[2] && point.longitude <= boundingbox[3];
-      const close = lat !== undefined && lon !== undefined && distanceKm(point, { latitude: lat, longitude: lon }) <= .15;
+      const close = lat !== undefined && lon !== undefined && distanceKm(point, { latitude: lat, longitude: lon }) <= .04;
       return resolved.specific && !contains && !close ? { ...resolved, name: resolved.locality, specific: false } : resolved;
     }
   }

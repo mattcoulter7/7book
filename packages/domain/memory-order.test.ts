@@ -45,6 +45,6 @@ test("a Melbourne trip spans different suburbs even when their saved hierarchy o
     latitude: -37.8895, longitude: 145.3163, place_regions: ["Ferntree Gully", "City of Knox", "Victoria", "Australia"] };
   const unlabeled = { ...memory("unlabeled", 3), trip: "weekend", location: "Untitled outing" };
   const trip = orderMemories([stKilda, steps, unlabeled], new Map(), { kind: "manual" });
-  assert.deepEqual(trip.map(({ tripName }) => tripName), ["Trip to Melbourne", "Trip to Melbourne", "Trip to Melbourne"]);
+  assert.deepEqual(trip.map(({ tripName }) => tripName), ["Melbourne", "Melbourne", "Melbourne"]);
   assert.deepEqual(trip.slice(0, 2).map(({ location }) => location), ["St Kilda Foreshore", "1000 Steps"]);
 });

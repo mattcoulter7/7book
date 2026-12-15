@@ -170,7 +170,6 @@ export async function runStory(task: IngestionTask) {
     else if (coordinate) {
       resolved = await resolvePhotoPlace(coordinate, cancelled.signal, true);
       regions = resolved?.regions ?? [];
-      if (resolved?.specific) title = resolved.name;
       const findVenue = async (name: string) => {
         const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         const matches = await searchPhotoPlaces(name, coordinate, cancelled.signal);
@@ -185,6 +184,7 @@ export async function runStory(task: IngestionTask) {
           if (title) break;
         }
       }
+      if (!title && resolved?.specific) title = resolved.name;
       if (!title && resolved?.address && record.input.thumbnails?.length) {
         const card = await renderContactCard(record.input.thumbnails, cancelled.signal);
         if (card) {

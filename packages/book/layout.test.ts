@@ -71,6 +71,29 @@ test("places sharing a pin stay separate and named places without coordinates st
     ["First stop", "Second stop", "One more stop", "No map pin"]);
 });
 
+test("isolated airport stops stay in the directory without shrinking a New Zealand map", () => {
+  const places = [
+    { name: "Auckland", latitude: -36.85, longitude: 174.76 },
+    { name: "Rotorua", latitude: -38.14, longitude: 176.25 },
+    { name: "Christchurch", latitude: -43.53, longitude: 172.64 },
+    { name: "Queenstown", latitude: -45.03, longitude: 168.66 },
+    { name: "Melbourne Airport", latitude: -37.67, longitude: 144.84 },
+  ].map((stop) => ({ ...stop, photos: 1 }));
+  const scene = layoutBook("New Zealand", 1, [{ ...memory, places }], true);
+  const map = scene.pages.find(({ label }) => label === "Memory map")!;
+  assert.ok(map.mapSource!.bounds[0] > 160);
+  assert.equal(map.text.filter(({ text }) => /^\d+$/u.test(text)).length, 4);
+  const directory = scene.pages.find(({ label }) => label === "Places in this book")!;
+  assert.ok(directory.text.some(({ text }) => text === "Melbourne Airport"));
+  assert.ok(directory.text.some(({ text }) => text === "Outside main map"));
+});
+
+test("saved memory names appear beside the date on the actual page", () => {
+  const [page] = layoutMemory({ ...memory, title: "Phined Coffee", captionTitle: "Phined Coffee",
+    location: "", chapter: "Melbourne", dates: "2026-10-18", photos: [photos[0]] }, 2, true);
+  assert.ok(page.text.some(({ text }) => text === "Melbourne · 2026-10-18 · Phined Coffee"));
+});
+
 test("strong photos can fill several pages and each page holds a single memory", () => {
   const strong = Array.from({ length: 4 }, (_, id) => ({ ...photos[0], id: "strong-" + id, score: 94 }));
   const low = { ...photos[0], id: "low", score: 35 };

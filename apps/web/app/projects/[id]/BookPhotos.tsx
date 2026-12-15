@@ -191,11 +191,12 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
               {allowGoogle ? <form method="post" action="/api/imports/google/start" className="service-option form-stack">
                 <input type="hidden" name="project" value={project} />
                 <label><input type="checkbox" name="consent" value="selected-photos" required />
-                  Allow 7book to download, store and process the photos I select.</label>
+                  Allow 7book to download the photos I select. I’ll review the estimate before processing starts.</label>
                 <button type="submit">Open Google Photos</button>
                 <a href="/legal/privacy">Privacy policy</a>
               </form> : <p role="status">Direct import isn’t available here yet.</p>}
             </>}
+            <small>Review the processing estimate after your files upload.</small>
             {credits !== undefined && <small>New photos use 1 credit each. <a href="/billing">{credits} available</a></small>}
           </div>}
           <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />

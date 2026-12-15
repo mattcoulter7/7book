@@ -81,7 +81,7 @@ onEdit?: (tx: Tx, previous: PhotoTransform | null) => Promise<void>): Promise<{ 
       await tx.query(`UPDATE memory SET refresh_picks_at=now(),revision=revision+1
         WHERE id IN (SELECT memory FROM memory_asset WHERE asset=$1 AND project=ANY($2::uuid[]))`, [asset, bookIds]);
       if (!hosted) {
-        await queueAnalysis(tx, asset, result.derivatives.analysis.checksum, "vision", true);
+        if (input.op !== "orient") await queueAnalysis(tx, asset, result.derivatives.analysis.checksum, "vision", true);
         await queueAnalysis(tx, asset, result.derivatives.analysis.checksum, "embedding", true);
       }
       if (rotatedEmbedding) await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
@@ -126,8 +126,8 @@ export async function runAutomaticRotation(task: IngestionTask) {
   try {
     await editPhoto(photo.owner, asset, { op: "orient", revision: 1, turn, crop: fullCrop }, async (tx) => {
       if (!await lockIngestionTask(tx, task)) throw new BookError("ORIENTATION_LEASE", "Rotation is being processed again.", 409);
-      if (hosted) await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
-        SELECT prior.asset,prior.kind,prior.version,d.checksum,prior.result-'rotation',prior.elapsed_ms
+      await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms,created_at)
+        SELECT prior.asset,prior.kind,prior.version,d.checksum,prior.result-'rotation',prior.elapsed_ms,prior.created_at
         FROM asset_analysis prior JOIN asset_derivative d ON d.asset=prior.asset AND d.purpose='analysis' AND d.preprocess_version=$3
         WHERE prior.asset=$1 AND prior.input_checksum=$2 AND prior.result?'score' ON CONFLICT DO NOTHING`,
       [asset, checksum, lock.preprocessingVersion]);

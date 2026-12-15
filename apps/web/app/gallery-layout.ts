@@ -1,6 +1,6 @@
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 
-export type GalleryGrouping = "date" | "upload" | "matches" | "book" | "memory" | "place";
+export type GalleryGrouping = "date" | "upload" | "matches" | "book" | "memory" | "place" | "all";
 
 export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date",
   books: { id: string; title: string }[] = [], bookFilter?: string) {
@@ -17,7 +17,7 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
       : grouping === "memory" ? (photo.memories ?? []).filter(({ project }) => !bookFilter || bookFilter === project)
       : grouping === "place" && photo.placeGroup ? [{ id: photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
     if (memberships.length) return memberships.map(({ id, title }) => { labels.set(id, title); return id; });
-    return [grouping === "matches" ? "matches" : grouping === "date" ? photo.day ?? "unknown"
+    return [grouping === "matches" || grouping === "all" ? grouping : grouping === "date" ? photo.day ?? "unknown"
       : grouping === "upload" ? photo.upload?.id ?? "unknown-upload" : "unassigned"];
   }
   const groups = [...Map.groupBy(photos.flatMap((photo) => keys(photo).map((key) => ({ key, photo }))), ({ key }) => key)]
