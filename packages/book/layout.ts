@@ -1,5 +1,6 @@
 import { localMap, mapWater, regionalMap, type MapRegion } from "./regional-map";
 import { BookError } from "../contracts";
+import { distanceKm } from "../clustering";
 import { lineMetrics, measure } from "./fonts";
 import { bookFormats, type BookDimensions, type BookSize } from "./formats";
 import { ACCENTS, INK, PAPER, STYLE, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
@@ -201,7 +202,7 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
   if (!first) return undefined;
   const place = story.location || story.places?.find(({ name }) => name)?.name || "";
-  const content = [...new Set([story.chapter, story.dates, place].filter(Boolean))].join(" · ");
+  const content = [...new Set([story.chapter, story.dates, story.captionTitle, place].filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
@@ -303,6 +304,28 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   return pages;
 }
 
+// Distant, disconnected stops stay in the directory. A balanced multi-region
+// trip still uses a map of all its stops.
+function mainMapStops<T extends { latitude: number; longitude: number }>(stops: T[]) {
+  if (stops.length < 4) return new Set(stops);
+  const remaining = new Set(stops);
+  const groups: T[][] = [];
+  for (const stop of stops) {
+    if (!remaining.delete(stop)) continue;
+    const group = [stop];
+    for (const member of group) {
+      for (const candidate of remaining) {
+        if (distanceKm(member, candidate) > 1400) continue;
+        remaining.delete(candidate);
+        group.push(candidate);
+      }
+    }
+    groups.push(group);
+  }
+  const largest = groups.sort((a, b) => b.length - a.length)[0];
+  return new Set(largest.length / stops.length >= .75 ? largest : stops);
+}
+
 function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimensions, firstSide: Page["side"]): Page[] {
   const left = blank(2, "Memory map", memoryPaper(3));
   const { width, height } = dimensions;
@@ -341,7 +364,9 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const places = [...byPlace.values()];
   for (const { name } of places) if (name) namedWithoutPin.delete(placeKey(name));
   const entries = [...places, ...namedWithoutPin.values()];
-  const map = regionalMap(places, panel, regions);
+  const mainStops = mainMapStops(places);
+  const map = regionalMap([...mainStops], panel, regions);
+  const outside = places.length - mainStops.size;
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
   left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "title",
     text: measure(mapTitle, 15, "title") > panel.w ? ellipsise(mapTitle, panel.w, 15, "title") : mapTitle });
@@ -354,6 +379,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
     const markers: { x: number; y: number }[] = [];
     const spacing = radius * 2 + 3;
     for (const [index, place] of places.entries()) {
+      if (!mainStops.has(place)) continue;
       const anchor = map.project(place);
       if (!anchor) continue;
       const [x, y] = anchor;
@@ -384,6 +410,8 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
     for (const [index, line] of lines(map.attribution, panel.w, 8, "body").entries()) {
       left.text.push({ x: panel.x, y: panel.y + panel.h + 13 + index * 9, size: 8, font: "body", text: line });
     }
+    if (outside) left.text.push({ x: panel.x, y: panel.y + panel.h + 24, size: 8, font: "body",
+      text: outside === 1 ? "1 distant stop in the directory" : `${outside} distant stops in the directory` });
   } else {
     left.text.push({ x: panel.x, y: panel.y + 15, size: 11, font: "body", text: "There are no saved map locations yet." });
   }
@@ -421,8 +449,9 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
         const text = lineIndex === 1 && wrapped.length > 2 ? ellipsise(line, textWidth, 10, "body") : line;
         right.text.push({ x: textX, y: y + 10 + lineIndex * 11, size: 10, font: "body", text });
       }
-      if (place.photos > 0 || !pinned) right.text.push({ x: textX, y: y + 11 + Math.min(2, wrapped.length) * 11, size: 8, font: "body",
-        text: pinned ? place.photos + (place.photos === 1 ? " photo" : " photos") : "No map pin" });
+      const detail = !pinned ? "No map pin" : !mainStops.has(place) ? "Outside main map"
+        : place.photos ? place.photos + (place.photos === 1 ? " photo" : " photos") : "";
+      if (detail) right.text.push({ x: textX, y: y + 11 + Math.min(2, wrapped.length) * 11, size: 8, font: "body", text: detail });
     }
     const missing = stories.length - mappedMemories.size;
     if (!start && missing) right.text.push({ x: margin.x, y: height - margin.edge, size: 9, font: "body",

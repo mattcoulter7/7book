@@ -71,7 +71,7 @@ async function handle(request: Request, { params }: Context) {
     }
     if (upload.length) {
       const result = await pool.query(`SELECT 1 FROM upload_session WHERE id=$1 AND project=$2 AND owner=$3
-        AND state IN ('transferring','uploaded')`, [upload[0], project, user.id]);
+        AND (state IN ('transferring','uploaded') OR $4 AND state='staged')`, [upload[0], project, user.id, request.method === "HEAD"]);
       if (!result.rowCount) throw new BookError("TRANSFER_NOT_FOUND", "Transfer not found.", 404);
     }
     if (creation && (!/^[1-9]\d*$/.test(request.headers.get("upload-length") ?? "") ||

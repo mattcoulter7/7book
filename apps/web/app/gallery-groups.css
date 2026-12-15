@@ -28,3 +28,17 @@
   display: block;
   font-size: .75rem;
 }
+.gallery-review-upload {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .4rem 1rem;
+  margin: .6rem 0;
+  padding: .65rem .85rem;
+  background: var(--paper, #fdf8ef);
+  border: 1px solid var(--line, #ded3c4);
+  border-radius: .6rem;
+}
+.gallery-review-upload > div { min-width: 0; overflow-wrap: anywhere; }
+.gallery-review-upload time { display: block; font-size: .8rem; }

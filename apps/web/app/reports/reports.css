@@ -1,0 +1,25 @@
+.reports-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.reports-page > * { min-width: 0; }
+.report-review, .report-rates { overflow-wrap: anywhere; }
+.report-review > .photo-actions { align-items: center; }
+.report-rates form { align-items: flex-end; }
+.report-rates label { display: grid; gap: .35rem; }
+.report-rates input { width: 8rem; }
+.report-uploads { padding: 0; list-style: none; }
+.report-uploads li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .35rem 1rem; padding: .75rem 0; }
+.report-uploads li + li { border-top: 1px solid var(--line, #ddd2c1); }
+.report-uploads span { min-width: 0; overflow-wrap: anywhere; }
+.report-uploads time { display: block; font-size: .85rem; }
+.usage-chart { margin: 1rem 0; }
+.usage-chart figcaption { font-weight: 700; }
+.usage-chart > div:last-child { display: flex; justify-content: space-between; font-size: .8rem; }
+.usage-bars { display: flex; align-items: flex-end; gap: 2px; height: 5rem; border-bottom: 1px solid currentColor; }
+.usage-bars span { flex: 1; min-width: 0; background: #fb795f; border-radius: 3px 3px 0 0; }
+.usage-table { border-collapse: collapse; width: 100%; text-align: left; }
+.usage-table :is(td,th) { padding: .4rem .25rem; border-bottom: 1px solid var(--line, #ddd2c1); }
+.usage-table-cost { display: block; }
+@media (max-width: 420px) {
+  .usage-table { font-size: .8rem; }
+  .usage-table :is(td,th) { padding-inline: .18rem; }
+}
+.reports-page nav [aria-current=page] { font-weight: 700; text-decoration: underline; }

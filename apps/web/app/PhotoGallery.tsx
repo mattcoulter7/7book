@@ -25,7 +25,6 @@ const stageText = { done: "Ready", running: "In progress", pending: "Waiting", f
   retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Will try again", canceled: "Canceled" };
 export const photoDragType = "application/x-7book-photos";
 const formatDate = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
-const formatUpload = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const dayLabel = (day: string | null) => day ? formatDate.format(new Date(day + "T12:00:00Z")) : "Date unknown";
 
 export async function libraryMutation(data: unknown) {
@@ -35,17 +34,22 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
   initialDay?: string; initialMap?: PhotoMapTarget;
   assign?: (assets: string[]) => Promise<boolean>;
   onPhotoDrag?: (dragging: { ids: string[]; lead: string } | null) => void;
   consumed?: string[];
   headerAction?: ReactNode;
+  uploadTimezone?: string;
 }) {
+  const formatUpload = useMemo(() => new Intl.DateTimeFormat("en-AU", {
+    dateStyle: "medium", timeStyle: "short", timeZone: uploadTimezone ?? "UTC",
+  }), [uploadTimezone]);
   const [gallery, setGallery] = useState(initial);
   const [selection, setSelection] = useState(emptySelection);
   const [filter, setFilter] = useState("all");
+  const [sort, setSort] = useState("default");
   const [groupBy, setGroupBy] = useState<GalleryGrouping | null>(null);
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [mapTarget, setMapTarget] = useState(initialMap);
@@ -171,13 +175,22 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       || filter === "missing-date" && photo.needsDate
       || filter === "missing-place" && (photo.missingPlaceName ?? photo.needsPlace)
       || filter === "missing-coordinates" && (photo.missingCoordinates ?? photo.needsPlace)
+      || filter === "assessed" && photo.score != null || filter === "unassessed" && photo.score == null
+      || filter === "picked" && photo.keeper
       || filter === "in-book" && photo.projects.length > 0
       || filter === "outside-books" && photo.projects.length === 0
       || filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state))
       || filter === "standouts" && (photo.score ?? 0) >= 80));
-    return matches?.visual && ranks ? found.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!) : found;
-  }, [searchPhotos, matches, day, membership, filter, allSelected]);
-  const hasUploads = (!project || reuse) && gallery.photos.some((photo) => photo.upload);
+    return found.sort((a, b) => {
+      if (sort === "fewest-people") return (a.peopleCount ?? 501) - (b.peopleCount ?? 501);
+      if (sort === "most-people") return (b.peopleCount ?? -1) - (a.peopleCount ?? -1);
+      if (sort === "highest-score") return (b.score ?? -1) - (a.score ?? -1);
+      if (sort === "lowest-score") return (a.score ?? 101) - (b.score ?? 101);
+      return matches?.visual && ranks ? ranks.get(a.id)! - ranks.get(b.id)! : 0;
+    });
+  }, [searchPhotos, matches, day, membership, filter, allSelected, sort]);
+  const uploadReviews = gallery.uploadReviews ?? [];
+  const hasUploads = (!project || reuse) && (uploadReviews.length > 0 || gallery.photos.some((photo) => photo.upload));
   const grouping = matches?.visual ? "matches" : groupBy === "upload" && !hasUploads ? "date"
     : groupBy ?? (hasUploads && !project ? "upload" : "date");
   const geographic = useMemo(() => {
@@ -317,11 +330,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <div className="photo-actions">
-        {gallery.total > 0 && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+        {(gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
           onChange={(event) => setGroupBy(event.target.value as GalleryGrouping)}>
           {hasUploads && <option value="upload">Upload batch</option>}<option value="date">Capture date</option>
           {!reuse && <>{!project && <option value="book">Photo book</option>}
-            <option value="place">Place</option><option value="memory">Memory</option></>}
+            <option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
         </select>}
         <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><ListFilter size={18} /></button>
         {headerAction}
@@ -334,8 +347,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
         <option value="missing-date">Missing capture date</option><option value="missing-place">Missing place name</option>
         <option value="missing-coordinates">Missing map coordinates</option>
+        <option value="assessed">Has an assessment</option><option value="unassessed">No assessment</option><option value="picked">Top picks</option>
         {!project && <><option value="in-book">In a photo book</option><option value="outside-books">Outside every photo book</option></>}
         <option value="selected">My current selection</option><option value="unpicked">Not in a spread</option><option value="standouts">Standouts</option>
+      </select></label>
+      <label>Sort <select aria-label="Sort photos" value={sort} onChange={(event) => {
+        setSort(event.target.value);
+        if (!reuse) setGroupBy(event.target.value === "default" ? null : "all");
+      }}>
+        <option value="default">Default order</option>
+        <option value="fewest-people">Fewest people</option><option value="most-people">Most people</option>
+        <option value="highest-score">Highest assessment score</option><option value="lowest-score">Lowest assessment score</option>
       </select></label>
       <label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
       {!project && books.length > 0 && <label>Book <select value={membership} onChange={(event) => setMembership(event.target.value)}>
@@ -364,11 +386,19 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     </div>
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
+    {grouping === "upload" && uploadReviews.filter((entry) => entry.pending || entry.preparing
+      || !gallery.photos.some((photo) => photo.upload?.id === entry.id)).map((entry) =>
+      <div key={entry.id} className="gallery-review-upload">
+        <div><strong>{entry.name}</strong><time dateTime={new Date(entry.created_at).toISOString()}>{formatUpload.format(new Date(entry.created_at))}</time></div>
+        <Link href={"/reports?batch=" + entry.id}>{entry.preparing ? "Checking files" : entry.pending ? "Review processing" : "Upload details"}</Link>
+      </div>)}
+    {grouping !== "upload" && uploadReviews.some(({ pending, preparing }) => pending || preparing) &&
+      <p><button className="quiet" type="button" onClick={() => setGroupBy("upload")}>Show uploads awaiting review</button></p>}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;
         const uploadedAt = upload ? formatUpload.format(new Date(upload.at)) : null;
-        const label = grouping === "matches" ? "Visual matches" : grouping === "date" ? dayLabel(group.day) : upload
+        const label = grouping === "all" ? "All matching photos" : grouping === "matches" ? "Visual matches" : grouping === "date" ? dayLabel(group.day) : upload
           ? upload.archiveNames.join(", ") || "Upload"
           : group.label || (grouping === "book" ? "Outside every photo book" : grouping === "memory" ? "No memory"
             : grouping === "place" ? "No place name" : "No recorded upload batch");
@@ -398,6 +428,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
             {grouping !== "upload" ? <h3>{label}</h3> : <div className="gallery-upload-heading">
               <h3 title={groupLabel}>{label}</h3>
               {upload && <time dateTime={upload.at}>{uploadedAt}</time>}
+              {upload?.approved &&
+                <Link href={"/reports?batch=" + upload.id}>Upload details</Link>}
             </div>}
           </div>
           {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={{ height }}>
@@ -530,7 +562,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       }}><label>Capture day<input name="day" type="date" required /></label>
         <label>End day (optional)<input name="end" type="date" /></label>
         <button disabled={busy}>Save dates</button></form>}
-      {action === "place" && <PlacePicker save={(value) => void apply("correct", { fields: {
+      {action === "place" && <PlacePicker focusSearch save={(value) => void apply("correct", { fields: {
         placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null,
       } })} />}
       {actionError && <p role="alert">{actionError}</p>}
@@ -549,6 +581,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       score={selectedPhoto.score} date={selectedPhoto.day} place={selectedPhoto.place} project={reuse ? undefined : project} initialPanel={reviewing ? "info" : undefined}
       label="Photo" close={closeInspector}
       onCorrection={(change) => { setUndo({ op: "undoCorrection", change }); setNotice("Photo details saved."); }}
+      onRemoved={(change) => {
+        setUndo(change ? { op: "undoTrash", change } : null);
+        setNotice(change ? "Photo deleted from your library." : "Photo removed from the book.");
+        void refresh();
+      }}
       previous={inspectedIndex > 0 ? () => openPhoto(visibleIds[inspectedIndex - 1]) : undefined}
       next={inspectedIndex >= 0 && inspectedIndex < visibleIds.length - 1 ? () => openPhoto(visibleIds[inspectedIndex + 1]) : undefined}
       progress={<ul className="activity-list">{selectedPhoto.steps.map((step) => <li key={step.label}>{step.label} · {stageText[step.state]}</li>)}</ul>}

@@ -133,7 +133,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   useEffect(() => {
     if (!card || card.change.kind !== "place") return;
     const { lookup, value } = card.change;
-    if (!lookup && (value.placeLabel || !value.googlePlaceId && (value.latitude === undefined || value.longitude === undefined))) return;
+    if (!lookup && (value.placeLabel || !value.googlePlaceId)) return;
     let active = true;
     void (async () => {
       const { googleMapsKey, googlePlaceOptions, googlePlaceLabel } = await import("../../google-place-map");
@@ -316,7 +316,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
               ? <button type="button" onClick={(event) => open(card.asset, event.currentTarget, "place")}>Pick a place</button>
               : <button type="button" onClick={(event) => open(card.asset, event.currentTarget)}>Open photo</button>
             : (!lookup || option?.id) && <button type="button" disabled={busy} onClick={() => void advance("apply")}>Apply suggestion</button>}
-          {lookup && matched?.unavailable && <button type="button" className="quiet" disabled={busy}
+          {lookup && matched && !option && <button type="button" className="quiet" disabled={busy}
             onClick={(event) => open(card.asset, event.currentTarget, "place")}>Pick a place</button>}
           {card.change.kind !== "exception" && !matched?.unavailable && <button type="button" className="quiet" disabled={busy || Boolean(lookup && !matched)}
             onClick={() => {
@@ -418,6 +418,7 @@ function ReplacementPhoto({ card, library, project, revision, onReplace }: {
       }} />
     {transfer && candidate?.state !== "ready" && <small role="status">{upload?.failed || candidate?.state === "failed"
       ? "This upload could not finish. Choose a photo and try again."
+      : candidate?.batch ? <Link href={"/reports?batch=" + candidate.batch}>Review processing for the new photo</Link>
       : upload ? "Uploading the new photo…" : "Waiting for the new photo to be prepared…"}</small>}
     {candidate?.state === "ready" && <div className="photo-actions">
       <img className="review-evidence" src={`/api/photos/${candidate.id}/thumbnail`} alt="Replacement photo" />

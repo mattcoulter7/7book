@@ -538,12 +538,12 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
     }
   }
   await page.setViewportSize(widths(1440));
-  const collapse = section.getByRole("button", { name: "Collapse Trip to Bellarine Peninsula" });
+  const collapse = section.getByRole("button", { name: "Collapse Bellarine Peninsula" });
   await collapse.focus();
   await page.keyboard.press("Enter");
   assert.deepEqual(await tripCards(), []);
   await visit(page, path);
-  await section.getByRole("button", { name: "Expand Trip to Bellarine Peninsula" }).click();
+  await section.getByRole("button", { name: "Expand Bellarine Peninsula" }).click();
   assert.deepEqual(await tripCards(), [first, second]);
 
   await memory(page, first).getByRole("button", { name: /Reorder/ }).focus();
@@ -556,10 +556,10 @@ async function verifyTimeline(page: Page, fixture: Awaited<ReturnType<typeof see
   await visit(page, path);
   assert.deepEqual(await tripCards(), [second, first]);
 
-  await section.getByRole("heading", { name: "Trip to Bellarine Peninsula", exact: true }).waitFor();
+  await section.getByRole("heading", { name: "Bellarine Peninsula", exact: true }).waitFor();
   await section.getByText("Places in this trip", { exact: true }).click();
   await section.getByText("Coast Jetty \u00b7 11 photos", { exact: true }).waitFor();
-  assert.equal(await section.getByRole("button", { name: /Edit trip title/ }).count(), 0);
+  assert.equal(await section.getByRole("button", { name: /Edit trip name/ }).count(), 1);
 
   await memory(page, third).getByRole("button", { name: /Reorder/ }).focus();
   await page.keyboard.press("Space");

@@ -1,4 +1,5 @@
 import { importLibrary, setOptions } from "@googlemaps/js-api-loader";
+import { isAddressLabel } from "@7book/contracts/place-label";
 
 export type Point = { latitude: number; longitude: number };
 type MapPhoto = Point & { id: string; label: string };
@@ -39,6 +40,8 @@ export function googleMapsKey() {
 
 export type PlaceOption = { id: string; label: string; address: string; point: Point };
 const pendingLookups = new Map<string, Promise<PlaceOption[]>>();
+const genericPlaceTypes = new Set(["street_address", "route", "premise", "subpremise", "plus_code", "intersection", "locality",
+  "political", "postal_code", "neighborhood", "country", "geocode"]);
 
 async function reversePlaces(position: Point): Promise<PlaceOption[]> {
   const { Geocoder } = await importLibrary("geocoding");
@@ -54,27 +57,27 @@ export function googlePlaceOptions(key: string, { text, near, atPin }: { text?: 
   const current = pendingLookups.get(lookup);
   if (current) return current;
   const value = (async () => {
-    const option = (place: google.maps.places.Place): PlaceOption[] => place.id && place.displayName && place.location
-      ? [{ id: place.id, label: place.displayName, address: place.formattedAddress ?? "", point: point(place.location) }] : [];
+    const fields = ["id", "displayName", "formattedAddress", "location", "types", "primaryType"];
+    const option = (place: google.maps.places.Place): PlaceOption[] => {
+      if (!place.id || !place.displayName || !place.location || isAddressLabel(place.displayName, place.formattedAddress)
+        || place.primaryType && genericPlaceTypes.has(place.primaryType)
+        || !place.types?.some((type) => type === "establishment" || type === "point_of_interest")) return [];
+      return [{ id: place.id, label: place.displayName, address: place.formattedAddress ?? "", point: point(place.location) }];
+    };
     if (text) {
       const { Place } = await importLibrary("places");
-      const { places } = await Place.searchByText({ textQuery: text, maxResultCount: 6, fields: ["id", "displayName", "formattedAddress", "location"],
+      const { places } = await Place.searchByText({ textQuery: text, maxResultCount: 6, fields,
         locationBias: near ? { center: coordinate(near), radius: atPin ? 1_000 : 25_000 } : undefined });
       const matches = places.flatMap(option);
       if (matches.length || !atPin) return matches;
     }
     if (!near) return [];
     if (!atPin) return reversePlaces(near);
-    const [address, nearby] = await Promise.allSettled([reversePlaces(near), (async () => {
-      const { Place, SearchNearbyRankPreference } = await importLibrary("places");
-      const { places } = await Place.searchNearby({ fields: ["id", "displayName", "formattedAddress", "location"],
-        locationRestriction: { center: coordinate(near), radius: 30 }, rankPreference: SearchNearbyRankPreference.DISTANCE,
-        maxResultCount: 5 });
-      return places.flatMap(option);
-    })()]);
-    if (address.status === "rejected" && nearby.status === "rejected") throw address.reason;
-    const options = [...(nearby.status === "fulfilled" ? nearby.value : []), ...(address.status === "fulfilled" ? address.value : [])];
-    return [...new Map(options.map((place) => [place.id, place])).values()];
+    const { Place, SearchNearbyRankPreference } = await importLibrary("places");
+    const { places } = await Place.searchNearby({ fields,
+      locationRestriction: { center: coordinate(near), radius: 35 }, rankPreference: SearchNearbyRankPreference.DISTANCE,
+      maxResultCount: 8 });
+    return places.flatMap(option);
   })().finally(() => pendingLookups.delete(lookup));
   pendingLookups.set(lookup, value);
   return value;

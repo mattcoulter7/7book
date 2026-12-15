@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { stat } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,21 +16,25 @@ import type { Scene } from "../../packages/book/types";
 
 type Job = { id: string; owner: string; snapshot: string; lease_token: string; attempt: number };
 type FrozenScene = Scene & { fontHashes: Record<string, string>; preprocessVersion: number;
+  pdfLimitBytes?: number | null;
   photoTransforms?: Record<string, import("@7book/contracts/photo-edit").PhotoTransform> };
 const stop = new AbortController();
 process.once("SIGINT", () => stop.abort());
 process.once("SIGTERM", () => stop.abort());
 
-async function rendererScript(directory: string, chunks: string[], scene: Scene) {
+class PdfLimitExceeded extends Error {}
+
+async function rendererScript(directory: string, chunks: string[], scene: FrozenScene) {
   const sheet = chromiumSheet(scene);
   await new Promise<void>((resolve, reject) => {
     const child = spawn(process.env.PYTHON_BIN ?? "python", ["apps/renderer/pages.py", directory, ...chunks], {
       stdio: "inherit", env: { ...process.env, SEVEN_PDF_FIRST_SIDE: scene.pages[0].side,
         SEVEN_PDF_WIDTH: String(scene.width), SEVEN_PDF_HEIGHT: String(scene.height), SEVEN_PDF_PAGES: String(scene.pages.length),
-        SEVEN_PDF_SHEET_WIDTH: String(sheet.width), SEVEN_PDF_SHEET_HEIGHT: String(sheet.height) },
+        SEVEN_PDF_SHEET_WIDTH: String(sheet.width), SEVEN_PDF_SHEET_HEIGHT: String(sheet.height),
+        SEVEN_PDF_LIMIT_BYTES: String(scene.pdfLimitBytes ?? 0) },
     });
     child.once("error", reject);
-    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("Page export failed")));
+    child.once("exit", (code) => code === 0 ? resolve() : reject(code === 20 ? new PdfLimitExceeded() : new Error("Page export failed")));
   });
 }
 
@@ -111,21 +116,26 @@ async function render(job: Job) {
       } finally { await browser.close(); }
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
     await rendererScript(temp.path, chunks, scene);
+    const pdfBytes = (await stat(join(temp.path, "book.pdf"))).size;
+    if (scene.pdfLimitBytes && pdfBytes > scene.pdfLimitBytes) throw new PdfLimitExceeded();
     await transaction(async (tx) => {
       const { rowCount } = await tx.query("SELECT 1 FROM export_job WHERE id=$1 AND state='running' AND lease_token=$2 FOR UPDATE", [job.id, job.lease_token]);
       if (!rowCount) return;
       await temp!.publish(target);
       published = true;
       await tx.query(`UPDATE export_job SET state='done',artifact=$2,lease_token=NULL,lease_until=NULL WHERE id=$1`,
-        [job.id, { key: target, pages: scene.pages.length, pageImages: true, completedAt: new Date().toISOString() }]);
+        [job.id, { key: target, pages: scene.pages.length, pageImages: true, pdfBytes, completedAt: new Date().toISOString() }]);
       if (hosted) await notify(tx, job.owner, "book_ready", "export-ready:" + job.id);
     });
   } catch (error) {
     console.warn("Export attempt failed", error instanceof Error ? error.message : "Error");
     await transaction(async (tx) => {
-      const { rows: [result] } = await tx.query<{ state: string }>(`UPDATE export_job SET state=CASE WHEN attempt<3 THEN 'pending' ELSE 'failed' END,
-        issue='The book could not render. Try again or contact support.',
-        lease_until=now()+interval '30 seconds',lease_token=NULL WHERE id=$1 AND lease_token=$2 RETURNING state`, [job.id, job.lease_token]);
+      const cap = error instanceof PdfLimitExceeded;
+      const { rows: [result] } = await tx.query<{ state: string }>(`UPDATE export_job SET state=CASE WHEN attempt<3 AND NOT $3 THEN 'pending' ELSE 'failed' END,
+        issue=$4, lease_until=now()+interval '30 seconds',lease_token=NULL WHERE id=$1 AND lease_token=$2 RETURNING state`, [
+        job.id, job.lease_token, cap, cap ? "The PDF could not fit the size limit. Choose a higher limit and make a new export."
+          : "The book could not render. Try again or contact support.",
+      ]);
       if (hosted && result?.state === "failed") await notify(tx, job.owner, "book_export_failed", "export-failed:" + job.id);
     });
   } finally {

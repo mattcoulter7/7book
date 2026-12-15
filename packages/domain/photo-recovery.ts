@@ -14,7 +14,7 @@ export async function recoverPhotoProcessing() {
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$1
     WHERE t.state='failed' AND t.error IN ('7book could not prepare this photo. Try again.','This work needs attention.','The work could not finish.')
     AND (
-      (t.kind='complete' AND u.state='transferring' AND u.created_at>now()-interval '7 days')
+      (t.kind='complete' AND u.state='transferring' AND (u.approval IS NOT NULL OR u.created_at>now()-interval '7 days'))
       OR (a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND (
         (t.kind='prepare' AND a.state IN ('queued','failed') AND t.input_key=a.id::text||':'||$1::int::text
           AND a.issue IS DISTINCT FROM 'This file could not be opened as a supported still photo.')

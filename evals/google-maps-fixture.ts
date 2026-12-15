@@ -113,14 +113,20 @@ class Place {
   static async searchNearby(input) {
     window.googleNearbyRequest = input;
     const second = ${JSON.stringify(secondPlace)};
-    return { places: [{ id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot },
-      ...(second ? [{ id: 'fixture-nearby', displayName: second, formattedAddress: '26 Fixture Walk', location: spot }] : [])] };
+    return { places: [{ id: 'fixture-address', displayName: '24 Fixture Walk', formattedAddress: '24 Fixture Walk, Fixture Bay',
+        location: spot, types: ['street_address'], primaryType: 'street_address' },
+      { id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot,
+        types: ['cafe', 'point_of_interest', 'establishment'], primaryType: 'cafe' },
+      ...(second ? [{ id: 'fixture-nearby', displayName: second, formattedAddress: '26 Fixture Walk', location: spot,
+        types: ['bakery', 'point_of_interest', 'establishment'], primaryType: 'bakery' }] : [])] };
   }
   static async searchByText(input) {
     window.googlePlaceQuery = input;
     return { places: [
-      ...(input.textQuery === 'Nimbo' ? [{ id: 'fixture-nimbo', displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot }] : []),
-      { id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot, attributions: [] }] };
+      ...(input.textQuery === 'Nimbo' ? [{ id: 'fixture-nimbo', displayName: 'Nimbo Melbourne', formattedAddress: '14 Fixture Walk', location: spot,
+        types: ['store', 'point_of_interest', 'establishment'], primaryType: 'store' }] : []),
+      { id: 'fixture-cafe', displayName: ${JSON.stringify(place)}, formattedAddress: '24 Fixture Walk', location: spot, attributions: [],
+        types: ['cafe', 'point_of_interest', 'establishment'], primaryType: 'cafe' }] };
   }
 }
 class Geocoder {

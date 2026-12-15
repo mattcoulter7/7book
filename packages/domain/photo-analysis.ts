@@ -12,6 +12,7 @@ import { queueAnalysis } from "./analysis-queue";
 import { lockOriginal } from "./asset-lifecycle";
 import { queueGrouping } from "./memory-grouping";
 import { rotationSuggestion } from "@7book/contracts/photo-edit";
+import { assessmentModel, recordAssessment } from "./assessment-cost";
 
 export { queueAnalysis } from "./analysis-queue";
 
@@ -25,11 +26,14 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
   const legacy = stage === "vision" && task.input_key.includes(":" + legacyEditorialVersion + ":");
   const kind = legacy ? legacyRubric : rubric;
   const modelVersion = legacy ? legacyEditorialVersion : editorialVersion;
-  const { rows: [file] } = await pool.query<{ storage_key: string; cached: boolean }>(`SELECT d.storage_key,
+  const { rows: [file] } = await pool.query<{ storage_key: string; cached: boolean; owner: string;
+    approval: string | null; approved_model: string | null; previously_assessed: boolean }>(`SELECT d.storage_key,a.owner,
+    a.assessment_approval AS approval,b.quote->>'model' AS approved_model,
+    EXISTS (SELECT 1 FROM asset_analysis WHERE asset=a.id AND result ? 'score') AS previously_assessed,
     CASE WHEN $4='vision' THEN EXISTS (SELECT 1 FROM asset_analysis WHERE asset=a.id AND kind=$5 AND version=$6 AND input_checksum=d.checksum)
     ELSE EXISTS (SELECT 1 FROM asset_embedding WHERE asset=a.id AND space=$7 AND preprocess_version=$3 AND input_checksum=d.checksum)
     END AS cached
-    FROM asset_derivative d JOIN asset a ON a.id=d.asset
+    FROM asset_derivative d JOIN asset a ON a.id=d.asset LEFT JOIN import_approval b ON b.id=a.assessment_approval
     WHERE a.id=$1 AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND d.purpose='analysis' AND d.checksum=$2 AND d.preprocess_version=$3`,
   [asset, checksum, lock.preprocessingVersion, stage, kind, modelVersion, embeddingSpace]);
   if (!file || file.cached && !reassess) return transaction(async (tx) => {
@@ -38,6 +42,14 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
     else if (!reassess) await failHostedAnalysis(tx, asset, checksum);
     await finishIngestionTask(tx, task);
   });
+  if (stage === "vision" && !reassess && file.approval && file.approved_model !== (hosted ? null : assessmentModel)) {
+    return transaction(async (tx) => {
+      if (!await lockIngestionTask(tx, task)) return;
+      await tx.query("UPDATE asset SET awaiting_assessment_approval=true WHERE id=$1 AND assessment_approval=$2", [asset, file.approval]);
+      await tx.query(`UPDATE processing_task SET state='canceled',finished_at=now(),lease_token=NULL,lease_until=NULL,
+        error='Assessment needs approval' WHERE id=$1`, [task.id]);
+    });
+  }
   if (hosted) {
     const admission = legacy ? "ineligible" : await beginHostedAnalysis(task, asset, checksum, reassess);
     if (admission === "paused") return releaseIngestionTask(task, 300, false);
@@ -72,7 +84,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       await finishIngestionTask(tx, task);
     });
   } else {
-    const { assessment, elapsedMs } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
+    const { assessment, elapsedMs, usage } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
       if (error instanceof z.ZodError) throw new Error("Photo assessment returned incomplete data.");
       throw error;
     });
@@ -82,6 +94,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (asset,kind,version,input_checksum) DO UPDATE
         SET result=excluded.result,elapsed_ms=excluded.elapsed_ms,created_at=now() WHERE $7`,
       [asset, kind, modelVersion, checksum, assessment, elapsedMs, Boolean(reassess)]);
+      await recordAssessment(tx, asset, file.owner, Boolean(reassess) || file.previously_assessed, usage, !reassess);
       const rotation = rotationSuggestion.safeParse("rotation" in assessment ? assessment.rotation : undefined);
       if (rotation.success && rotation.data.confidence >= .85) {
         await tx.query(`INSERT INTO processing_task(kind,input_key,payload,owner)

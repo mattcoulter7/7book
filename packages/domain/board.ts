@@ -8,21 +8,24 @@ import { lockProject, movePhotos, touchBook } from "./memories";
 import { applyRegroup, newMemory, newTrip, planRegroup } from "./memory-grouping";
 import type { Grouping, TripSource } from "@7book/clustering/memory-tree";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
-import { memoryEvidence, memoryOrder, orderMemories, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
+import { memoryEvidence, memoryOrder, orderMemories, rememberedName, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
 
-export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean; score?: number | null };
+export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean;
+  score?: number | null; preferred?: boolean };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
   included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null;
   destinations?: Destination[];
+  titleManual?: boolean;
+  captionTitle?: string;
   trip?: { id: string; title: string; source: TripSource; destinations?: Destination[]; namedByPlace?: boolean } | null;
   grouping?: Grouping | null; pick_count?: number };
 
 async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
-    & { trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
+    & { title_manual: boolean; trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
+    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,m.title_manual,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
       AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);
@@ -39,7 +42,7 @@ export async function readBoard(actor: string, project: string, editor = false):
   if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const memories = await orderedBoardMemories(tx, project, record.memory_order);
   const { rows } = await tx.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
-    s.position,coalesce(s.pinned,false) AS pinned, rating.score
+    s.position,coalesce(s.pinned,false) AS pinned, ma.stack_preferred_at IS NOT NULL AS preferred, rating.score
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
     LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=a.id
@@ -47,9 +50,10 @@ export async function readBoard(actor: string, project: string, editor = false):
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
   const byMemory = Map.groupBy(rows, (row) => row.memory);
   return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
-    memories: memories.map(({ memory: { id, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
+    memories: memories.map(({ memory: { id, title, title_manual, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
       day, location, place, destinations, inferred, distance, tripName, tripDestinations }) =>
-      ({ id, title: location || day || "Undated memory", hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations,
+      ({ id, title: (title_manual ? title : location || rememberedName(title)) || day || "Undated memory", titleManual: title_manual,
+        captionTitle: title_manual ? title : rememberedName(title), hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations,
         trip: trip && trip_title && trip_source ? { id: trip, title: trip_title_confirmed ? trip_title : tripName ?? "Photo trip",
           namedByPlace: Boolean(trip_title_confirmed || tripName),
           source: tripName ? "place" : trip_source, destinations: tripDestinations } : null, photos: byMemory.get(id) ?? [] })),
@@ -69,7 +73,8 @@ export const boardAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("sort"), revision, request: id, order: memoryOrder }),
   z.object({ op: z.literal("regroupPreview"), revision }),
   z.object({ op: z.literal("regroup"), revision, planKey: z.string().regex(/^[a-f0-9]{64}$/u) }),
-  z.object({ op: z.literal("renameTrip"), revision, request: id, trip: id, title: z.string().trim().min(1).max(100) }),
+  z.object({ op: z.literal("renameTrip"), revision, request: id, trip: id, title: z.string().trim().min(1).max(100),
+    previous: z.string().max(100).optional() }),
   z.object({ op: z.literal("reparent"), revision, request: id, memory: id, trip: z.union([id, z.literal("new")]).nullable() }),
   z.object({ op: z.literal("undo"), change: id }),
 ]);
@@ -98,8 +103,15 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       return { revision: current.revision + 1, message: "Automatic memories regrouped." };
     }
     if (action.op === "renameTrip" || action.op === "reparent") {
-      if (current.revision !== action.revision) throw new BookError("BOARD_CHANGED", "The timeline changed. Try again on the refreshed timeline.", 409);
+      if (current.revision !== action.revision && (action.op === "reparent" || action.previous === undefined))
+        throw new BookError("BOARD_CHANGED", "The timeline changed. Try again on the refreshed timeline.", 409);
       if (action.op === "renameTrip") {
+        const { rows: [trip] } = await tx.query<{ title: string; title_confirmed: boolean }>(
+          "SELECT title,title_confirmed FROM memory_trip WHERE id=$1 AND project=$2", [action.trip, project]);
+        if (!trip) throw new BookError("TRIP_NOT_FOUND", "That trip is unavailable.", 404);
+        if (action.previous !== undefined && trip.title_confirmed && trip.title !== action.previous && trip.title !== action.title) {
+          return { conflict: true, title: trip.title, revision: current.revision };
+        }
         const updated = await tx.query("UPDATE memory_trip SET title=$3,title_confirmed=true WHERE id=$1 AND project=$2",
           [action.trip, project, action.title]);
         if (!updated.rowCount) throw new BookError("TRIP_NOT_FOUND", "That trip is unavailable.", 404);
@@ -165,6 +177,7 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         await tx.query(`DELETE FROM memory_trip t WHERE project=$1 AND id=ANY($2::uuid[])
           AND NOT EXISTS(SELECT 1 FROM memory WHERE trip=t.id)`, [project, before.venueSplit.trips]);
       }
+      if (before.venueMerge?.length) await tx.query("UPDATE memory SET protected=true WHERE id=ANY($1::uuid[])", [before.venueMerge]);
       if (before.photoPositions?.length) await tx.query(`UPDATE project_asset pa SET board_position=prior.board_position
         FROM jsonb_to_recordset($2::jsonb) prior(asset uuid,board_position int) WHERE pa.project=$1 AND pa.asset=prior.asset`,
       [project, JSON.stringify(before.photoPositions)]);

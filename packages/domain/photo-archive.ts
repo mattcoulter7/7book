@@ -1,6 +1,7 @@
 import { createWriteStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { Transform } from "node:stream";
+import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { crc32 } from "node:zlib";
 import { openPromise, type Entry } from "yauzl";
@@ -28,6 +29,7 @@ function safePackagePath(entry: Entry) {
 
 export async function scanPhotoArchive(path: string, onFile: (input: {
   relative: string; name: string; bytes: number; sidecar: boolean; extract: (destination: string) => Promise<void>;
+  digest: () => Promise<string>;
 }) => Promise<void>, signal: AbortSignal) {
   const options = { autoClose: false, lazyEntries: true, strictFileNames: true, validateEntrySizes: true };
   // Inspect the entire directory before extracting entries. Network, disk and queue work happens in the second pass.
@@ -65,7 +67,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
         skipped++;
         continue;
       }
-      await onFile({ relative, name, bytes: entry.uncompressedSize, sidecar, extract: async (destination) => {
+      async function readEntry(output: () => Writable) {
         let checksum = 0;
         const input = await zip.openReadStreamPromise(entry).catch(() => { throw new InvalidPhotoArchive(); });
         const check = new Transform({ transform(chunk: Buffer, _encoding, done) {
@@ -73,14 +75,25 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
           done(null, chunk);
         } });
         try {
-          await pipeline(input, check, createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
+          await pipeline(input, check, output(), { signal });
           if (checksum !== entry.crc32) throw new InvalidPhotoArchive();
         } catch (error) {
-          await rm(destination, { force: true });
           if (signal.aborted || error instanceof Error && ["ENOSPC", "EACCES", "EROFS", "EIO"].includes(String((error as NodeJS.ErrnoException).code)))
             throw error;
           throw new InvalidPhotoArchive();
         }
+      }
+      await onFile({ relative, name, bytes: entry.uncompressedSize, sidecar, extract: async (destination) => {
+        try {
+          await readEntry(() => createWriteStream(destination, { flags: "wx", mode: 0o600 }));
+        } catch (error) {
+          await rm(destination, { force: true });
+          throw error;
+        }
+      }, digest: async () => {
+        const hash = createHash("sha256");
+        await readEntry(() => new Writable({ write(chunk: Buffer, _encoding, done) { hash.update(chunk); done(); } }));
+        return hash.digest("hex");
       } });
     }
   } finally { zip.close(); }

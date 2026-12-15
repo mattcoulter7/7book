@@ -6,6 +6,18 @@
 .photo-search-panel { display: grid; gap: 8px; min-width: 0; }
 .photo-search-entry { display: flex; align-items: center; gap: 6px; }
 .photo-search-entry input { width: 100%; min-width: 0; }
+.photo-search-field { position: relative; flex: 1; min-width: 0; }
+.photo-search-suggestions {
+  position: absolute; z-index: 7; top: 100%; inset-inline: 0; margin: 3px 0 0; padding: 4px;
+  max-height: min(250px, 38dvh); overflow: auto; list-style: none; background: var(--paper);
+  border: 1px solid var(--ink); border-radius: 10px; box-shadow: 2px 3px 0 var(--ink);
+}
+.photo-search-suggestions button {
+  width: 100%; padding: 8px; min-height: 44px; border: 0; border-radius: 6px; background: transparent;
+  text-align: start; color: var(--ink); box-shadow: none; overflow-wrap: anywhere;
+}
+.photo-search-suggestions button:is(:hover, [aria-selected="true"]) { background: var(--lilac); color: var(--ink); }
+.photo-search-suggestions small { margin-inline-end: 5px; }
 .photo-search-entry > svg { flex: none; }
 .photo-search-filters { position: relative; flex: none; }
 .photo-search-filters > summary { display: flex; align-items: center; justify-content: center; gap: 4px; width: 44px; height: 44px; cursor: pointer; }

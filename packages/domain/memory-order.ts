@@ -4,6 +4,7 @@ import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/c
 import type { Tx } from "@7book/db";
 import { bookVenueRelations } from "./memory-venues";
 import { venuePairKey } from "@7book/clustering/venue";
+import { sharedCountry } from "@7book/book/country-region";
 
 export const memoryOrder = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("date") }),
@@ -24,6 +25,10 @@ type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
 export type MemoryPlace = Place & { name: string | null; photos: number; regions: string[] };
 export type Destination = { name: string | null; googlePlaceId: string | null; photos: number };
+
+export function rememberedName(title: string) {
+  return /^(?:Untitled memory|Undated (?:memory|photos)|(?:Trip to|Photos from)\b|\d{4}-\d{2}-\d{2}\b)/iu.test(title.trim()) ? "" : title.trim();
+}
 
 export function memoryDestinations(evidence: PlaceEvidence[], confirmed?: Destination) {
   const named = new Map<string, Destination>();
@@ -221,7 +226,6 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     const photos = summaries.flatMap(({ memory }) => evidence.get(memory.id) ?? []);
     const tripDestinations = memoryDestinations(photos);
     const tripPlaces = rankMemoryPlaces(photos);
-    const main = tripDestinations[0];
     const knownStops = summaries.filter(({ memory, location, place, places, destinations }) =>
       place || places.length || destinations.length || memory.location_confirmed && location);
     const paths = knownStops.map(({ memory, places }) =>
@@ -232,10 +236,8 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     const melbourne = knownStops.length > 1 && knownStops.every(({ place, places }) => place || places.length) &&
       coordinates.every((point) => distanceKm(point, { latitude: -37.814, longitude: 144.9633 }) <= 42);
     const region = melbourne && (!sharedRegion || /^(?:Greater Melbourne|Victoria|Australia)$/iu.test(sharedRegion))
-      ? "Melbourne" : sharedRegion;
-    const destination = knownStops.length <= 1 && tripDestinations.length === 1 ? main?.name : undefined;
-    const name = region || destination;
-    return [id, { tripName: name ? (`Trip to ${name}`).slice(0, 100) : null, tripPlaces, tripDestinations }];
+      ? "Melbourne" : sharedRegion ?? (knownStops.every(({ place, places }) => place || places.length) ? sharedCountry(coordinates) : null);
+    return [id, { tripName: region?.slice(0, 100) || null, tripPlaces, tripDestinations }];
   }));
   const seen = new Set<string>();
   return ordered.flatMap((item) => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import Uppy from "@uppy/core";
 import { RateLimitedQueue } from "@uppy/core/utils";
 import Tus, { type TusBody } from "@uppy/tus";
@@ -10,10 +10,10 @@ type UploadMeta = { name?: string; batch?: string; relativePath?: string; transf
 type Uploader = Uppy<UploadMeta, TusBody>;
 type ActiveUpload = { id: string; transfer?: string; project: string; name: string; batch?: string;
   started: number | null; failed: boolean; remove: () => void; cancel: () => Promise<unknown> };
-export type UploadSummary = { count: number; failed: number; bytes: number; total: number; files: ActiveUpload[] };
+export type UploadSummary = { count: number; failed: number; bytes: number; total: number; files: ActiveUpload[]; bytesPerSecond: number };
 
 const UploadContext = createContext<((project: string) => Uploader) | null>(null);
-const emptyUploads: UploadSummary = { count: 0, failed: 0, bytes: 0, total: 0, files: [] };
+const emptyUploads: UploadSummary = { count: 0, failed: 0, bytes: 0, total: 0, files: [], bytesPerSecond: 0 };
 const UploadStatus = createContext(emptyUploads);
 
 export async function stopActivity(target: import("@7book/domain/cancel-activity").ActivityTarget) {
@@ -24,10 +24,11 @@ export async function stopActivity(target: import("@7book/domain/cancel-activity
 
 export function UploadManager({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState(emptyUploads);
-  const [forBook] = useState(() => {
+  const [{ forBook, update }] = useState(() => {
     const uploaders = new Map<string, Uploader>();
     const serverTransfers = new WeakMap<Uploader, Map<string, string>>();
     const requests = new RateLimitedQueue(3);
+    const samples = new Map<string, { bytes: number; time: number }[]>();
     const update = () => {
       const files = [...uploaders].flatMap(([project, uploader]) => uploader.getFiles().filter((file) => !file.progress.uploadComplete).map((file) => {
         const transfer = serverTransfers.get(uploader)?.get(file.id) ?? file.meta.transfer;
@@ -39,11 +40,26 @@ export function UploadManager({ children }: { children: ReactNode }) {
         } };
       }));
       const transferring = files.filter((file) => !file.failed);
+      const now = performance.now();
+      const active = new Set<string>();
+      let bytesPerSecond = 0;
+      for (const file of transferring) {
+        if (!file.started) continue;
+        const key = file.project + ":" + file.id;
+        active.add(key);
+        const history = samples.get(key)?.filter((sample) => now - sample.time <= 5000) ?? [];
+        const first = history[0], last = history.at(-1);
+        if (first && last && last.time - first.time >= 250 && now - last.time < 2500) {
+          bytesPerSecond += Math.max(0, (last.bytes - first.bytes) * 1000 / (last.time - first.time));
+        }
+        samples.set(key, history);
+      }
+      for (const key of samples.keys()) if (!active.has(key)) samples.delete(key);
       setStatus({ count: files.length, failed: files.length - transferring.length,
         bytes: transferring.reduce((sum, file) => sum + Number(file.progress.bytesUploaded || 0), 0),
-        total: transferring.reduce((sum, file) => sum + Number(file.progress.bytesTotal || file.size || 0), 0), files });
+        total: transferring.reduce((sum, file) => sum + Number(file.progress.bytesTotal || file.size || 0), 0), files, bytesPerSecond });
     };
-    return (project: string) => {
+    const forBook = (project: string) => {
       const existing = uploaders.get(project);
       if (existing) return existing;
       const transfers = new Map<string, string>();
@@ -67,13 +83,31 @@ export function UploadManager({ children }: { children: ReactNode }) {
       uploader.on("complete", ({ successful }) => {
         for (const file of successful ?? []) uploader.removeFile(file.id);
       });
+      uploader.on("upload-progress", (file, progress) => {
+        if (!file) return;
+        const key = project + ":" + file.id;
+        const time = performance.now();
+        const bytes = Number(progress.bytesUploaded);
+        const previous = samples.get(key) ?? [];
+        const last = previous.at(-1);
+        const recent = last && bytes >= last.bytes ? previous.filter((sample) => time - sample.time <= 5000) : [];
+        if (recent.at(-1)?.bytes !== bytes) recent.push({ bytes, time });
+        samples.set(key, recent);
+        update();
+      });
       uploader.on("file-removed", (file) => transfers.delete(file.id));
       serverTransfers.set(uploader, transfers);
       uploaders.set(project, uploader);
       uploader.on("state-update", update);
       return uploader;
     };
+    return { forBook, update };
   });
+  useEffect(() => {
+    if (!status.count) return;
+    const interval = window.setInterval(update, 1000);
+    return () => window.clearInterval(interval);
+  }, [status.count, update]);
 
   return <UploadContext.Provider value={forBook}><UploadStatus.Provider value={status}>{children}</UploadStatus.Provider></UploadContext.Provider>;
 }

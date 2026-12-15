@@ -77,7 +77,8 @@ export class OllamaVision implements VisionProvider {
     if (typeof contentJson !== "string" || contentJson.length > 16_384) throw new Error("Local model returned invalid JSON");
     const assessment = schema.safeParse(JSON.parse(contentJson));
     if (!assessment.success) throw new Error("Local vision returned an invalid assessment");
-    return { value: assessment.data, elapsedMs: Math.round(performance.now() - start) };
+    return { value: assessment.data, elapsedMs: Math.round(performance.now() - start), model: lock.vision.tag,
+      usage: { prompt_tokens: output.prompt_eval_count, completion_tokens: output.eval_count } };
   }
 }
 

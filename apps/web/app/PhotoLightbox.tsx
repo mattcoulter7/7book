@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { inspectAsset } from "@7book/domain/account-gallery";
+import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { photoTags } from "@7book/ai/photo-tags";
 import { rotationSuggestion } from "@7book/contracts/photo-edit";
 import { PhotoNote } from "./PhotoNote";
@@ -46,11 +47,12 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 }
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
-  project, date, place, actions, infoActions, onCorrection, progress, initialPanel, frameContent, collaborator, reviewing, manualPlace }: {
+  project, date, place, actions, infoActions, onCorrection, onRemoved, progress, initialPanel, frameContent, collaborator, reviewing, manualPlace }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
   onCorrection?: (change: string) => void; progress?: ReactNode;
+  onRemoved?: (change?: string) => void;
   initialPanel?: "info" | "place";
   frameContent?: ReactNode;
   collaborator?: boolean;
@@ -71,6 +73,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [activity, setActivity] = useState(0);
   const [suggestions, setSuggestions] = useState<{ asset: string; project: string; count: number }>();
   const [historyStatus, setHistoryStatus] = useState("");
+  const [removal, setRemoval] = useState<{ asset: string; book?: string; impact?: Awaited<ReturnType<typeof photoRemovalImpact>> }>();
+  const removalOpener = useRef<HTMLButtonElement>(null);
+  const keepPhoto = useRef<HTMLButtonElement>(null);
   const [imageEdit, setImageEdit] = useState<{ asset: string; suggested?: 90 | 180 | 270 }>();
   const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Pick<Awaited<ReturnType<typeof import("./google-place-map").googleVenue>>, "label" | "point"> }>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -108,13 +113,23 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     setDetail(undefined);
     setIssue("");
     setHistoryStatus("");
+    setRemoval(undefined);
     action();
   }
   function dismissPanel() {
     setPanel(null);
     setIssue("");
+    setRemoval(undefined);
     trigger.current?.focus({ preventScroll: true });
   }
+  function dismissRemoval() {
+    setRemoval(undefined);
+    setIssue("");
+    removalOpener.current?.focus();
+  }
+  useEffect(() => {
+    if (removal?.asset === asset && !saving) keepPhoto.current?.focus();
+  }, [asset, issue, removal, saving]);
   useEffect(() => {
     let timer: number | undefined;
     const refresh = () => {
@@ -157,18 +172,50 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   }, [asset, reviewBooks, version, detail?.visual_revision, collaborator, frameContent, reviewing]);
   useEffect(() => {
     setGooglePlace(undefined);
-    if (collaborator || !metadata || !metadata.googlePlaceId && (!metadata.place || metadata.label || metadata.placeConflict)) return;
+    const placeId = metadata?.googlePlaceId;
+    if (collaborator || !placeId) return;
     const abort = new AbortController();
     void (async () => {
-      const { googleMapsKey, googleVenue, googlePlaceLabel } = await import("./google-place-map");
+      const { googleMapsKey, googleVenue } = await import("./google-place-map");
       const key = await googleMapsKey();
       if (!key || abort.signal.aborted) return;
-      const value = metadata.googlePlaceId ? await googleVenue(key, metadata.googlePlaceId)
-        : { label: await googlePlaceLabel(key, metadata.place!), point: metadata.place };
+      const value = await googleVenue(key, placeId);
       if (!abort.signal.aborted) setGooglePlace({ asset, value });
     })().catch(() => {});
     return () => abort.abort();
   }, [asset, metadata, collaborator]);
+  async function removePhoto(book?: string, confirm = false) {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setIssue("");
+    try {
+      if (!await (flushNote.current?.() ?? true)) return;
+      const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ op: confirm ? book ? "remove" : "trash" : "removalImpact", assets: [asset], project: book }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message);
+      if (!confirm) {
+        setRemoval({ asset, book, impact: result });
+        return;
+      }
+      setRemoval(undefined);
+      window.dispatchEvent(new Event("7book-photo-activity"));
+      router.refresh();
+      if (!book || book === project) {
+        onRemoved?.(typeof result.change === "string" ? result.change : undefined);
+        close();
+      } else {
+        setVersion((value) => value + 1);
+        setHistoryStatus("Photo removed from the book.");
+        trigger.current?.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      setIssue(error instanceof Error ? error.message : "Could not remove the photo.");
+      if (!confirm) requestAnimationFrame(() => removalOpener.current?.focus());
+    }
+    finally { pending.current = false; setSaving(false); }
+  }
   async function correct(fields: Record<string, unknown>, fromReference?: boolean) {
     if (pending.current) return;
     pending.current = true;
@@ -219,13 +266,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   return <dialog ref={dialog} className="lightbox" aria-label="Photo viewer" onCancel={(event) => {
     event.preventDefault();
     if (editingImage) setImageEdit(undefined);
+    else if (removal && !saving) dismissRemoval();
     else if (panel && !saving) dismissPanel(); else navigate(close);
   }}
     onClick={(event) => { if (event.target === event.currentTarget) navigate(close); }} onKeyDown={(event) => {
       if (event.key === "Escape" && panel) {
         event.preventDefault();
         event.stopPropagation();
-        if (!saving) dismissPanel();
+        if (!saving) { if (removal) dismissRemoval(); else dismissPanel(); }
         return;
       }
       if (editingImage || panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
@@ -286,7 +334,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
           type="button" disabled={saving} onClick={dismissPanel}><X size={18} /></button>
-        {issue && <p role="alert">{issue}</p>}
+        {issue && !removal && <p role="alert">{issue}</p>}
         {panel === "info" && (detail ? <>
           <h3>{detail.name}</h3>
           {project && detail.memory && <p><Link
@@ -296,10 +344,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {position && <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}
           {metadata?.people?.length ? <p>People · {metadata.people.join(", ")}</p> : null}
+          {typeof rating?.peopleCount === "number" && <p>Estimated people in photo · {rating.peopleCount}</p>}
           {tags.length > 0 && <p>Tags · {tags.join(", ")}</p>}
           {metadata?.sourceUrl && <a href={metadata.sourceUrl} target="_blank" rel="noreferrer">Open in Google Photos</a>}
+          {historyStatus && <p role="status">{historyStatus}</p>}
           <details className="photo-edit-history"><summary>Edit history{detail.history.length > 0 && ` · ${detail.history.length}`}</summary>
-            {historyStatus && <p role="status">{historyStatus}</p>}
             {detail.history.length ? <ul className="activity-list">{detail.history.map((entry) => <li key={entry.id}>
               <span>{editNames[entry.kind] ?? "Photo edited"}{entry.title && ` · ${entry.title}`}{entry.undone && " · Undone"}</span>
               <small><time dateTime={new Date(entry.created_at).toISOString()}>{formatDay.format(new Date(entry.created_at))}</time>
@@ -308,6 +357,22 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
                 aria-label={"Undo " + (editNames[entry.kind] ?? "photo edit").toLowerCase()}>Undo</button>}
             </li>)}</ul> : <p>No recorded edits yet.</p>}
           </details>
+          {detail.processing && <details className="photo-edit-history"><summary>Processing history</summary>
+            {detail.processing.credits !== null ? <p>{detail.processing.credits} credits used</p> :
+              <p>{detail.processing.totals.length ? "Estimated cost to date · " + detail.processing.totals.map(({ currency, cost }) =>
+                new Intl.NumberFormat("en-AU", { style: "currency", currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(cost)).join(" · ")
+                : "No priced assessments recorded."}</p>}
+            {detail.processing.creditEvents.length > 0 && <ul className="activity-list">{detail.processing.creditEvents.map((entry) =>
+              <li key={entry.id}>{entry.credits} {entry.credits === 1 ? "credit" : "credits"} charged · <time dateTime={new Date(entry.created_at).toISOString()}>
+                {formatDay.format(new Date(entry.created_at))}</time></li>)}</ul>}
+            {detail.processing.history.length > 0 ? <ul className="activity-list">{detail.processing.history.map((entry) =>
+              <li key={entry.id}><span>{entry.reassessment ? "Reassessment" : "Assessment"} · <time dateTime={new Date(entry.created_at).toISOString()}>
+                {formatDay.format(new Date(entry.created_at))}</time></span>
+                {detail.processing.credits === null && <small>{entry.cost !== null && entry.currency
+                  ? new Intl.NumberFormat("en-AU", { style: "currency", currency: entry.currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(entry.cost)
+                  : "Price unavailable"} · {entry.input_tokens} input and {entry.output_tokens} output tokens{entry.measured ? "" : " (estimated)"}</small>}
+              </li>)}</ul> : <p>No recent processing entries.</p>}
+          </details>}
           <h3>7book assessment</h3>
           {rotation.success && rotation.data.confidence >= .85 && <p>
             <button className="quiet" type="button" onClick={() => { setPanel(null); setImageEdit({ asset, suggested: rotation.data.turn }); }}>Preview suggested rotation</button>
@@ -323,7 +388,25 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
               typeof value === "number" && <div key={name}><dt>{name === "lightColour" ? "Light and colour" : name}</dt><dd>{value}/10</dd></div>)}</dl> : null}
           </> : <p>No assessment yet.</p>}
           {progress}
-          {detail.projects.length > 0 && <ul>{detail.projects.map((book) => <li key={book.id}><a href={"/projects/" + book.id}>{book.title}</a></li>)}</ul>}
+          {detail.projects.length > 0 && <ul className="lightbox-book-list" role="list">{detail.projects.map((book) => <li key={book.id}><a href={"/projects/" + book.id}>{book.title}</a>
+            {!frameContent && <button className="quiet" type="button" disabled={saving} aria-label={"Remove photo from " + book.title}
+              onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(book.id); }}>Remove from book</button>}
+          </li>)}</ul>}
+          {!frameContent && <button className="quiet" type="button" disabled={saving}
+            onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(); }}>Delete from library</button>}
+          {removal?.asset === asset && removal.impact && <div className="activity-confirm" role="group" aria-label="Confirm photo removal">
+            {issue && <p role="alert">{issue}</p>}
+            <p>{removal.book ? "Remove this photo from the book? It will stay in your photo library."
+              : "Delete this photo from your library and all books? You can restore it to your library from Recently removed for 30 days."}</p>
+            {removal.impact.books.map((book, index) => <p key={index}>{book.book}{book.cover && " · cover photo"}
+              {book.empty.length > 0 && " · empty memories will be deleted"}{book.memories.length > 0 && " · " + book.memories.join(", ")}</p>)}
+            <div className="photo-actions">
+              <button className="quiet" type="button" ref={keepPhoto} disabled={saving} onClick={dismissRemoval}>Keep photo</button>
+              <button type="button" disabled={saving} onClick={() => void removePhoto(removal.book, true)}>
+                {removal.book ? "Confirm removal" : "Confirm deletion"}
+              </button>
+            </div>
+          </div>}
           {infoActions}
         </> : !issue && <p role="status">Opening photo information…</p>)}
         {panel === "date" && <form className="form-stack" onSubmit={(event) => {

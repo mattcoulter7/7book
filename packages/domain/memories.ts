@@ -372,6 +372,21 @@ export async function editMemory(owner: string, project: string, memory: string,
         fields.startDate !== undefined || fields.endDate !== undefined, Boolean(fields.title && fields.title !== record.title),
         fields.location !== undefined || fields.coordinates !== undefined, fields.googlePlaceId ?? null]);
       if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
+      if (fields.applyPlaceToPhotos) {
+        if (book.owner !== owner || !fields.locationConfirmed || fields.location === undefined || fields.coordinates === undefined) {
+          throw new BookError("PLACE_SCOPE", "Choose a place to apply to the photos in this memory.", 403);
+        }
+        const { rows: photos } = await tx.query<{ asset: string }>(`SELECT ma.asset FROM memory_asset ma
+          JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
+          JOIN asset a ON a.id=ma.asset AND a.owner=$2 AND a.deleted_at IS NULL AND a.state='ready'
+          WHERE ma.memory=$1 ORDER BY ma.asset`, [memory, owner]);
+        if (!photos.length) throw new BookError("PHOTO_UNAVAILABLE", "This memory no longer has photos to update.", 409);
+        const { correctPhotos } = await import("./account-gallery");
+        const { change } = await correctPhotos(tx, owner, { op: "correct", project, assets: photos.map(({ asset }) => asset),
+          fields: { placeLabel: fields.location, googlePlaceId: fields.googlePlaceId ?? null,
+            latitude: fields.coordinates?.latitude ?? null, longitude: fields.coordinates?.longitude ?? null } });
+        return { revision: record.revision + 1, change };
+      }
     } else if (data.op === "selection") {
       await savePicks(tx, record, data.fields.picks, data.fields.hero, "reviewed");
     } else if (data.op === "pickCount") {
@@ -499,13 +514,14 @@ export async function substituteStandout(owner: string, project: string, input: 
 }
 
 export async function readReplacement(owner: string, transfer: string) {
-  const { rows: [row] } = await pool.query<{ id: string | null; state: string; width: number | null; height: number | null }>(
+  const { rows: [row] } = await pool.query<{ id: string | null; state: string; width: number | null; height: number | null; batch: string | null }>(
     `SELECT a.id,CASE WHEN s.state='excluded' OR a.state='failed' THEN 'failed'
-      WHEN s.state='uploaded' AND a.state='ready' THEN 'ready' ELSE 'waiting' END AS state,a.width,a.height
+      WHEN s.state='staged' THEN 'review' WHEN s.state='uploaded' AND a.state='ready' THEN 'ready' ELSE 'waiting' END AS state,
+      a.width,a.height,CASE WHEN s.state='staged' THEN s.batch END AS batch
     FROM upload_session s JOIN project p ON p.id=s.project AND p.owner=s.owner AND p.library_import
     LEFT JOIN asset a ON a.id=s.asset AND a.owner=s.owner AND a.deleted_at IS NULL
     WHERE s.id=$1 AND s.owner=$2`, [transfer, owner]);
-  return row ?? { id: null, state: "waiting", width: null, height: null };
+  return row ?? { id: null, state: "waiting", width: null, height: null, batch: null };
 }
 
 export async function replacePrintPhoto(owner: string, project: string, input: {

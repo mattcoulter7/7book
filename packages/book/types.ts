@@ -11,7 +11,7 @@ export type PhotoFit = "fill" | "fit";
 export type Story = {
   id: string; title: string; description: string; location: string; dates: string; accent: number;
   names?: string[]; hero: string | null; photos: AssetGeometry[]; photoFit?: PhotoFit;
-  chapter?: string | null; note?: string;
+  chapter?: string | null; note?: string; captionTitle?: string;
   coordinates: { latitude: number; longitude: number } | null;
   places?: { latitude: number; longitude: number; name: string | null; photos: number }[];
   destinations?: { name: string | null; photos: number }[];

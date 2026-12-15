@@ -146,7 +146,7 @@ async function importSelected(ticket: Ticket, media: Media, token: string) {
     await mkdir(dirname(target), { recursive: true });
     await pipeline(input, meter, createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
     if (!bytes) throw new PickerError(422);
-    await registerPhotoUpload({ owner: ticket.owner, project: ticket.project, batch: ticket.id, upload: item.upload, name, bytes });
+    await registerPhotoUpload({ owner: ticket.owner, project: ticket.project, batch: ticket.id, upload: item.upload, name, bytes, review: true });
     await rename(temp, target);
     await expeditePhotoUpload(item.upload);
     await pool.query("UPDATE google_photo_import_item SET state='queued' WHERE upload=$1", [item.upload]);

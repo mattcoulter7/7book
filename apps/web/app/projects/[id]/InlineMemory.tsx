@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { readMemory } from "@7book/domain/memories";
 import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import { PlacePicker } from "../../PlacePicker";
+import { libraryMutation } from "../../PhotoGallery";
 import { WorkspaceError, workspaceRequest } from "./workspace-client";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
@@ -17,8 +18,10 @@ export class DraftConflict extends Error {
   }
 }
 
-export function InlineField({ value, revision, storageKey, save, kind, onDraft, flushRef, reviewRecoveredNote = false }: {
-  value: string; revision: number; storageKey: string; save: Save; kind: "book-title" | "note";
+export function InlineField({ value, revision, storageKey, save, kind, headingId, blankDraft, onDraft, flushRef, reviewRecoveredNote = false }: {
+  value: string; revision: number; storageKey: string; save: Save; kind: "book-title" | "trip-title" | "memory-title" | "note";
+  headingId?: string;
+  blankDraft?: boolean;
   onDraft?: (text: string | null) => void; flushRef?: RefObject<(() => Promise<boolean>) | null>; reviewRecoveredNote?: boolean;
 }) {
   const [editing, setEditing] = useState(kind === "note");
@@ -169,7 +172,8 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
     if (keepDraft) void flush(kind !== "note"); else cancel();
   }
 
-  const label = kind === "book-title" ? "Book title" : "What do you remember?";
+  const label = kind === "book-title" ? "Book title" : kind === "trip-title" ? "Trip name"
+    : kind === "memory-title" ? "Memory name in the book" : "What do you remember?";
   const text = draft ?? value;
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
@@ -179,15 +183,19 @@ export function InlineField({ value, revision, storageKey, save, kind, onDraft, 
       void flush(true).then((ok) => { if (ok) requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true })); });
     }
   };
-  const editable = kind !== "note" ? <input autoFocus aria-label={label}
-    maxLength={100} value={text}
+  const editable = kind !== "note" ? <input autoFocus id={headingId} aria-label={label}
+    maxLength={kind === "memory-title" ? 70 : 100} value={text} placeholder={blankDraft ? "Enter a name for the book" : undefined}
     onChange={(event) => input(event.target.value)} onBlur={() => void flush(true)} onKeyDown={handleKey} />
     : <textarea aria-label={label} className="inline-description" rows={3} maxLength={2600} value={text}
       placeholder="What made it special?" onChange={(event) => input(event.target.value)} onBlur={() => void flush()} onKeyDown={handleKey} />;
   const editTitle = <button ref={trigger} type="button" className="edit-in-place" aria-label={"Edit " + label.toLowerCase() + ", " + text}
-    onClick={() => setEditing(true)}>{text || "Untitled memory"} <Pencil size={16} /></button>;
+    onClick={() => {
+      if (blankDraft) { last.current = ""; setDraft(""); }
+      setEditing(true);
+    }}>{text || "Untitled memory"} <Pencil size={16} /></button>;
   return <div className={"inline-field inline-" + kind}>
-    {editing ? editable : <h1>{editTitle}</h1>}
+    {editing ? editable : kind === "trip-title" ? <h3 aria-label={text}>{editTitle}</h3>
+      : kind === "memory-title" ? <h2 id={headingId} aria-label={text}>{editTitle}</h2> : <h1>{editTitle}</h1>}
     {status && <small role="status">{status}{!conflict && status.startsWith("Could not save") && change.current !== null &&
       <button className="quiet" type="button" onClick={() => void flush(kind !== "note")}>Try again</button>}</small>}
     {recoveredPrivateNote.current && <div className="photo-actions">
@@ -215,38 +223,68 @@ export function InlineBookTitle({ project, title, revision }: { project: string;
     }} />;
 }
 
-export function MemoryChips({ project, detail }: { project: string; detail: Detail }) {
+export function MemoryChips({ project, detail, collaborator }: { project: string; detail: Detail; collaborator?: boolean }) {
   const { memory, context } = detail;
   const router = useRouter();
   const [panel, setPanel] = useState<"date" | "place" | null>(null);
   const [message, setMessage] = useState("");
+  const [pendingPlace, setPendingPlace] = useState<Record<string, unknown>>();
+  const [saving, setSaving] = useState(false);
+  const [placeUndo, setPlaceUndo] = useState<string>();
   const locations = useMemoryPlaces(context.destinations, true);
-  const title = locations.text || context.location || (locations.hasUnnamed ? "Saved place" : context.day || "Undated memory");
+  const storedName = /^(?:Untitled memory|Undated (?:memory|photos)|Trip to\b|\d{4}-\d{2}-\d{2}\b)/iu.test(memory.title) ? "" : memory.title;
+  const title = (memory.title_manual ? memory.title : locations.text || context.location || storedName) ||
+    (locations.hasUnnamed ? "Saved place" : context.day || "Undated memory");
   async function save(fields: object) {
+    if (saving) return;
+    setSaving(true);
     const persist = (expected: number) => workspaceRequest(project, { type: "memory", memory: memory.id,
       input: { op: "story", fields: { revision: expected, ...fields } } });
     try {
-      try { await persist(memory.revision); }
+      let saved;
+      try { saved = await persist(memory.revision); }
       catch (error) {
         if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
+        if (pendingPlace && "applyPlaceToPhotos" in fields && fields.applyPlaceToPhotos) throw error;
         const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
         const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude", "google_place_id"] as const
           : ["start_date", "end_date", "date_confirmed"] as const;
         if (keys.some((key) => latest.memory[key] !== memory[key])) throw error;
-        await persist(latest.memory.revision);
+        saved = await persist(latest.memory.revision);
       }
+      setPlaceUndo(typeof saved?.change === "string" ? saved.change : undefined);
       setMessage("");
       setPanel(null);
+      setPendingPlace(undefined);
       router.refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save."); }
+    finally { setSaving(false); }
   }
   return <div className="memory-chips">
-    <h2 id="memory-edit-title">{title}</h2>
+    <InlineField kind="memory-title" headingId="memory-edit-title" value={title} revision={memory.revision}
+      blankDraft={!memory.title_manual && !context.location && !storedName}
+      storageKey={`7book-memory-title-${project}-${memory.id}`} save={async (text, expected) => {
+        const persist = (revision: number) => workspaceRequest(project, { type: "memory", memory: memory.id,
+          input: { op: "story", fields: { revision, title: text } } });
+        let result;
+        try { result = await persist(expected); }
+        catch (error) {
+          if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
+          const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
+          if (latest.memory.title !== memory.title) throw new DraftConflict(latest.memory.title, latest.memory.revision);
+          result = await persist(latest.memory.revision);
+        }
+        router.refresh();
+        return result.revision;
+      }} />
     {locations.fromGoogle && <MapsAttribution />}
     <div className="photo-actions">
       <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
         <CalendarDays size={16} /> {context.day || "Pick a day"}</button>
-      <button type="button" className="quiet chip" aria-expanded={panel === "place"} onClick={() => setPanel(panel === "place" ? null : "place")}>
+      <button type="button" className="quiet chip" disabled={saving} aria-expanded={panel === "place"} onClick={() => {
+        setPendingPlace(undefined);
+        setPanel(panel === "place" ? null : "place");
+      }}>
         <MapPin size={16} /> {title === context.day || title === "Undated memory" ? "Pick a place" : "Edit place"}</button>
     </div>
     {panel === "date" && <form className="chip-panel" onSubmit={(event) => {
@@ -259,10 +297,28 @@ export function MemoryChips({ project, detail }: { project: string; detail: Deta
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
-      <PlacePicker initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "", googlePlaceId: context.googlePlaceId }} save={(value) => void save({
-        location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null,
-        coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude },
-      })} /></div>}
+      <PlacePicker initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "", googlePlaceId: context.googlePlaceId }}
+        save={(value) => {
+          const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null,
+            coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude } };
+          if (!collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
+          else void save(fields);
+        }} />
+      {pendingPlace && <div className="activity-confirm" role="group" aria-label="Apply place to photos">
+        <p>Update this place on {detail.photos.length === 1 ? "the photo" : `all ${detail.photos.length} photos`} in this memory?</p>
+        <div className="photo-actions">
+          <button type="button" disabled={saving} onClick={() => void save({ ...pendingPlace, applyPlaceToPhotos: true })}>Update photos too</button>
+          <button type="button" className="quiet" disabled={saving} onClick={() => void save(pendingPlace)}>Memory only</button>
+        </div>
+      </div>}</div>}
+    {placeUndo && <div className="photo-actions" role="status">Photo places updated in this book.
+      <button type="button" className="quiet" disabled={saving} onClick={async () => {
+        setSaving(true);
+        try { await libraryMutation({ op: "undoCorrection", project, change: placeUndo }); setPlaceUndo(undefined); router.refresh(); }
+        catch (error) { setMessage(error instanceof Error ? error.message : "Could not undo the photo place change."); }
+        finally { setSaving(false); }
+      }}>Undo photo places</button>
+    </div>}
     {message && <p role="alert">{message}</p>}
   </div>;
 }
@@ -343,7 +399,7 @@ export function MemoryStory({ project, detail, include, extra, collaborator }: {
         </div>
       </details>
     </div>
-    <MemoryChips project={project} detail={detail} />
+    <MemoryChips project={project} detail={detail} collaborator={collaborator} />
     {error && <p role="alert">{error}</p>}
   </div>;
 }

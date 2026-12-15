@@ -12,7 +12,7 @@ import { boardAction, editBoard } from "@7book/domain/board";
 import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/sharing";
 import { pool } from "@7book/db";
 import { decidePhotoReview, photoReview, reviewDecision, reviewKey } from "@7book/domain/photo-review";
-import { latestVenueSplit, saveVenueDecisions, venueDecisions, venuePairs } from "@7book/domain/memory-venues";
+import { latestVenueChange, saveVenueDecisions, venueDecisions, venuePairs } from "@7book/domain/memory-venues";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
@@ -52,8 +52,8 @@ export async function GET(request: Request, { params }: Context) {
     const query = new URL(request.url).searchParams;
     if (query.has("venues")) {
       if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-      const [pairs, undo] = await Promise.all([venuePairs(pool, project), latestVenueSplit(user.id, project)]);
-      return Response.json({ pairs, undo }, { headers: { "cache-control": "private, no-store" } });
+      const [pairs, change] = await Promise.all([venuePairs(pool, project), latestVenueChange(user.id, project)]);
+      return Response.json({ pairs, undo: change?.id, merged: change?.merged }, { headers: { "cache-control": "private, no-store" } });
     }
     if (query.has("replacement")) {
       if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
