@@ -178,7 +178,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     return matches?.visual && ranks ? found.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!) : found;
   }, [searchPhotos, matches, day, membership, filter, allSelected]);
   const hasUploads = (!project || reuse) && gallery.photos.some((photo) => photo.upload);
-  const grouping = matches?.visual ? "matches" : groupBy ?? (hasUploads && !project ? "upload" : "date");
+  const grouping = matches?.visual ? "matches" : groupBy === "upload" && !hasUploads ? "date"
+    : groupBy ?? (hasUploads && !project ? "upload" : "date");
   const geographic = useMemo(() => {
     if (!visibleOnMap) return filtered;
     const mapped = new Set(visibleOnMap);
@@ -316,10 +317,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     }}>
     <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <div className="photo-actions">
-        {gallery.total > 0 && !matches?.visual && !reuse && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+        {gallery.total > 0 && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
           onChange={(event) => setGroupBy(event.target.value as GalleryGrouping)}>
           {hasUploads && <option value="upload">Upload batch</option>}<option value="date">Capture date</option>
-          {!project && <option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option>
+          {!reuse && <>{!project && <option value="book">Photo book</option>}
+            <option value="place">Place</option><option value="memory">Memory</option></>}
         </select>}
         <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><ListFilter size={18} /></button>
         {headerAction}
