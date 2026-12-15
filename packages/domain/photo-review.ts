@@ -12,6 +12,7 @@ import { editBoard } from "./board";
 import { captureBoardChange, saveBoardChange } from "./board-history";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { calendarApplies, destinationNames, independentLocation, memoryDestinations, nearbyCapture } from "./memory-order";
+import { usesGeoapify } from "./geoapify";
 import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
 import { readReviewWarnings } from "./books";
@@ -356,7 +357,7 @@ export async function photoReview(owner: string, project: string, after?: string
 const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), onlyPicked: z.boolean().optional(), printOnly: z.boolean().optional(), type: z.enum(suggestionTypes).optional() });
 export const reviewDecision = z.discriminatedUnion("decision", [
   z.object({ asset: id, key: reviewKey, decision: z.enum(["apply", "dismiss"]), revision,
-    automatic: z.literal(true).optional(), guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
+    automatic: z.literal(true).optional(), guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ source: z.literal("geoapify").optional(), id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
       point: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).optional() }).optional(),
     navigation: reviewNavigation.optional() }),
   z.object({ decision: z.literal("undo"), kind: z.enum(["correction", "board", "rotation"]), change: id }),
@@ -380,7 +381,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
   }
   // Signed place names are ours to keep. Look for independently mapped coordinates
   // before locking the book so the provider never holds up other edits.
-  const visible = input.venue?.point && input.venue.text
+  const visible = !usesGeoapify() && input.venue?.point && input.venue.text
     ? await searchPhotoPlaces(input.venue.text, input.venue.point, AbortSignal.timeout(450)).catch(() => []) : [];
   const pending = await transaction(async (tx) => {
     const book = await lockProject(tx, owner, project);
@@ -390,7 +391,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     }
     if (input.automatic) {
       const enabled = await tx.query("SELECT 1 FROM book_suggestion_preference WHERE project=$1 AND type='gps' AND enabled", [project]);
-      if (!enabled.rowCount || input.decision !== "apply" || card.type !== "gps" || card.change.kind !== "place"
+      if (usesGeoapify() || !enabled.rowCount || input.decision !== "apply" || card.type !== "gps" || card.change.kind !== "place"
         || !card.change.lookup?.atPin || !card.change.lookup.near || !input.venue?.point
         || distanceKm(card.change.lookup.near, input.venue.point) > .05) {
         throw new BookError("REVIEW_CHANGED", "Automatic place lookup is unavailable for this photo.", 409);
@@ -437,17 +438,25 @@ export async function decidePhotoReview(owner: string, project: string, input: z
         if (!input.venue || card.rejectedVenues?.includes(input.venue.id)) {
           throw new BookError("REVIEW_ACTION", "Choose the matching place first.");
         }
-        const clean = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-        const text = lookup.text;
-        const label = text && (" " + clean(input.venue.label) + " ").includes(" " + clean(text) + " ") ? text : "";
-        const match = text && input.venue.text === text && input.venue.point && visible.find(({ placeLabel, ...candidate }) =>
-          clean(placeLabel) === clean(input.venue!.label) && distanceKm(candidate, input.venue!.point!) <= .15);
-        const venuePoint = input.venue.point;
-        const recorded = venuePoint ? card.conflictingCapturePins?.find((pin) => distanceKm(pin, venuePoint) <= .075) : undefined;
-        const confirmed = !lookup.atPin && (match || recorded);
-        fields = { googlePlaceId: input.venue.id, placeLabel: label,
-          ...(confirmed ? { latitude: confirmed.latitude, longitude: confirmed.longitude }
-            : card.conflictingCapturePins ? { latitude: null, longitude: null } : {}) };
+        if (usesGeoapify()) {
+          const { point, label, source } = input.venue;
+          if (source !== "geoapify" || !point || !label.trim() || /[<>\p{Cc}]/u.test(label)) {
+            throw new BookError("REVIEW_ACTION", "Choose a place from the current results.");
+          }
+          fields = { googlePlaceId: null, placeLabel: label.trim().slice(0, 100), ...(!lookup.atPin ? point : {}) };
+        } else {
+          const clean = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+          const text = lookup.text;
+          const label = text && (" " + clean(input.venue.label) + " ").includes(" " + clean(text) + " ") ? text : "";
+          const match = text && input.venue.text === text && input.venue.point && visible.find(({ placeLabel, ...candidate }) =>
+            clean(placeLabel) === clean(input.venue!.label) && distanceKm(candidate, input.venue!.point!) <= .15);
+          const venuePoint = input.venue.point;
+          const recorded = venuePoint ? card.conflictingCapturePins?.find((pin) => distanceKm(pin, venuePoint) <= .075) : undefined;
+          const confirmed = !lookup.atPin && (match || recorded);
+          fields = { googlePlaceId: input.venue.id, placeLabel: label,
+            ...(confirmed ? { latitude: confirmed.latitude, longitude: confirmed.longitude }
+              : card.conflictingCapturePins ? { latitude: null, longitude: null } : {}) };
+        }
       }
     }
     const { change } = await correctPhotos(tx, owner, { op: "correct", project, assets: card.targets, fields },

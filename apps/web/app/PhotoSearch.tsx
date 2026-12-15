@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { PhotoPersonOption, SearchArea, SearchFacet } from "@7book/contracts/photo-search";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { readReceivedPhotos } from "@7book/domain/photo-access";
+import { mapConfiguration, placePoint } from "./google-place-map";
 import { PlacePicker } from "./PlacePicker";
 import type { PhotoMapTarget } from "./PhotoMap";
 import "./photo-search.css";
@@ -33,6 +34,8 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const [facets, setFacets] = useState<SearchFacet[]>(() => initialDay ? [{ kind: "date", label: initialDay }] : []);
   const [area, setArea] = useState<{ label: string; value: SearchArea }>();
   const [showMap, setShowMap] = useState(false);
+  const [independent, setIndependent] = useState(false);
+  useEffect(() => { if (onBrowse && !shared) void mapConfiguration().then(({ placeProvider }) => setIndependent(placeProvider === "geoapify")).catch(() => {}); }, [Boolean(onBrowse), shared]);
   const [worldwide, setWorldwide] = useState<import("./google-place-map").GooglePlace[]>([]);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
   const [people, setPeople] = useState<PhotoPersonOption[]>([]);
@@ -113,10 +116,10 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
       suggestions.some(({ kind, label }) => kind === "place" && label.toLowerCase() === query.toLowerCase())) return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void import("./google-place-map").then(async ({ googleMapsKey, searchWorldwidePlaces }) => {
-        const key = await googleMapsKey();
-        if (active && key) {
-          const matches = await searchWorldwidePlaces(key, query);
+      void import("./google-place-map").then(async ({ mapConfiguration, searchWorldwidePlaces }) => {
+        const { placeProvider } = await mapConfiguration();
+        if (active && placeProvider !== "geoapify") {
+          const matches = await searchWorldwidePlaces(null, query);
           if (active) setWorldwide(matches.slice(0, 3));
         }
       }).catch(() => {});
@@ -152,7 +155,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     setActiveSuggestion(-1);
     if (facet.kind === "place" && onBrowse) {
       const result = worldwide.find(({ name }) => name === facet.label);
-      onBrowse(result ? { name: result.name, point: { latitude: result.location.lat(), longitude: result.location.lng() } }
+      onBrowse(result ? { name: result.name, point: placePoint(result.location) }
         : { name: facet.label });
       setText(""); setArea(undefined); setDescription(undefined); setSuggestions([]);
       return;
@@ -218,6 +221,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             </li>)}
           </ul>}
           </div>
+          {independent && onBrowse && text.trim().length >= 2 && !description && <button type="button" className="icon-button"
+            aria-label="Find this place on the map" title="Find this place on the map"
+            onClick={() => { setShowMap(true); setShowSuggestions(false); }}><MapPin size={17} /></button>}
           {active && <button type="button" className="icon-button" aria-label="Clear photo search" title="Clear photo search"
             onClick={() => { clear(); input.current?.focus({ preventScroll: true }); }}><X size={18} /></button>}
           <details ref={filters} className="photo-search-filters"><summary aria-label="Photo search filters" title="Photo search filters">
@@ -258,11 +264,14 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             setArea(undefined); input.current?.focus({ preventScroll: true });
           }}>{area.label}<X size={14} aria-hidden="true" /></button>}
         </div>}
-        {showMap && <PlacePicker purpose="area" centre={area?.value} useArea={(label, value) => {
-          if (onBrowse) {
+        {showMap && <PlacePicker initialQuery={independent ? text : undefined} purpose="area" centre={area?.value} useArea={(label, value) => {
+          if (onBrowse && !independent) {
             onBrowse(label === "Visible map" ? { point: value } : { name: label });
             setArea(undefined); setText("");
-          } else setArea({ label, value });
+          } else {
+            setArea({ label, value });
+            if (independent) setText("");
+          }
           setShowMap(false); input.current?.focus({ preventScroll: true });
         }} />}
         {(active || feedback) && <p role="status">{pending ? "Searching photos…" : feedback || (visibleCount !== undefined &&

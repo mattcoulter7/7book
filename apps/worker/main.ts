@@ -25,6 +25,8 @@ import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-place
 
 import { processAutomaticSuggestions } from "@7book/domain/photo-review";
 
+import { pruneGeoapifyCache, usesGeoapify } from "@7book/domain/geoapify";
+
 const shutdown = new AbortController();
 const reportQueueError = (error: Error) => console.warn("Background work error", error.name);
 
@@ -152,6 +154,7 @@ async function execute(kinds: IngestionTask["kind"][]) {
 async function cleanup() {
   while (!shutdown.signal.aborted) {
     try { await processAutomaticSuggestions(shutdown.signal); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { if (usesGeoapify()) await pruneGeoapifyCache(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }

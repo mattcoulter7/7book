@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { GeoapifyAttribution } from "../../GeoapifyAttribution";
 import { ImageOff } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -58,7 +59,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const option = matched?.options[matched.index];
   const label = option?.label || (address?.key === cardScope ? address?.label : undefined);
   const position = option?.point ?? coordinate ?? (lookup?.atPin ? lookup.near : undefined);
-  const mapId = option?.id ?? savedId;
+  const mapId = option?.source === "geoapify" ? undefined : option?.id ?? savedId;
   const map = position || mapId ? "https://www.google.com/maps/search/?" + new URLSearchParams({
     api: "1", query: position ? position.latitude + "," + position.longitude : label || place?.value.placeLabel || "Saved place",
     ...(mapId ? { query_place_id: mapId } : {}),
@@ -141,14 +142,14 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
     if (!lookup && (value.placeLabel || !value.googlePlaceId)) return;
     let active = true;
     void (async () => {
-      const { googleMapsKey, googlePlaceOptions, googlePlaceLabel } = await import("../../google-place-map");
+      const { googleMapsKey, photoPlaceOptions, googlePlaceLabel } = await import("../../google-place-map");
       const key = await googleMapsKey();
       if (!active) return;
       if (lookup) {
         const rejected = new Set(card.rejectedVenues);
-        const found = key ? await googlePlaceOptions(key, lookup) : [];
+        const found = await photoPlaceOptions(lookup);
         const options = found.filter(({ id }) => !rejected.has(id));
-        if (active) setPlaces({ key: cardScope, options, index: 0, unavailable: !key });
+        if (active) setPlaces({ key: cardScope, options, index: 0 });
       } else if (key) {
         const label = await googlePlaceLabel(key, coordinate, value.googlePlaceId);
         if (active) setAddress({ key: cardScope, label });
@@ -167,7 +168,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const triedAutomatic = useRef(new Set<string>());
   useEffect(() => {
     const first = matched?.options[0];
-    if (busy || details || !card || card.type !== "gps" || !lookup?.atPin || !first ||
+    if (busy || details || !card || card.type !== "gps" || !lookup?.atPin || !first || first.source === "geoapify" ||
       first.cameraDistanceMeters === undefined || first.cameraDistanceMeters > 50 ||
       !review.settings?.some(({ type, enabled }) => type === "gps" && enabled) || triedAutomatic.current.has(cardScope)) return;
     triedAutomatic.current.add(cardScope);
@@ -223,7 +224,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         const result = await workspaceRequest(project, { type: "review", input: { decision, asset: card.asset, key: card.key,
           revision: review.revision, guard: card.guard, rejectVenue,
           navigation: rejectVenue ? undefined : { focus, onlyPicked: picked, printOnly, type: type || undefined },
-          venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point } : undefined } });
+          venue: decision === "apply" && option ? { id: option.id, label: option.label, text: lookup?.text, point: option.point, source: option.source } : undefined } });
         if (rejectVenue && matched) {
           setPlaces({ ...matched, index: matched.index + 1 });
           return;
@@ -360,7 +361,8 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       <div className="review-choice">
         {!printOnly && <small>{typeLabels[card.type]}</small>}
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
-        {label && <small className="google-place-attribution" translate="no">Google Maps</small>}
+        {label && (option?.source === "geoapify" ? <GeoapifyAttribution />
+          : <small className="google-place-attribution" translate="no">Google Maps</small>)}
         {option?.address && option.address !== option.label && <p>{option.address}</p>}
         {map && <div className="review-place-pin">
           <a href={map} target="_blank" rel="noreferrer">{option?.cameraDistanceMeters === undefined ? "Check pin on Google Maps" : "View suggested place on Google Maps"}</a>

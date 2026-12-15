@@ -1,15 +1,16 @@
 ﻿"use client";
 
+import { GeoapifyAttribution } from "./GeoapifyAttribution";
 import { useEffect, useId, useRef, useState } from "react";
 import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
-import type { GooglePlace, openGooglePlaceMap } from "./google-place-map";
+import { placePoint as resultPoint, searchWorldwidePlaces, type GooglePlace, type openGooglePlaceMap } from "./google-place-map";
 
 type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean; resolvePin?: Point };
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
-export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea, focusSearch }: {
-  initial?: PlaceValue; centre?: Point; focusSearch?: boolean; savedVenue?: { point: Point | null; label: string };
+export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea, focusSearch, initialQuery }: {
+  initialQuery?: string; initial?: PlaceValue; centre?: Point; focusSearch?: boolean; savedVenue?: { point: Point | null; label: string };
 } & ({ purpose?: "distance"; save: (value: PlaceValue) => void; useArea?: never }
   | { purpose: "area"; useArea: (label: string, area: SearchArea) => void; save?: never })) {
   const [chosen, setChosen] = useState<Point | null>(savedVenue?.point ?? existingPoint(initial));
@@ -18,11 +19,12 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const [address, setAddress] = useState("");
   const [placeId, setPlaceId] = useState(initial?.googlePlaceId ?? null);
   const [credit, setCredit] = useState<GooglePlace["attributions"]>([]);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery ?? "");
   const [results, setResults] = useState<GooglePlace[]>([]);
   const [highlight, setHighlight] = useState(-1);
   const [issue, setIssue] = useState("");
   const [searchStatus, setSearchStatus] = useState("");
+  const [independent, setIndependent] = useState(false);
   const [ready, setReady] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [boundary, setBoundary] = useState<SearchBoundary>();
@@ -68,10 +70,11 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         const response = await fetch("/api/map?config=1&picker=1", { signal });
         if (!response.ok) throw new Error();
         const data = await response.json();
+        setIndependent(data.placeProvider === "geoapify");
         const target = container.current;
         if (!data.googleMapsBrowserKey || !target) throw new Error();
         const { googleVenue, openGooglePlaceMap } = await import("./google-place-map");
-        const venue = savedVenue ?? (initial?.googlePlaceId
+        const venue = savedVenue ?? (initial?.googlePlaceId && data.placeProvider !== "geoapify"
           ? await googleVenue(data.googleMapsBrowserKey, initial.googlePlaceId).catch(() => null) : null);
         signal.throwIfAborted();
         if (venue?.point) {
@@ -109,7 +112,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }, []);
 
   useEffect(() => { if (ready) map.current?.mark(chosen); }, [chosen, ready]);
-  useEffect(() => { if (ready && focusSearch) searchInput.current?.focus({ preventScroll: true }); }, [ready, focusSearch]);
+  useEffect(() => { if ((ready || independent) && focusSearch) searchInput.current?.focus({ preventScroll: true }); }, [ready, independent, focusSearch]);
 
   function select(item: GooglePlace) {
     fromReference.current = false;
@@ -124,12 +127,18 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setCredit(item.attributions);
     const typedName = query.trim().normalize("NFC").toLocaleLowerCase() === item.name.normalize("NFC").toLocaleLowerCase() ? query.trim() : "";
     setLabel(item.id && item.id === initial?.googlePlaceId ? initial.placeLabel || typedName : typedName);
-    const position = { latitude: item.location.lat(), longitude: item.location.lng() };
+    const position = resultPoint(item.location);
     setChosen(position);
     setPlacePoint(null);
     setBoundary(undefined);
     map.current?.show(item);
     setQuery("");
+    if (item.source === "geoapify") {
+      setLabel(item.name);
+      setPlacePoint(position);
+      setBoundary(item.boundary);
+      return;
+    }
     const current = coordinates.current;
     const params = new URLSearchParams({ q: query.trim() });
     if (purpose === "area") params.set("area", "1");
@@ -148,13 +157,13 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }
 
   async function find(chooseFirst = false) {
-    if (query.trim().length < 2 || !map.current) return;
+    if (query.trim().length < 2 || !map.current && !independent) return;
     if (chooseFirst) window.clearTimeout(searchTimer.current);
     const request = ++search.current;
     setSearchStatus("Finding places…");
     try {
       const near = purpose === "area" ? undefined : chosen ?? (existingPoint(initial) ? start.current ?? undefined : undefined);
-      const found = await map.current.find(query.trim(), near);
+      const found = await searchWorldwidePlaces(null, query.trim(), near);
       if (request !== search.current) return;
       if (chooseFirst && found.length) select(found[0]);
       else {
@@ -168,19 +177,19 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }
 
   useEffect(() => {
-    if (!ready || query.trim().length < 3) return;
+    if ((!ready && !independent) || query.trim().length < 3) return;
     const timeout = window.setTimeout(() => void find(), 450);
     searchTimer.current = timeout;
     return () => window.clearTimeout(timeout);
-  }, [query, ready]);
+  }, [query, ready, independent]);
 
   return <div className="place-picker">
-    <small>Google Maps receives the places and map locations you look up here.</small>
+    <small>{independent ? "Geoapify receives place searches and coordinates used for lookups." : "Google Maps receives the places and map locations you look up here."}</small>
     <div className="place-combobox">
       <label>Find a place<input ref={searchInput} type="search" role="combobox" aria-autocomplete="list"
         aria-expanded={!!results.length} aria-controls={results.length ? list : undefined}
         aria-activedescendant={highlight >= 0 && results.length ? list + "-" + highlight : undefined}
-        value={query} disabled={!ready} maxLength={120} placeholder="Venue, landmark or address"
+        value={query} disabled={!ready && !independent} maxLength={120} placeholder="Venue, landmark or address"
         onChange={(event) => {
           search.current++; setQuery(event.target.value); setResults([]); setHighlight(-1); setSearchStatus("");
         }} onKeyDown={(event) => {
@@ -203,7 +212,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
             onPointerDown={(event) => event.preventDefault()} onClick={() => select(item)}>
             <strong>{item.name}</strong>{item.address && <small>{item.address}</small>}
           </li>)}</ul>
-        <small translate="no">Google Maps</small>
+        {independent ? <GeoapifyAttribution /> : <small translate="no">Google Maps</small>}
       </div>}
     </div>
     {searchStatus && <small role="status">{searchStatus}</small>}

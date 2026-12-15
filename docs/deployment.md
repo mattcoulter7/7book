@@ -82,3 +82,9 @@ Live verification is **BLOCKED** pending the first credentialed GitHub release a
 Enable the Google Drive API and Google Picker API in the same Google Cloud project. Register the public 7book origin on the web OAuth client. Set `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_PROJECT_NUMBER`, and a Picker API key in `GOOGLE_DRIVE_PICKER_KEY`. Follow Google's [Picker web setup](https://developers.google.com/workspace/drive/picker/guides/web-picker) for API key restrictions. Give the web app and worker the same dedicated base64-encoded 32-byte `GOOGLE_DRIVE_ENCRYPTION_KEY`. Hosted deployments also require an approved privacy policy covering the integration and `GOOGLE_DRIVE_APPROVED=1`.
 
 The Add photos menu offers Google Drive when configured. The picker grants access to the selected files, including Takeout ZIPs saved to Drive. 7book transfers the files server-side and waits for processing approval.
+
+## Geoapify place lookups
+
+Create a free Geoapify project and set `GEOAPIFY_API_KEY` in the server environment for both the web app and the worker. Select `MAP_PLACE_PROVIDER=geoapify` to disable Google Places calls, including legacy Google place-ID lookups. The optional Google Maps browser key still controls the map basemap. Previously saved names and coordinates remain available. A Google-only ID may need to be looked up again by name or camera coordinates.
+
+`GEOAPIFY_DAILY_LIMIT` defaults to 2,500 and accepts 1–3,000. The app shares one budget across web and worker instances, resets it at midnight UTC, and keeps successful results for 30 days. The counter covers this 7book database. Use a dedicated key/project so other apps do not consume its quota. Reaching the limit leaves existing saved places and cached lookups available. A pin search looks for nearby venues first and can use one reverse lookup when no named venue is available. See [Geoapify pricing](https://www.geoapify.com/pricing/) for plan limits and attribution.

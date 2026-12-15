@@ -88,6 +88,7 @@ jobs:
           node --import tsx evals/photobook-render.ts
           node --import tsx evals/book-workspace.ts
           node --import tsx evals/processing-review.ts
+          node --import tsx evals/geoapify.ts
           SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
           python evals/pdf-size-limit.py
           test -s .local/wave31-evidence/board-interactions.webm
