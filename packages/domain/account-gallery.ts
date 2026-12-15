@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, parseCapture } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
@@ -199,7 +200,7 @@ export const galleryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("removalImpact"), assets: ids, project: id.optional() }),
   z.object({ op: z.literal("undoTrash"), change: id }),
   z.object({ op: z.literal("reassess"), project: id.optional(), assets: attachIds }),
-  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fromReference: z.boolean().optional(), fields: z.object({
+  z.object({ op: z.literal("correct"), project: id.optional(), assets: ids, fromReference: z.boolean().optional(), resolvePin: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).optional(), fields: z.object({
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
@@ -243,8 +244,27 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
 }
 
 export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, evidence?: "reference", suggestion?: { type: string; automatic: boolean }) {
-  const assets = [...new Set(data.assets)].sort();
   const project = data.project ?? null;
+  const affected = new Set(data.assets);
+  if (data.resolvePin && data.assets.length === 1 && (data.fields.placeLabel || data.fields.googlePlaceId)) {
+    if (project) await lockProject(tx, owner, project);
+    else await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["photo-pin:" + owner]);
+    const { rows } = await tx.query<{ asset: string; raw: RawMetadata; overrides: RawMetadata }>(`
+      SELECT a.id AS asset,md.raw,coalesce(pa.overrides,'{}') AS overrides
+      FROM asset a JOIN asset_metadata md ON md.asset=a.id
+      LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
+      WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready' AND ($2::uuid IS NULL OR pa.asset IS NOT NULL)`, [owner, project]);
+    const photos = rows.map((row) => ({ asset: row.asset, detail: normalizeMetadata(row.raw, row.overrides) }));
+    const origin = photos.find(({ asset }) => asset === data.assets[0])?.detail;
+    const pin = data.resolvePin;
+    const unchanged = origin?.place && !origin.placeConflict && distanceKm(origin.place, pin) < .00015;
+    if (!unchanged) throw new BookError("PLACE_CHANGED", "This photo’s pin changed. Reopen the map before resolving it.", 409);
+    for (const { asset, detail } of photos) {
+      if (detail.place && !detail.placeConflict && !detail.googlePlaceId && !detail.label
+        && detail.placeSource !== "Your correction" && distanceKm(detail.place, pin) < .00015) affected.add(asset);
+    }
+  }
+  const assets = [...affected].sort();
   const current = await lockPhotoCorrections(tx, owner, assets, project);
   const { day, dateRange, capture, ...place } = data.fields;
   const placeFields = Object.keys(place).length ? { ...place, placeEvidence: evidence || data.fromReference ? "reference" : "confirmed" } : {};
@@ -253,7 +273,7 @@ export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, 
   await writePhotoCorrections(tx, owner, project, photos);
   const { rows: [record] } = await tx.query<{ id: string }>("INSERT INTO photo_metadata_change(owner,project,photos,suggestion_type,automatic) VALUES ($1,$2,$3,$4,$5) RETURNING id",
     [owner, project, JSON.stringify(photos), suggestion?.type ?? null, suggestion?.automatic ?? false]);
-  return { change: record.id };
+  return { change: record.id, affected: assets.length };
 }
 
 export async function updateGallery(owner: string, raw: unknown) {

@@ -9,6 +9,7 @@ import { cleanFinishedUploads, runIngestionTask } from "@7book/domain/photo-inge
 import { finishIngestionTask, lockIngestionTask, recoversAutomatically, recoveryDelay, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
 import { queueAutomaticStories, runStory } from "@7book/domain/stories";
 import { runCuration } from "@7book/domain/curation";
+import { processingUsage, type TaskUsage } from "@7book/ai/task-usage";
 import { ProviderError } from "@7book/ai/gateway";
 import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
 import { queueVenueReconciliation, reconcilePendingVenues } from "@7book/domain/memory-venues";
@@ -64,6 +65,7 @@ async function runGrouping(task: IngestionTask) {
 async function runTask(task: IngestionTask) {
   const started = performance.now();
   let completed = false;
+  const usage: TaskUsage = { input: 0, output: 0, actualCostUsd: null };
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, shutdown.signal]);
   const lease = setInterval(() => {
@@ -76,12 +78,14 @@ async function runTask(task: IngestionTask) {
         .then((result) => { if (!result.rowCount) controller.abort(); }).catch(reportQueueError);
     }, 2000) : undefined;
   try {
-    if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
-    if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
-    if (task.kind === "group") await runGrouping(task);
-    if (task.kind === "story") await runStory(task);
-    if (task.kind === "suggest") await runCuration(task, signal);
-    if (task.kind === "orientation") await runAutomaticRotation(task);
+    await processingUsage.run(usage, async () => {
+      if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
+      if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
+      if (task.kind === "group") await runGrouping(task);
+      if (task.kind === "story") await runStory(task);
+      if (task.kind === "suggest") await runCuration(task, signal);
+      if (task.kind === "orientation") await runAutomaticRotation(task);
+    });
     completed = !signal.aborted;
   } catch (error) {
     if (signal.aborted) return;
@@ -111,12 +115,12 @@ async function runTask(task: IngestionTask) {
   } finally {
     clearInterval(lease);
     clearInterval(watch);
-    await pool.query(`INSERT INTO processing_attempt(task,lease,owner,kind,asset,elapsed_ms,outcome)
+    await pool.query(`INSERT INTO processing_attempt(task,lease,owner,kind,asset,elapsed_ms,outcome,input_tokens,output_tokens,actual_cost_usd)
       SELECT id,$2,owner,kind,(payload->>'asset')::uuid,$3,
         CASE WHEN $4 THEN CASE WHEN state='done' THEN 'done' ELSE 'deferred' END
-          WHEN $5 THEN 'interrupted' ELSE 'failed' END
+          WHEN $5 THEN 'interrupted' ELSE 'failed' END,$6,$7,$8
       FROM processing_task WHERE id=$1 AND owner IS NOT NULL ON CONFLICT DO NOTHING`,
-    [task.id, task.lease_token, Math.round(performance.now() - started), completed, signal.aborted]).catch(reportQueueError);
+    [task.id, task.lease_token, Math.round(performance.now() - started), completed, signal.aborted, usage.input, usage.output, usage.actualCostUsd]).catch(reportQueueError);
   }
 }
 

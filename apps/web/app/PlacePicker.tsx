@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
 import type { GooglePlace, openGooglePlaceMap } from "./google-place-map";
 
-type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean };
+type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean; resolvePin?: Point };
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
 
@@ -230,7 +230,9 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
       }}>Search the visible map</button>}
     </div> : <div className="photo-actions">
       <button type="button" disabled={lookingUp || (purpose ? !placePoint : !placePoint && !placeId && !label.trim())}
-        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, fromReference: fromReference.current })}>{purpose ? "Sort by distance" : "Use this place"}</button>
+        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, fromReference: fromReference.current,
+          resolvePin: !purpose && initial && !initial.placeLabel && !initial.googlePlaceId && !initial.fromReference && chosen
+            && initial.latitude === chosen.latitude && initial.longitude === chosen.longitude ? chosen : undefined })}>{purpose ? "Sort by distance" : "Use this place"}</button>
       {!purpose && (initial?.placeLabel || initial?.googlePlaceId || existingPoint(initial)) && <button type="button" className="quiet"
         onClick={() => save({ placeLabel: "", latitude: undefined, longitude: undefined, googlePlaceId: null })}>Clear place</button>}
     </div>}

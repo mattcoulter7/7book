@@ -216,14 +216,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     }
     finally { pending.current = false; setSaving(false); }
   }
-  async function correct(fields: Record<string, unknown>, fromReference?: boolean) {
+  async function correct(fields: Record<string, unknown>, fromReference?: boolean, resolvePin?: { latitude: number; longitude: number }) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
     setIssue("");
     try {
       const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference }) });
+        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference, resolvePin }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
       setVersion((value) => value + 1);
@@ -437,7 +437,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null,
             ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
               : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
-                : { latitude: null, longitude: null }) }, value.fromReference)} /></fieldset>}
+                : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} /></fieldset>}
       </aside>}
       {children}
     </div>
