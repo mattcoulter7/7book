@@ -270,7 +270,8 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
       </div> : cropEdit && waitingForCrop && !draft ? <small role="status">Saving crop…</small>
         : undoCrop && <div className="photo-actions"><small role="status">Crop saved.</small>
           <button type="button" className="quiet" disabled={waitingForCrop || memoryRevisions?.[undoCrop.memory] !== undoCrop.revision}
-            onClick={() => void saveCrop({ ...undoCrop, point: undoCrop.before, before: undoCrop.point }, true)}>Undo crop</button></div>}
+            onClick={() => void saveCrop({ memory: undoCrop.memory, asset: undoCrop.asset,
+              point: undoCrop.before, before: undoCrop.point }, true)}>Undo crop</button></div>}
       <div className="section-heading print-nav">
         <div className="photo-actions">
           <button type="button" className="quiet" aria-disabled={index === 0 || !!turn} onClick={() => turnPage(-1)}>← Previous</button>

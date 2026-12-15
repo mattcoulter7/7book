@@ -86,6 +86,7 @@ jobs:
           kill "$image_pid"
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
+          node --import tsx evals/book-workspace.ts
           test -s .local/wave31-evidence/board-interactions.webm
       - name: Check Google Maps and the shared Calendar project mode
         env:
@@ -118,5 +119,6 @@ jobs:
             .local/audience-map-history-evidence/
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png
+            .local/workspace-evidence/
           include-hidden-files: true
           retention-days: 7

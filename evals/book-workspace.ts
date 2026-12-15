@@ -11,7 +11,19 @@ const output = ".local/workspace-evidence";
 const widths = [[1440, 900], [390, 844], [768, 1024], [1024, 768], [1920, 1080]];
 
 async function capture(page: Page, name: string) {
-  await page.evaluate(() => document.fonts.ready);
+  await page.waitForLoadState("load");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.querySelectorAll(".book-leaf image")].map(async (node) => {
+      const image = new Image();
+      image.src = node.getAttribute("href")!;
+      await image.decode().catch(() => {});
+    }));
+    await Promise.all([...document.querySelectorAll<HTMLImageElement>(".review-picture img, .board-picture img, .tile-image img")].filter((image) => {
+      const box = image.getBoundingClientRect();
+      return box.width && box.height && box.top < innerHeight && box.bottom > 0 && box.left < innerWidth && box.right > 0;
+    }).map((image) => image.decode().catch(() => {})));
+  });
   await page.waitForFunction(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
   await page.screenshot({ path: `${output}/${name}.png`, style: "nextjs-portal { display: none }" });
 }
@@ -57,7 +69,7 @@ async function main() {
   const review = await photoReview(owner, project);
   const unknown = review.queue.findIndex(({ title }) => title === "Place unknown");
   const low = review.queue.findIndex(({ title }) => title === "Low print resolution");
-  assert.ok(unknown >= 0 && low > unknown);
+  assert.ok(unknown >= 0 && low > unknown && review.queue[0].change.kind !== "exception");
   const path = `${origin}/projects/${project}`;
   const bookUrl = (page: number) => `${path}?view=book&page=${page}#book-pages`;
   for (const [engine, browserType, sizes] of [["chromium", chromium, widths],
@@ -69,6 +81,7 @@ async function main() {
           hasTouch: width === 390, recordVideo: engine === "chromium" && width === 1440 ? { dir: output } : undefined });
         await authenticate(context, token);
         const page = await context.newPage();
+        page.setDefaultTimeout(45_000);
         await page.goto(bookUrl(map.number), { waitUntil: "domcontentloaded" });
         await page.getByRole("img", { name: /Places in this book/ }).waitFor();
         const [a, b] = await page.locator(".book-leaf").all();
@@ -95,15 +108,27 @@ async function main() {
           await capture(page, "dragging-crop-1440");
           await page.mouse.up();
         } else {
-          await target.focus();
-          await target.press((await target.getAttribute("aria-keyshortcuts"))!.split(" ")[0]);
+          const touch = await context.newCDPSession(page);
+          const rect = (await target.boundingBox())!;
+          const horizontal = (await target.getAttribute("aria-keyshortcuts"))?.includes("ArrowLeft");
+          const point = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+          await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+          for (let step = 1; step <= 4; step++) {
+            await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{
+              x: point.x - (horizontal ? step * 4 : 0), y: point.y - (horizontal ? 0 : step * 4),
+            }] });
+          }
+          await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await touch.detach();
         }
         try { await page.getByText("Crop saved.", { exact: true }).waitFor({ timeout: 45_000 }); }
         catch (error) {
           await capture(page, `crop-error-${width}`);
           throw error;
         }
-        await page.reload({ waitUntil: "domcontentloaded" });
+        const hydrated = page.waitForResponse((response) => response.url().endsWith("/workspace?venues=1"));
+        await page.reload({ waitUntil: "load" });
+        await hydrated;
         await target.waitFor();
         const saved = await page.locator(".book-leaf svg svg[viewBox]").evaluateAll((frames) => frames.map((frame) => frame.getAttribute("viewBox")));
         assert.notDeepEqual(saved, original);
@@ -111,7 +136,9 @@ async function main() {
         if (width === 1440) {
           await page.getByLabel("Book size").selectOption("8x6");
           await page.getByText("Small landscape · 8 × 6 inches · 300 PPI target", { exact: true }).waitFor();
-          await page.reload({ waitUntil: "domcontentloaded" });
+          const rehydrated = page.waitForResponse((response) => response.url().endsWith("/workspace?venues=1"));
+          await page.reload({ waitUntil: "load" });
+          await rehydrated;
           assert.equal(await page.getByLabel("Book size").inputValue(), "8x6");
           await page.getByLabel("Book size").selectOption("a5-portrait");
           await page.getByText("A5 portrait · 14.8 × 21 cm · 300 PPI target", { exact: true }).waitFor();
@@ -140,6 +167,8 @@ async function main() {
         await tabs.getByRole("link", { name: "Action required" }).click();
         await page.waitForFunction((label) => document.querySelector(".review-filmstrip [aria-current]")?.getAttribute("aria-label") === label, selected);
         await capture(page, `review-${width}`);
+        await chosen.press("ArrowRight");
+        assert.match(await strip.locator('[aria-current="true"]').getAttribute("aria-label") ?? "", /^3 of /);
         await page.goto(`${path}?view=memories&memory=${memories[0]}`, { waitUntil: "domcontentloaded" });
         await page.getByRole("link", { name: "Go to trip" }).click();
         await page.getByRole("heading", { name: "Trip to Melbourne", exact: true }).waitFor();

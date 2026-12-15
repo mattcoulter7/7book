@@ -459,6 +459,7 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .image-edit .crop-move { z-index: 0; inset: 0; width: 100%; height: 100%; cursor: move; }
 .crop-nw { top: 0; left: 0; cursor: nwse-resize; }.crop-ne { top: 0; right: 0; cursor: nesw-resize; }
 .crop-sw { bottom: 0; left: 0; cursor: nesw-resize; }.crop-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.photo-review { grid-template-columns: minmax(0, 1fr); }
 .photo-review article { display: grid; grid-template-columns: minmax(0, 2fr) minmax(215px, 1fr); background: var(--cream);
   border: 1px solid var(--border); border-radius: 16px; overflow: hidden; }
 .photo-review .review-picture { width: 100%; min-height: 130px; border: 0; border-radius: 0; background: var(--ink); color: var(--paper); padding: 0; }
@@ -470,7 +471,7 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .review-filter { display: grid; gap: 4px; margin-block: 8px 16px; }
 .review-filter label { display: flex; align-items: center; gap: 8px; width: fit-content; }
 .review-filter input { width: auto; min-height: 0; accent-color: var(--ink); }
-.review-filmstrip { margin-block: 12px; }
+.review-filmstrip { margin-block: 12px; min-width: 0; }
 .review-filmstrip .suggestion-photo { display: grid; place-items: center; flex: 0 0 64px; width: 64px; height: 64px; background: var(--cream); }
 .review-filmstrip .suggestion-photo[aria-current] { outline: 3px solid var(--ink); outline-offset: -3px; }
 .review-place-pin a { display: inline-flex; align-items: center; min-height: 32px; }
@@ -481,7 +482,7 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .review-feedback { margin-block: 0 12px; }
 .review-replacement > :not(summary) { margin-top: 6px; }
 .review-replacement > input { display: block; width: 100%; min-width: 0; }
-@media (max-width: 650px) { .photo-review article { grid-template-columns: 1fr; } .review-picture img { max-height: 43dvh; } }
+@media (max-width: 650px) { .photo-review article { grid-template-columns: minmax(0, 1fr); } .review-picture img { max-height: 43dvh; } }
 .lightbox-resolution { position: absolute; inset: auto 12px 10px; padding: 4px 8px; border-radius: 8px; justify-self: center; background: var(--ink); }
 .lightbox-caption { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 2px; }
 .photo-caption { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
