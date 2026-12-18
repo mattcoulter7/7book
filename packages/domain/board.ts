@@ -26,7 +26,7 @@ async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) 
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
     & { title_manual: boolean; trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,m.title_manual,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
+    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,m.place_identity,m.title_manual,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
       AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);

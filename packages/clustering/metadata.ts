@@ -155,6 +155,7 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
     venuePoint: point(savedPlace.latitude, savedPlace.longitude, true),
     placeRegions: Array.isArray(savedPlace.regions) ? savedPlace.regions.filter((item): item is string => typeof item === "string") : [],
     automaticPlaceSource: typeof corrections.automaticPlaceSource === "string" ? corrections.automaticPlaceSource : null,
+    placeIdentity: typeof corrections.placeIdentity === "string" ? corrections.placeIdentity : null,
     googlePlaceId: typeof corrections.googlePlaceId === "string" ? corrections.googlePlaceId : null,
     placeEvidence: corrections.placeEvidence === "reference" || corrections.placeEvidence === "confirmed" ? corrections.placeEvidence : null,
     times, places: placeSources,

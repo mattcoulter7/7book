@@ -15,6 +15,7 @@ import type { AssetGeometry, Story } from "../../packages/book/types";
 import { lockProject, setBookPickTarget, touchBook } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
+import { addBookMapArtwork } from "./book-map-artwork";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
 
 type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
@@ -57,7 +58,7 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">
     & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean }>(`SELECT
     m.id,m.title,m.title_manual,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
-    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,CASE WHEN m.note_printable THEN m.context_note END AS note
+    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,CASE WHEN m.note_printable THEN m.context_note END AS note
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
@@ -113,15 +114,16 @@ async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<Return
 export type ExportRecord = { id: string; state: string; issue: string | null; created_at: Date; expires_at: Date; pdfBytes: number | null; pdfLimitMb: number | null;
   pages: number | null; size: BookSize | null; pageImages: boolean | null };
 export async function readSharedBook(viewer: string, project: string) {
-  return transaction(async (tx) => {
+  const scene = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, viewer, project, "view");
     return data ? sceneForBook(data, false) : null;
   });
+  return scene ? addBookMapArtwork(project, scene) : null;
 }
 
 export async function readBook(owner: string, project: string, coverOnly = false, editor = false) {
-  return transaction(async (tx) => {
+  const result = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, owner, project, editor ? "edit" : null);
     if (!data) return null;
@@ -140,6 +142,11 @@ export async function readBook(owner: string, project: string, coverOnly = false
       WHERE e.project=$1 AND e.owner=$2 AND e.expires_at>now() ORDER BY e.created_at DESC LIMIT 15`, [project, owner]);
     return { ...data, ...preflight, pdfEstimate: estimateBookPdf(preflight.scene), exports, audienceOptions: await bookAudienceOptions(tx, owner, project) };
   });
+  if (!result || coverOnly) return result;
+  const scene = await addBookMapArtwork(project, result.scene);
+  if (scene === result.scene) return result;
+  return { ...result, scene, pdfEstimate: estimateBookPdf(scene),
+    previewHash: result.previewHash ? createHash("sha256").update(JSON.stringify(scene)).digest("hex") : undefined };
 }
 
 export async function readReviewWarnings(owner: string, project: string) {
@@ -152,7 +159,7 @@ export async function readReviewWarnings(owner: string, project: string) {
   });
 }
 
-async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loadBook>>>) {
+async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loadBook>>>, cachedArtwork = false) {
   const { book, stories, invalidCover, photos } = data;
   const { rows: [pending] } = await tx.query<{ unresolved: number; preparing: number; transferring: number }>(`SELECT
     count(*) FILTER (WHERE a.state='ready' AND ma.asset IS NULL AND a.processing_canceled_at IS NULL)::int AS unresolved,
@@ -178,6 +185,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     issues.push(error.message + " The export will use the text that fits in the preview.");
     scene = await sceneForBook(data, false);
   }
+  if (cachedArtwork) scene = await addBookMapArtwork(book.id, scene, false, tx);
   return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene), blocked: scene.pages.length === 0,
     manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
@@ -245,7 +253,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (existing.rows[0]) return existing.rows[0].id;
     if (hosted) await takeHostedUsage(tx, owner, "export", 20);
     if ((content.cover?.id ?? null) !== data.expectedCover) throw new BookError("COVER_CHANGED", "The cover changed. Review the refreshed cover first.", 409);
-    const { issues, warnings, manual, scene, blocked, previewHash } = await checkBook(tx, content);
+    const { issues, warnings, manual, scene, blocked, previewHash } = await checkBook(tx, content, true);
     if (data.expectedPreview && data.expectedPreview !== previewHash) throw new BookError("PREVIEW_CHANGED", "The book preview changed. Review the refreshed pages before exporting.", 409);
     if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);

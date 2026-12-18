@@ -4,7 +4,7 @@ import { groupCapture } from "@7book/clustering";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { captureTime, collectTrips, momentFit, splitMoments, tripFit, type Grouping, type Moment, type MomentPhoto, type Trip, type TripSource } from "@7book/clustering/memory-tree";
 import { pool, transaction, type Tx } from "@7book/db";
-import { compareVenues } from "@7book/clustering/venue";
+import { venueIdentity, compareVenues } from "@7book/clustering/venue";
 import { bookVenueRelations, queueVenueReconciliation } from "./memory-venues";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
@@ -81,6 +81,7 @@ function asPhoto(row: GroupingRow): MomentPhoto {
   return { ...capture, id: row.asset, day: metadata.dateConflict ? "" : capture.day,
     place: metadata.placeConflict ? null : capture.place, label: metadata.placeConflict ? null : metadata.label,
     googlePlaceId: metadata.placeConflict ? null : metadata.googlePlaceId,
+    placeIdentity: metadata.placeConflict ? null : metadata.placeIdentity,
     vector: row.vector ? JSON.parse(row.vector) as number[] : null };
 }
 
@@ -139,7 +140,7 @@ export async function groupPhoto(tx: Tx, book: PhotoBook, incoming: PhotoMetadat
   if (current?.fixed || current?.held || current?.grouping === "theme") return false;
   const venues = await bookVenueRelations(tx, book.id);
   if (current?.photos.some((peer) => compareVenues(photo, peer, venues) === "different" ||
-    photo.googlePlaceId && peer.googlePlaceId && compareVenues(photo, peer, venues) === "uncertain")) {
+    venueIdentity(photo) && venueIdentity(peer) && compareVenues(photo, peer, venues) === "uncertain")) {
     await queueVenueReconciliation(tx, book.id);
     return false;
   }

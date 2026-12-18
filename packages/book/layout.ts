@@ -380,7 +380,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   if (map) {
     for (const [index, page] of mapPages.entries()) {
       page.background = mapWater;
-      page.mapSource = { version: map.source, bounds: map.bounds };
+      page.mapSource = { version: map.source, bounds: map.bounds, view: map.view, basePaths: map.shapes.length };
       page.pathOffsetX = -index * width;
       page.paths = [...map.shapes];
     }
@@ -389,9 +389,9 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
     const gutter = Math.min(12, mapMargin.edge / 2);
     const markers: { x: number; y: number }[] = [];
     const markerPaths: NonNullable<Page["paths"]>[] = [[], []];
-    const labelAt = (x: number, y: number, text: string, size: number, color?: string) => {
+    const labelAt = (x: number, y: number, text: string, size: number, color?: string, mapDetail?: boolean) => {
       const page = x < width ? left : right;
-      page.text.push({ x: x % width, y, size, font: "body", text, color });
+      page.text.push({ x: x % width, y, size, font: "body", text, color, mapDetail });
     };
     for (const [index, place] of places.entries()) {
       if (!mainStops.has(place)) continue;
@@ -441,16 +441,16 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
         place.x < width + gutter && place.x + labelWidth > width - gutter ||
         markers.some(({ x, y }) => x + radius + 3 > place.x && x - radius - 3 < place.x + labelWidth &&
           Math.abs(y - place.y) < radius + 10)) continue;
-      labelAt(place.x, place.y, place.name, 8, "#544e5a");
+      labelAt(place.x, place.y, place.name, 8, "#544e5a", true);
     }
     const attribution = lines(map.attribution, mapMargin.w, 8, "body");
     const footerY = height - mapMargin.edge - (attribution.length - 1) * 9;
     left.overlays = [
       { x: mapMargin.x - 6, y: headingY - 16, w: Math.min(mapMargin.w, measure(title, 15, "title")) + 12, h: 22, fill: albumPaper },
       { x: mapMargin.x - 6, y: footerY - 10, w: Math.max(...attribution.map((line) => measure(line, 8, "body"))) + 12,
-        h: attribution.length * 9 + 6, fill: albumPaper },
+        h: attribution.length * 9 + 6, fill: albumPaper, mapDetail: true },
     ];
-    attribution.forEach((text, index) => left.text.push({ x: mapMargin.x, y: footerY + index * 9, size: 8, font: "body", text }));
+    attribution.forEach((text, index) => left.text.push({ x: mapMargin.x, y: footerY + index * 9, size: 8, font: "body", text, mapDetail: true }));
     if (outside) {
       const text = outside === 1 ? "1 distant stop in the directory" : `${outside} distant stops in the directory`;
       const margin = pageMargins(dimensions, "right");

@@ -275,6 +275,7 @@ export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, 
     const after: Correction = { ...value, ...applied };
     if (Object.keys(place).length) {
       if (!place.placeDetails) delete after.placeDetails;
+      after.placeIdentity = null;
       if (suggestion?.automatic) after.automaticPlaceSource = suggestion.type;
       else delete after.automaticPlaceSource;
     }
@@ -353,7 +354,7 @@ export async function undoPhotoCorrection(tx: Tx, owner: string, change: string,
     CROSS JOIN LATERAL jsonb_object_keys(item.before||item.after) field
     WHERE prior.id=$1 AND NOT item.asset=ANY(later.undone_assets)
       AND (item.before->field IS DISTINCT FROM item.after->field OR
-        later.suggestion_type IN ('gps','calendar','place','text','similar','version','memory') AND field=ANY(ARRAY['latitude','longitude','placeLabel','placeDetails','placeEvidence','googlePlaceId','automaticPlaceSource'])
+        later.suggestion_type IN ('gps','calendar','place','text','similar','version','memory') AND field=ANY(ARRAY['latitude','longitude','placeLabel','placeDetails','placeEvidence','googlePlaceId','placeIdentity','automaticPlaceSource'])
         OR later.suggestion_type='date' AND field=ANY(ARRAY['day','capture','dateRange']))`, [change])).rows : [];
   const protectedByAsset = Map.groupBy(protectedFields, ({ asset }) => asset);
   const values = new Map(current.map(({ asset, value }) => [asset, value]));

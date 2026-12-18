@@ -91,7 +91,8 @@ export function regionalMap(points: Coordinate[], panel = { x: 42, y: 101, w: 63
   return { project: (point: Coordinate) => projection([point.longitude, cap(point.latitude)]), shapes, labels: textPoints,
     source: matched.length ? matched.map((region) => region.version).join(" + ") : "natural-earth-50m",
     attribution: matched.length ? [...new Set(matched.map((region) => region.attribution))].join(" · ") : "Map data from Natural Earth",
-    local: matched.length > 0, area: nearby?.name, bounds: fit.bounds, width: fit.width };
+    local: matched.length > 0, area: nearby?.name, bounds: fit.bounds, width: fit.width,
+    view: { longitude: lon, latitude: lat, scale } };
 }
 
 const keyFor = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();

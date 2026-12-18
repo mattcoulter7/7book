@@ -180,6 +180,9 @@ async function main() {
     await viewer.getByRole("button", { name: "Photo information" }).click();
     await viewer.getByText("Processing history", { exact: true }).click();
     await viewer.getByText(/Assessment cost to date.+AUD.*0\.046/u).waitFor();
+    assert.equal(await viewer.getByRole("button", { name: "Remove photo from One photo" }).count(), 0);
+    assert.equal(await viewer.getByRole("button", { name: "Delete from library" }).count(), 0);
+    await viewer.getByRole("button", { name: "Remove photo", exact: true }).click();
     await viewer.getByRole("button", { name: "Remove photo from One photo" }).click();
     await viewer.getByRole("button", { name: "Confirm removal" }).click();
     await viewer.getByText("Photo removed from the book.", { exact: true }).waitFor();

@@ -32,3 +32,6 @@
 .photo-search-chips small { font-weight: normal; }
 .photo-search-panel > p { margin: 0; }
 .photo-search .place-picker input[type=number] { width: 6rem; }
+
+.memory-search .photo-search-suggestions button { display: grid; justify-items: start; gap: 2px; text-align: start; }
+.memory-search .photo-search-suggestions small { white-space: nowrap; }

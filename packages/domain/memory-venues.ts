@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeMetadata, point, type RawMetadata } from "@7book/clustering/metadata";
-import { compareVenues, venuePairKey, type Venue, type VenueRelation } from "@7book/clustering/venue";
+import { compareVenues, venueIdentity, venuePairKey, type Venue, type VenueRelation } from "@7book/clustering/venue";
 import { pool, transaction, type Tx } from "@7book/db";
 import { BookError } from "@7book/contracts";
 import { distanceKm } from "@7book/clustering";
@@ -37,7 +37,8 @@ async function venueMembers(db: Tx | typeof pool, project: string) {
     const info = normalizeMetadata(raw ?? {}, overrides);
     const usable = state === "ready" && !info.placeConflict;
     return { memory, asset, excluded, pin, day: info.dateConflict ? null : info.localDate,
-      googlePlaceId: usable ? info.googlePlaceId : null, label: usable ? info.label : null, place: usable ? info.place : null };
+      googlePlaceId: usable ? info.googlePlaceId : null, placeIdentity: usable ? info.placeIdentity : null,
+      label: usable ? info.label : null, place: usable ? info.venuePoint ?? info.place : null };
   }), ({ memory }) => memory);
 }
 
@@ -77,9 +78,9 @@ export async function venuePairs(db: Tx | typeof pool, project: string, includeD
 }
 
 async function sameDayVisits(db: Tx | typeof pool, project: string, groups: Awaited<ReturnType<typeof venueMembers>>): Promise<Visit[]> {
-  const { rows } = await db.query<{ id: string; trip: string | null; day: string; location: string; google_place_id: string | null;
+  const { rows } = await db.query<{ id: string; trip: string | null; day: string; location: string; google_place_id: string | null; place_identity: string | null;
     latitude: number | null; longitude: number | null; automatic: boolean }>(`SELECT m.id,m.trip,m.start_date::text AS day,m.location,
-    m.google_place_id,m.latitude,m.longitude,(m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.location_confirmed
+    m.google_place_id,m.place_identity,m.latitude,m.longitude,(m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.location_confirmed
       AND NOT m.date_confirmed AND NOT m.trip_confirmed AND m.context_note='' AND m.description=''
       AND NOT EXISTS (SELECT 1 FROM selection_item WHERE memory=m.id AND pinned)
       AND NOT EXISTS (SELECT 1 FROM stack_override WHERE memory=m.id)
@@ -90,12 +91,12 @@ async function sameDayVisits(db: Tx | typeof pool, project: string, groups: Awai
           OR NOT pa.included OR pa.board_position IS NOT NULL))) AS automatic
     FROM memory m JOIN project p ON p.id=m.project WHERE m.project=$1 AND m.included AND m.start_date IS NOT NULL
       AND (m.end_date IS NULL OR m.end_date=m.start_date) ORDER BY m.position,m.id`, [project]);
-  return rows.flatMap(({ id, trip, day, location, google_place_id, latitude, longitude, automatic }) => {
+  return rows.flatMap(({ id, trip, day, location, google_place_id, place_identity, latitude, longitude, automatic }) => {
     const members = groups.get(id);
     if (!members?.length || members.some((member) => !member.excluded && member.day && member.day !== day)) return [];
-    const venues: Venue[] = members.filter(({ excluded, googlePlaceId, label }) => !excluded && (googlePlaceId || label));
-    if (google_place_id || location && latitude !== null && longitude !== null)
-      venues.push({ googlePlaceId: google_place_id, label: location, place: point(latitude, longitude, true) });
+    const venues: Venue[] = members.filter((member) => !member.excluded && (venueIdentity(member) || member.label));
+    if (google_place_id || place_identity || location && latitude !== null && longitude !== null)
+      venues.push({ googlePlaceId: google_place_id, placeIdentity: place_identity, label: location, place: point(latitude, longitude, true) });
     return venues.length ? [{ id, trip, day, automatic, venues, members }] : [];
   });
 }
@@ -113,7 +114,7 @@ async function combineVisits(tx: Tx, project: string, groups: Awaited<ReturnType
       for (const source of ordered) {
         if (source === target || !source.automatic || used.has(source.id) || source.trip && source.trip !== target.trip) continue;
         const compatible = combinedPlaces.every((a) => source.venues.every((b) =>
-          (a.googlePlaceId && b.googlePlaceId || a.place && b.place) && compareVenues(a, b, decisions) === "same"));
+          (venueIdentity(a) && venueIdentity(b) || a.place && b.place) && compareVenues(a, b, decisions) === "same"));
         if (!compatible) continue;
         changes.push({ target, source });
         combinedPlaces.push(...source.venues);
@@ -141,8 +142,8 @@ async function combineVisits(tx: Tx, project: string, groups: Awaited<ReturnType
 }
 
 export function partitionVenues<T extends Member>(members: T[], decisions: ReadonlyMap<string, VenueRelation>) {
-  const known = members.filter((member) => !member.excluded && (member.googlePlaceId || member.label));
-  const unknown = members.filter((member) => member.excluded || !member.googlePlaceId && !member.label);
+  const known = members.filter((member) => !member.excluded && (venueIdentity(member) || member.label));
+  const unknown = members.filter((member) => member.excluded || !venueIdentity(member) && !member.label);
   const component = new Map(known.map((member) => [member.asset, member.asset]));
   const root = (id: string) => {
     while (component.get(id) !== id) id = component.get(id)!;
@@ -156,7 +157,7 @@ export function partitionVenues<T extends Member>(members: T[], decisions: Reado
     left.some((a) => right.some((b) => compareVenues(a, b, decisions) === "different"));
   if (aliases.some((group) => conflict(group, group))) return null;
   const ranked = aliases.map((photos) => ({ photos, conflicts: aliases.filter((other) => conflict(photos, other)).length,
-    key: photos.map(({ googlePlaceId, label, asset }) => googlePlaceId ?? label ?? asset).sort()[0] }))
+    key: photos.map((photo) => venueIdentity(photo) ?? photo.label ?? photo.asset).sort()[0] }))
     .sort((a, b) => b.conflicts - a.conflicts || a.key.localeCompare(b.key));
   const groups: T[][] = [];
   for (const { photos } of ranked) {
@@ -201,14 +202,14 @@ export async function reconcileBookVenues(tx: Tx, project: string) {
     const { rows: [source] } = await tx.query<Omit<NonNullable<BoardBefore["venueSplit"]>["sources"][number], "fingerprint"> &
       { position: number; hero: string | null; pick_count: number; had_picks: boolean;
       automatic_picks: boolean; selection_accepted: boolean; included: boolean; location_confirmed: boolean; venue_split_suppressed: string | null;
-      google_place_id: string | null; latitude: number | null; longitude: number | null }>(`SELECT trip,position,hero,automatic_picks,
+      google_place_id: string | null; place_identity: string | null; latitude: number | null; longitude: number | null }>(`SELECT trip,position,hero,automatic_picks,
       id,grouping,start_date::text,end_date::text,place_regions,automatic_title_attempted,pick_count,selection_accepted,venue_split_suppressed,
       EXISTS(SELECT 1 FROM selection_item WHERE memory=$1) AS had_picks,
-      included,location_confirmed,location,google_place_id,latitude,longitude FROM memory WHERE id=$1 AND project=$2 FOR UPDATE`, [memory, project]);
+      included,location_confirmed,location,google_place_id,place_identity,latitude,longitude FROM memory WHERE id=$1 AND project=$2 FOR UPDATE`, [memory, project]);
     if (!source) continue;
-    const fingerprint = createHash("sha256").update(JSON.stringify(members.map((photo) => [photo.asset, photo.googlePlaceId, photo.label, photo.place, photo.excluded]))).digest("hex");
+    const fingerprint = createHash("sha256").update(JSON.stringify(members.map((photo) => [photo.asset, venueIdentity(photo), photo.label, photo.place, photo.excluded]))).digest("hex");
     if (source.venue_split_suppressed === fingerprint) continue;
-    const confirmed = { googlePlaceId: source.google_place_id, label: source.location,
+    const confirmed = { googlePlaceId: source.google_place_id, placeIdentity: source.place_identity, label: source.location,
       place: point(source.latitude, source.longitude, true) };
     const byDate = (group: Member[]) => group.flatMap(({ day }) => day ?? []).sort()[0] ?? "";
     const { groups: venues, unknown } = plan;

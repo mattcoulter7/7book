@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, ChevronLeft, ChevronRight, Crop, ImageOff, Info, MapPin, Sparkles, X } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Crop, ImageOff, Info, MapPin, Sparkles, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -64,7 +64,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const flushNote = useRef<(() => Promise<boolean>) | null>(null);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const [loadedDetail, setDetail] = useState<{ asset: string; value: Detail }>();
-  const [openPanel, setPanel] = useState<{ asset: string; type: "info" | "date" | "place" } | null>(
+  const [openPanel, setPanel] = useState<{ asset: string; type: "info" | "date" | "place" | "remove" } | null>(
     initialPanel ? { asset, type: initialPanel } : null,
   );
   const [saving, setSaving] = useState(false);
@@ -94,7 +94,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const venue = googlePlace?.asset === asset ? googlePlace.value : undefined;
   const livePlace = venue?.label;
-  const position = venue?.point ?? metadata?.place;
+  const position = venue?.point ?? metadata?.venuePoint ?? metadata?.place;
   const where = metadata
     ? livePlace || metadata.label || (metadata.place ? "Camera location available"
       : metadata.googlePlaceId ? "Saved place" : !manualPlace && calendar ? "Place suggested from Calendar"
@@ -125,7 +125,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   function dismissRemoval() {
     setRemoval(undefined);
     setIssue("");
-    removalOpener.current?.focus();
+    requestAnimationFrame(() => removalOpener.current?.focus());
   }
   useEffect(() => {
     if (removal?.asset === asset && !saving) keepPhoto.current?.focus();
@@ -326,12 +326,20 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           .map(([type, name, Icon]) => <button key={type} className="icon-button" type="button" aria-label={name} title={name}
             aria-expanded={panel === type} disabled={saving || (type !== "info" && (!available || !detail))} onClick={(event) => {
               trigger.current = event.currentTarget;
-              if (panel === type) dismissPanel(); else setPanel({ asset, type });
+              if (panel === type) dismissPanel();
+              else { setRemoval(undefined); setIssue(""); setPanel({ asset, type }); }
             }}><Icon size={20} /></button>)}
         {actions}
         {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
+        {!collaborator && !frameContent && <button className="icon-button" type="button"
+          aria-label="Remove photo" title="Remove photo" aria-expanded={panel === "remove"} disabled={saving || !detail}
+          onClick={(event) => {
+            trigger.current = event.currentTarget;
+            if (panel === "remove") dismissPanel();
+            else { setRemoval(undefined); setIssue(""); setPanel({ asset, type: "remove" }); }
+          }}><Trash2 size={20} /></button>}
       </div>}
-      {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : "Edit photo details"}>
+      {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : panel === "remove" ? "Remove photo" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
           type="button" disabled={saving} onClick={dismissPanel}><X size={18} /></button>
         {issue && !removal && <p role="alert">{issue}</p>}
@@ -388,12 +396,22 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
               typeof value === "number" && <div key={name}><dt>{name === "lightColour" ? "Light and colour" : name}</dt><dd>{value}/10</dd></div>)}</dl> : null}
           </> : <p>No assessment yet.</p>}
           {progress}
-          {detail.projects.length > 0 && <ul className="lightbox-book-list" role="list">{detail.projects.map((book) => <li key={book.id}><a href={"/projects/" + book.id}>{book.title}</a>
-            {!frameContent && <button className="quiet" type="button" disabled={saving} aria-label={"Remove photo from " + book.title}
-              onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(book.id); }}>Remove from book</button>}
-          </li>)}</ul>}
-          {!frameContent && <button className="quiet" type="button" disabled={saving}
-            onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(); }}>Delete from library</button>}
+          {detail.projects.length > 0 && <ul className="lightbox-book-list" role="list">{detail.projects.map((book) => <li key={book.id}>
+            <a href={"/projects/" + book.id}>{book.title}</a></li>)}</ul>}
+          {infoActions}
+        </> : !issue && <p role="status">Opening photo information…</p>)}
+        {panel === "remove" && detail && <>
+          <h3>Remove photo</h3>
+          {historyStatus && <p role="status">{historyStatus}</p>}
+          <div className="form-stack" style={removal?.asset === asset && removal.impact ? { display: "none" } : undefined}>
+            {detail.projects.map((book) => <button key={book.id} className="quiet" type="button" disabled={saving}
+              aria-label={"Remove photo from " + book.title}
+              onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(book.id); }}>
+              Remove from {book.title}
+            </button>)}
+            <button className="quiet" type="button" disabled={saving}
+              onClick={(event) => { removalOpener.current = event.currentTarget; void removePhoto(); }}>Delete from library</button>
+          </div>
           {removal?.asset === asset && removal.impact && <div className="activity-confirm" role="group" aria-label="Confirm photo removal">
             {issue && <p role="alert">{issue}</p>}
             <p>{removal.book ? "Remove this photo from the book? It will stay in your photo library."
@@ -407,8 +425,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
               </button>
             </div>
           </div>}
-          {infoActions}
-        </> : !issue && <p role="status">Opening photo information…</p>)}
+        </>}
         {panel === "date" && <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
           const values = new FormData(event.currentTarget);

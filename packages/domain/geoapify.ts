@@ -6,7 +6,7 @@ import { isAddressLabel } from "@7book/contracts/place-label";
 import { searchBoundary } from "@7book/contracts/photo-search";
 import { distanceKm } from "@7book/clustering";
 import type { Place } from "@7book/clustering/metadata";
-import { pool } from "@7book/db";
+import { pool, type Tx } from "@7book/db";
 
 export const usesGeoapify = () => process.env.MAP_PLACE_PROVIDER === "geoapify" ||
   (process.env.MAP_PLACE_PROVIDER !== "google" && Boolean(process.env.GEOAPIFY_API_KEY?.trim()));
@@ -46,6 +46,20 @@ function dailyLimit() {
   return Number.isInteger(raw) && raw >= 1 && raw <= 3000 ? raw : 2500;
 }
 
+export async function reserveGeoapifyCredits(db: Pick<Tx, "query">, credits: number, signal?: AbortSignal) {
+  if (credits > dailyLimit()) throw new BookError("PLACE_LIMIT", "Today’s place lookup limit has been reached. Try again tomorrow (UTC).", 429);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const updated = await db.query(`INSERT INTO geoapify_usage(day,credits) VALUES ((now() AT TIME ZONE 'UTC')::date,$2)
+      ON CONFLICT(day) DO UPDATE SET credits=geoapify_usage.credits+excluded.credits,last_request=clock_timestamp()
+      WHERE geoapify_usage.credits+excluded.credits<=$1 AND geoapify_usage.last_request<=clock_timestamp()-interval '260 milliseconds' RETURNING credits`, [dailyLimit(), credits]);
+    if (updated.rowCount) return;
+    const { rows: [usage] } = await db.query<{ credits: number }>("SELECT credits FROM geoapify_usage WHERE day=(now() AT TIME ZONE 'UTC')::date");
+    if ((usage?.credits ?? 0) + credits > dailyLimit()) throw new BookError("PLACE_LIMIT", "Today’s place lookup limit has been reached. Try again tomorrow (UTC).", 429);
+    await delay(265, undefined, { signal });
+  }
+  throw new BookError("PLACE_BUSY", "Place lookup is busy. Try again shortly.", 503);
+}
+
 async function lookup(operation: Operation, params: Record<string, string>, signal?: AbortSignal, retry = false): Promise<Match[]> {
   const apiKey = process.env.GEOAPIFY_API_KEY?.trim();
   if (!apiKey) {
@@ -79,17 +93,7 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
         ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, known.key]);
       return known.result;
     }
-    let reserved = false;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const updated = await client.query(`INSERT INTO geoapify_usage(day,credits) VALUES ((now() AT TIME ZONE 'UTC')::date,1)
-        ON CONFLICT(day) DO UPDATE SET credits=geoapify_usage.credits+1,last_request=clock_timestamp()
-        WHERE geoapify_usage.credits<$1 AND geoapify_usage.last_request<=clock_timestamp()-interval '260 milliseconds' RETURNING credits`, [dailyLimit()]);
-      if (updated.rowCount) { reserved = true; break; }
-      const { rows: [usage] } = await client.query<{ credits: number }>("SELECT credits FROM geoapify_usage WHERE day=(now() AT TIME ZONE 'UTC')::date");
-      if (usage?.credits >= dailyLimit()) throw new BookError("PLACE_LIMIT", "Today’s place lookup limit has been reached. Try again tomorrow (UTC).", 429);
-      await delay(265, undefined, { signal });
-    }
-    if (!reserved) throw new BookError("PLACE_BUSY", "Place lookup is busy. Try again shortly.", 503);
+    await reserveGeoapifyCredits(client, 1, signal);
     const timeout = AbortSignal.timeout(4500);
     const response = await fetch(url, { cache: "no-store", redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (!response.ok) throw new BookError("PLACE_UNAVAILABLE", "Place lookup is temporarily unavailable.", 503);

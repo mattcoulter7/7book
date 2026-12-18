@@ -27,6 +27,7 @@ export type Memory = {
   title_manual: boolean;
   grouping: string | null;
   google_place_id: string | null;
+  place_identity?: string | null;
   place_regions?: string[];
 };
 export type MemoryPhoto = {
@@ -57,7 +58,7 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual,m.grouping,m.google_place_id,m.place_regions`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual,m.grouping,m.google_place_id,m.place_identity,m.place_regions`;
 
 export async function lockProject(tx: Tx, actor: string, project: string, allowEditor = false) {
   const editorOwner = allowEditor ? await editableProjectOwner(tx, actor, project) : undefined;
@@ -364,7 +365,8 @@ export async function editMemory(owner: string, project: string, memory: string,
         included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,
         refresh_picks_at=CASE WHEN automatic_picks AND included<>$8 THEN now() ELSE refresh_picks_at END,
         protected=true,title_manual=title_manual OR $13,place_regions=CASE WHEN $14 THEN $16::jsonb ELSE place_regions END,
-        google_place_id=CASE WHEN $14 THEN $15 ELSE google_place_id END WHERE id=$1`,
+        google_place_id=CASE WHEN $14 THEN $15 ELSE google_place_id END,
+        place_identity=CASE WHEN $14 THEN NULL ELSE place_identity END WHERE id=$1`,
       [memory, fields.title || (!record.title_manual && fields.locationConfirmed && fields.location) || record.title,
         fields.description ?? record.description, fields.location ?? record.location,
         fields.locationConfirmed ?? record.location_confirmed, start, end, fields.included ?? record.included, fields.position ?? record.position,

@@ -3,7 +3,7 @@ import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/clustering/metadata";
 import type { Tx } from "@7book/db";
 import { bookVenueRelations } from "./memory-venues";
-import { venuePairKey } from "@7book/clustering/venue";
+import { venueIdentity, venuePairKey } from "@7book/clustering/venue";
 import { sharedCountry } from "@7book/book/country-region";
 
 export const memoryOrder = z.discriminatedUnion("kind", [
@@ -20,6 +20,7 @@ export type MemoryPosition = {
   trip?: string | null;
   place_regions?: string[];
   google_place_id?: string | null;
+  place_identity?: string | null;
 };
 type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
@@ -94,8 +95,8 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string, t
   const relations = await bookVenueRelations(tx, project);
   if (![...relations.values()].includes("same")) return grouped;
   for (const photos of grouped.values()) {
-    const identified = photos.filter(({ googlePlaceId, placeConflict }) => googlePlaceId && !placeConflict);
-    const unique = [...new Set(identified.map(({ googlePlaceId }) => googlePlaceId!))].sort();
+    const identified = photos.filter((photo) => venueIdentity(photo) && !photo.placeConflict);
+    const unique = [...new Set(identified.map((photo) => venueIdentity(photo)!))].sort();
     const groups: string[][] = [];
     for (const id of unique) {
       const matching = groups.filter((group) => group.some((other) => relations.get(venuePairKey(id, other)) === "same"));
@@ -105,10 +106,13 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string, t
       groups.push(together);
     }
     for (const group of groups.filter((items) => items.length > 1)) {
-      const aliases = identified.filter(({ googlePlaceId }) => group.includes(googlePlaceId!));
+      const aliases = identified.filter((photo) => group.includes(venueIdentity(photo)!));
       const main = aliases.find(({ label }) => label) ?? aliases[0];
-      const { googlePlaceId, label } = main;
-      for (const photo of aliases) { photo.googlePlaceId = googlePlaceId; photo.label = label; }
+      for (const photo of aliases) {
+        if (photo.placeIdentity || main.placeIdentity) { photo.placeIdentity = venueIdentity(main) ?? null; photo.googlePlaceId = null; }
+        else photo.googlePlaceId = main.googlePlaceId;
+        photo.label = main.label;
+      }
     }
   }
   return grouped;

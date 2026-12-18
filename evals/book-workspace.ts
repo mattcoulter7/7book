@@ -168,6 +168,20 @@ async function main() {
 
         const tabs = page.getByRole("navigation", { name: "Book workspace" });
         await tabs.getByRole("link", { name: /Memories/ }).click();
+        const memorySearch = page.getByRole("combobox", { name: "Search memories" });
+        await memorySearch.fill("nonexistent memory");
+        await page.getByText("No matching memories.", { exact: true }).waitFor();
+        await memorySearch.fill("1000 steps");
+        const results = page.getByRole("listbox", { name: "Matching memories" });
+        await results.waitFor();
+        assert.equal(await results.getByRole("option").count(), 1);
+        const [searchBox, resultBox] = await Promise.all([memorySearch.boundingBox(), results.boundingBox()]);
+        assert.ok(searchBox && resultBox && Math.abs(searchBox.x - resultBox.x) < 2 && resultBox.y >= searchBox.y + searchBox.height);
+        await capture(page, `memory-search-${width}`);
+        if (width === 390) await results.getByRole("option").tap();
+        else { await memorySearch.press("ArrowDown"); await memorySearch.press("Enter"); }
+        await page.waitForFunction((id) => document.activeElement?.closest("#memory-" + id) !== null &&
+          document.activeElement?.closest("#memory-" + id) !== undefined, memories[1]);
         const index = page.getByRole("slider", { name: "Jump to a trip or memory" });
         await index.press("End");
         const last = await index.inputValue();

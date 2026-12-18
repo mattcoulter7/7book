@@ -4,7 +4,7 @@ import { compareVenues, type VenueRelation } from "./venue";
 
 export type Grouping = "time" | "place" | "similarity" | "manual" | "uncertain" | "theme";
 export type TripSource = "time" | "place";
-export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null; googlePlaceId?: string | null };
+export type MomentPhoto = GroupCapture & { id: string; vector: number[] | null; label: string | null; googlePlaceId?: string | null; placeIdentity?: string | null };
 export type Moment = { photos: MomentPhoto[]; grouping: Grouping };
 export type Trip<T extends Moment = Moment> = { moments: T[]; source: TripSource };
 
