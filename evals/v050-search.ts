@@ -177,7 +177,8 @@ async function main() {
     await page.goto(`${origin}/projects/${project}?view=memories`);
     await page.getByRole("combobox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
-    assert.equal(await page.getByLabel("Matching photos", { exact: true }).getByRole("button", { name: /^Open / }).count(), 2);
+    assert.equal(await page.locator("[data-board-photo]").count(), 2);
+    assert.equal(await page.getByLabel("Matching photos", { exact: true }).count(), 0);
     await geometry(page);
     await page.screenshot({ path: `${evidence}/photo-search-board-390.png` });
     await page.keyboard.press("Escape");

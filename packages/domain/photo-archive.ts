@@ -25,13 +25,23 @@ function safePackagePath(entry: Entry) {
   return { name, segments };
 }
 
+function supportedEntry(entry: Entry, name: string, segments: string[]) {
+  const basename = segments.at(-1)!;
+  const sidecar = /\.(json|xmp)$/iu.test(basename) && entry.uncompressedSize <= 200_000;
+  const supported = !name.endsWith("/") && entry.uncompressedSize > 0 && entry.uncompressedSize <= maxPhotoBytes && [0, 8].includes(entry.compressionMethod)
+    && !(entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250)
+    && !segments.some((part) => part === "__MACOSX" || part.startsWith(".")) && (sidecar || hasPhotoExtension(basename));
+  return { sidecar, supported };
+}
+
 export async function scanPhotoArchive(path: string, onFile: (input: {
   relative: string; name: string; bytes: number; sidecar: boolean; extract: (destination: string) => Promise<void>;
   digest: () => Promise<string>;
-}) => Promise<void>, signal: AbortSignal) {
+}) => Promise<void>, signal: AbortSignal, onCatalog?: (photos: number) => Promise<void>) {
   const options = { autoClose: false, lazyEntries: true, strictFileNames: true, validateEntrySizes: true };
   // Inspect the entire directory before extracting entries. Network, disk and queue work happens in the second pass.
   const validated = await openPromise(path, options).catch(() => { throw new InvalidPhotoArchive(); });
+  let photoCount = 0;
   try {
     if (validated.entryCount > maxEntries) throw new InvalidPhotoArchive();
     let expanded = 0;
@@ -39,7 +49,9 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
     try {
       for await (const entry of validated.eachEntry()) {
         signal.throwIfAborted();
-        const { name } = safePackagePath(entry);
+        const { name, segments } = safePackagePath(entry);
+        const { supported, sidecar } = supportedEntry(entry, name, segments);
+        if (supported && !sidecar) photoCount++;
         const key = name.replace(/\/$/u, "");
         expanded += entry.uncompressedSize;
         if (seen.has(key) || expanded > maxExpanded) throw new InvalidPhotoArchive();
@@ -50,6 +62,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       throw new InvalidPhotoArchive();
     }
   } finally { validated.close(); }
+  await onCatalog?.(photoCount);
 
   const zip = await openPromise(path, options);
   let skipped = 0;
@@ -58,11 +71,9 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       signal.throwIfAborted();
       const { name: relative, segments } = safePackagePath(entry);
       const name = segments.at(-1)!;
-      const sidecar = /\.(json|xmp)$/iu.test(name) && entry.uncompressedSize <= 200_000;
+      const { sidecar, supported } = supportedEntry(entry, relative, segments);
       if (relative.endsWith("/")) continue;
-      if (!entry.uncompressedSize || entry.uncompressedSize > maxPhotoBytes || ![0, 8].includes(entry.compressionMethod)
-        || entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250 || segments.some((part) => part === "__MACOSX" || part.startsWith("."))
-        || (!sidecar && !hasPhotoExtension(name))) {
+      if (!supported) {
         skipped++;
         continue;
       }

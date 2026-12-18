@@ -7,6 +7,77 @@ import { lock } from "@7book/ai";
 import { queueAnalysis } from "./analysis-queue";
 import { admitPhotoAnalysis } from "./hosted-processing";
 
+export type BatchProgress = {
+  files: { name: string; bytes: number | null; transferred: number; state: string; started: string | null }[];
+  scan: { total: number; checked: number; fresh: number; eta: number | null; current: number | null; expected: number | null; currency: string | null; active: boolean } | null;
+  processing: { total: number; done: number; failed: number; eta: number | null; costs: { currency: string; current: number; expected: number | null }[]; active: boolean } | null;
+};
+
+export async function readBatchProgress(owner: string, batches: string[]) {
+  const result = new Map<string, BatchProgress>();
+  if (!batches.length) return result;
+  const { rows } = await pool.query<{ id: string; files: BatchProgress["files"]; scan_total: number; scan_checked: number; scan_new: number;
+    scan_started: Date | null; scan_active: boolean; approved_total: number; approved_at: Date | null; done: number;
+    active: boolean; failed: number; costs: { currency: string; current: number; priced: number }[]; approved_cost: number | null; approved_currency: string | null }>(`SELECT b.id,
+    coalesce(drive.files,'[]') AS files,coalesce(scan.total,0)::int AS scan_total,coalesce(scan.checked,0)::int AS scan_checked,
+    coalesce(scan.fresh,0)::int AS scan_new,scan.started AS scan_started,coalesce(scan.active,false) AS scan_active,
+    coalesce(approval.total,0)::int AS approved_total,approval.started AS approved_at,approval.cost AS approved_cost,approval.currency AS approved_currency,
+    coalesce(usage.done,0)::int AS done,coalesce(usage.costs,'[]') AS costs,
+    (SELECT count(*)::int FROM asset a JOIN import_approval i ON i.id=a.assessment_approval WHERE i.batch=b.id AND a.deleted_at IS NULL
+      AND a.processing_canceled_at IS NULL AND NOT EXISTS (SELECT 1 FROM photo_assessment_usage u WHERE u.asset=a.id AND u.approval=i.id)
+      AND (a.state='failed' OR EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='vision' AND t.payload->>'asset'=a.id::text AND t.state='failed'))) AS failed,
+    (EXISTS(SELECT 1 FROM upload_session u WHERE u.batch=b.id AND u.state='transferring' AND u.approval IS NOT NULL)
+      OR EXISTS(SELECT 1 FROM asset a JOIN import_approval i ON i.id=a.assessment_approval WHERE i.batch=b.id AND a.deleted_at IS NULL
+        AND a.processing_canceled_at IS NULL AND NOT a.awaiting_assessment_approval AND NOT EXISTS(
+          SELECT 1 FROM photo_assessment_usage u WHERE u.asset=a.id AND u.approval=i.id)
+        AND (a.state='queued' OR EXISTS (SELECT 1 FROM processing_task t WHERE t.kind IN ('prepare','vision')
+          AND t.payload->>'asset'=a.id::text AND t.state IN ('pending','running','blocked'))))) AS active
+    FROM import_batch b
+    LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('name',coalesce(i.name,u.name,'Selected Drive file'),
+      'bytes',coalesce(i.bytes,u.bytes),'transferred',i.transferred_bytes,'state',CASE WHEN d.state='failed' AND i.state='pending' THEN 'failed' ELSE i.state END,
+      'started',i.started_at) ORDER BY i.name,i.file) files FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
+      LEFT JOIN upload_session u ON u.id=i.upload WHERE d.batch=b.id) drive ON true
+    LEFT JOIN LATERAL (SELECT sum(u.scan_total) total,sum(u.scan_checked) checked,sum(u.scan_new) fresh,min(u.scan_started_at) started,
+      bool_or(u.state='transferring') active FROM upload_session u WHERE u.batch=b.id AND u.approval IS NULL AND u.state IN ('transferring','staged')
+      AND u.scan_total IS NOT NULL) scan ON true
+    LEFT JOIN LATERAL (SELECT sum((quote->>'toProcess')::int) total,min(approved_at) started,sum((quote->>'cost')::float8) cost,
+      CASE WHEN count(DISTINCT quote->'rate'->>'currency')=1 THEN min(quote->'rate'->>'currency') END currency
+      FROM import_approval i WHERE i.batch=b.id) approval ON true
+    LEFT JOIN LATERAL (SELECT (SELECT count(DISTINCT u.asset) FROM photo_assessment_usage u JOIN import_approval i ON i.id=u.approval
+      WHERE i.batch=b.id AND u.owner=b.owner) done,
+      (SELECT jsonb_agg(jsonb_build_object('currency',currency,'current',cost,'priced',priced)) FROM (
+        SELECT CASE WHEN u.actual_cost_usd IS NOT NULL THEN 'USD' ELSE u.currency END AS currency,
+          sum(coalesce(u.actual_cost_usd,u.estimated_cost))::float8 AS cost,count(DISTINCT u.asset)::int AS priced
+        FROM photo_assessment_usage u JOIN import_approval i ON i.id=u.approval
+        WHERE i.batch=b.id AND u.owner=b.owner AND coalesce(u.actual_cost_usd,u.estimated_cost) IS NOT NULL GROUP BY 1
+      ) totals WHERE currency IS NOT NULL) costs) usage ON true
+    WHERE b.owner=$1 AND b.id=ANY($2::uuid[])`, [owner,batches]);
+  const needsEstimate = rows.some((row) => row.scan_total > 0);
+  const rate = !hosted && needsEstimate ? await loadAssessmentPrice(owner) : null;
+  const tokens = rate ? await estimateAssessmentTokens(owner) : null;
+  const average = rate && tokens ? estimateAssessmentCost(tokens, rate) : hosted ? 1 : null;
+  const eta = (total: number, done: number, started: Date | null) => started && done > 0 && done < total
+    ? Math.ceil((Date.now() - started.getTime()) / 1000 / done * (total - done)) : null;
+  for (const row of rows) {
+    const fresh = row.scan_new;
+    const scan = row.scan_total > 0 ? { total: row.scan_total, checked: row.scan_checked, fresh,
+      eta: row.scan_active ? eta(row.scan_total,row.scan_checked,row.scan_started) : null,
+      current: average !== null ? fresh * average : null,
+      expected: average !== null && row.scan_checked > 0 ? fresh * average + fresh / row.scan_checked * Math.max(0,row.scan_total-row.scan_checked) * average : null,
+      currency: hosted ? "credits" : rate?.currency ?? null, active: row.scan_active } : null;
+    const done = row.done;
+    const total = Math.max(row.approved_total,done+row.failed);
+    const remaining = Math.max(0,total-done-row.failed);
+    const costs = row.costs.map((cost) => ({ currency: cost.currency, current: cost.current,
+      expected: row.costs.length === 1 && cost.priced === done && done ? cost.current + cost.current / done * remaining : null }));
+    if (!costs.length && row.approved_currency && row.approved_cost !== null) costs.push({currency:row.approved_currency,current:0,expected:row.approved_cost});
+    const processing = row.approved_at ? { total: row.active ? total : done+row.failed, done, failed: row.failed,
+      eta: row.active ? eta(total-row.failed,done,row.approved_at) : null, costs, active: row.active } : null;
+    result.set(row.id,{files:row.files,scan,processing});
+  }
+  return result;
+}
+
 export async function readUploadReviews(owner: string, offset = 0, limit = 100) {
   const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; failed: number }>(`
     SELECT b.id,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
@@ -25,7 +96,8 @@ export async function readUploadReviews(owner: string, offset = 0, limit = 100) 
     GROUP BY b.id
     HAVING count(u.id) FILTER (WHERE u.state IN ('staged','transferring') OR u.state='excluded' AND u.photo_hashes=ARRAY[]::text[])>0 OR EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) OR EXISTS (SELECT 1 FROM google_drive_import WHERE batch=b.id)
     ORDER BY pending DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit]);
-  return rows;
+  const progress = await readBatchProgress(owner, rows.map(({ id }) => id));
+  return rows.map((row) => ({ ...row, progress: progress.get(row.id) }));
 }
 
 async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
@@ -78,7 +150,8 @@ export async function readUploadReview(owner: string, batch: string) {
   const { rows: history } = await pool.query<{ approved_at: Date; quote: UploadQuote }>(`
     SELECT a.approved_at,a.quote-'newHashes' AS quote FROM import_approval a JOIN import_batch b ON b.id=a.batch
     WHERE b.owner=$1 AND b.id=$2 ORDER BY a.approved_at DESC`, [owner, batch]);
-  return { entry, quote, key, history };
+  const progress = (await readBatchProgress(owner, [batch])).get(batch);
+  return { entry, quote, key, history, progress };
 }
 
 export async function approveUploadReview(owner: string, batch: string, expected: string) {

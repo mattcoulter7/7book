@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { BookError, id } from "@7book/contracts";
-import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes } from "@7book/contracts/photos";
+import { hasPhotoExtension, isPhotoArchive, takeoutMetadataGroup, maxArchiveBytes, maxPhotoBytes } from "@7book/contracts/photos";
 import { pool, transaction } from "@7book/db";
 import { storagePath } from "@7book/storage";
 import { hosted, takeHostedUsage } from "./credits";
@@ -43,7 +43,7 @@ const fileId = z.string().regex(/^[\w-]{1,255}$/u);
 export const driveImport = z.object({
   project: id, selection: id, token: z.string().regex(/^[\x21-\x7e]{1,4096}$/u),
   expiresIn: z.number().int().min(60).max(3600),
-  files: z.array(z.object({ id: fileId, resourceKey: fileId.optional() })).min(1).max(driveSelectionLimit),
+  files: z.array(z.object({ id: fileId, resourceKey: fileId.optional(), name: z.string().max(255).optional(), size: z.number().int().positive().max(maxArchiveBytes).optional() })).min(1).max(driveSelectionLimit),
 });
 
 function encrypt(token: string, selection: string) {
@@ -115,21 +115,31 @@ export async function startDriveImport(owner: string, input: z.infer<typeof driv
   return transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["drive:" + owner]);
     const { rows: [existing] } = await tx.query<{ batch: string }>(`SELECT d.batch FROM google_drive_import d
-      JOIN import_batch b ON b.id=d.batch WHERE d.id=$1 AND b.owner=$2`, [input.selection, owner]);
+      JOIN import_batch b ON b.id=d.batch WHERE coalesce(d.selection,d.id)=$1 AND b.owner=$2 ORDER BY (d.id=$1) DESC,b.created_at,b.id LIMIT 1`, [input.selection, owner]);
     if (existing) return existing.batch;
     const active = await tx.query(`SELECT 1 FROM google_drive_import d JOIN import_batch b ON b.id=d.batch
       WHERE b.owner=$1 AND b.canceled_at IS NULL AND d.state='importing' AND d.expires_at>now()`, [owner]);
     if (active.rowCount) throw new BookError("DRIVE_BUSY", "Wait for the current Google Drive transfer to finish.", 409);
     if (hosted) await takeHostedUsage(tx, owner, "google_drive", 5);
-    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names)
-      SELECT id,owner,$3,ARRAY['Google Drive'] FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL RETURNING id`,
-    [input.project, owner, input.selection]);
-    if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-    await tx.query(`INSERT INTO google_drive_import(id,batch,token,expires_at)
-      VALUES ($1,$2,$3,now()+$4*interval '1 second')`, [input.selection, batch.id, encrypt(input.token, input.selection), input.expiresIn - 30]);
-    for (const file of input.files) await tx.query(`INSERT INTO google_drive_item(import,file,resource_key)
-      VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [input.selection, file.id, file.resourceKey ?? null]);
-    return batch.id;
+    const files = [...new Map(input.files.map((file) => [file.id, file])).values()];
+    const groups = files.filter((file) => file.name && isPhotoArchive(file.name)).map((file) => [file]);
+    const photos = files.filter((file) => !file.name || !isPhotoArchive(file.name));
+    if (photos.length) groups.push(photos);
+    const batches: string[] = [];
+    for (const [index, group] of groups.entries()) {
+      const transfer = index === 0 ? input.selection : randomUUID();
+      const name = group.length === 1 && group[0].name ? group[0].name : "Google Drive · " + group.length + " files";
+      const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
+        SELECT id,owner,$3,ARRAY[$4::text],$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL RETURNING id`,
+      [input.project, owner, transfer, name, group.length === 1 ? takeoutMetadataGroup(name) : null]);
+      if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      batches.push(batch.id);
+      await tx.query(`INSERT INTO google_drive_import(id,batch,token,expires_at,selection)
+        VALUES ($1,$2,$3,now()+$4*interval '1 second',$5)`, [transfer, batch.id, encrypt(input.token, transfer), input.expiresIn - 30, input.selection]);
+      for (const file of group) await tx.query(`INSERT INTO google_drive_item(import,file,resource_key,name,bytes)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [transfer, file.id, file.resourceKey ?? null, file.name ?? null, file.size ?? null]);
+    }
+    return batches[0];
   });
 }
 
@@ -186,6 +196,7 @@ export async function processGoogleDrive(shutdown: AbortSignal) {
     const name = file.name.replace(/[/\\\p{Cc}]/gu, "").normalize("NFC").trim();
     const limit = isPhotoArchive(name) ? maxArchiveBytes : hasPhotoExtension(name) ? maxPhotoBytes : 0;
     if (name.length > 255 || !file.size || file.size > limit || file.capabilities?.canDownload === false) throw new DriveError(422);
+    await pool.query("UPDATE google_drive_item SET name=$3,bytes=$4,transferred_bytes=0,started_at=now() WHERE import=$1 AND file=$2", [work.id,item.file,name,file.size]);
     const staged = await stat(target).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     // Reserve library quota before transferring bytes. Registration is idempotent on retries.
     await registerPhotoUpload({ owner: work.owner, project: work.project, batch: work.id, upload: item.upload, name, bytes: file.size, review: true });
@@ -195,9 +206,14 @@ export async function processGoogleDrive(shutdown: AbortSignal) {
       const response = await get();
       if (!response.body) throw new DriveError(422);
       let bytes = 0;
+      let lastProgress = 0;
       const meter = new Transform({ transform(chunk: Buffer, _encoding, done) {
         bytes += chunk.length;
-        done(bytes > file.size! ? new DriveError(422) : null, chunk);
+        if (bytes > file.size!) return done(new DriveError(422));
+        if (Date.now() - lastProgress >= 2000) {
+          lastProgress = Date.now();
+          void pool.query("UPDATE google_drive_item i SET transferred_bytes=$3 FROM google_drive_import d WHERE i.import=d.id AND d.id=$1 AND i.file=$2 AND d.lease=$4", [work.id,item.file,bytes,work.lease]).then(() => done(null,chunk),done);
+        } else done(null,chunk);
       } });
       await mkdir(dirname(target), { recursive: true });
       const reader = response.body.getReader();
@@ -235,7 +251,7 @@ export async function processGoogleDrive(shutdown: AbortSignal) {
     await transaction(async (tx) => {
       const updated = await tx.query("UPDATE google_drive_import SET lease=NULL,lease_until=NULL,attempts=0,available_at=now() WHERE id=$1 AND lease=$2", [work.id, work.lease]);
       if (!updated.rowCount) return;
-      await tx.query("UPDATE google_drive_item SET state=$3,resource_key=NULL WHERE import=$1 AND file=$2", [work.id, item.file, state]);
+      await tx.query("UPDATE google_drive_item SET state=$3,resource_key=NULL,transferred_bytes=CASE WHEN $3='done' THEN coalesce(bytes,transferred_bytes) ELSE transferred_bytes END WHERE import=$1 AND file=$2", [work.id, item.file, state]);
       if (state === "failed") await tx.query(`UPDATE upload_session SET state='excluded',photo_hashes=ARRAY[]::text[],updated_at=now()
         WHERE id=$1 AND state='transferring' AND approval IS NULL`, [item.upload]);
     });

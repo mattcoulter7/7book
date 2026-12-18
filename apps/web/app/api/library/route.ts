@@ -4,6 +4,7 @@ import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { inspectAsset, readAccountGallery, updateGallery } from "@7book/domain/account-gallery";
 import { receiveSidecar } from "@7book/domain/metadata";
+import { readPersonalPlaces } from "@7book/domain/personal-places";
 import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
 
 const updateLimit = 220_000;
@@ -22,8 +23,10 @@ export async function GET(request: Request) {
     const query = new URL(request.url).searchParams;
     const asset = id.optional().parse(query.get("asset") ?? undefined);
     const project = id.optional().parse(query.get("project") ?? undefined);
+    const place = z.string().regex(/^[a-f0-9]{64}$/u).optional().parse(query.get("place") ?? undefined);
+    const placeAssets = place ? (await readPersonalPlaces(user.id)).find((item) => item.id === place)?.assets ?? [] : undefined;
     const result = query.get("removed") === "1" ? await listLibraryRemovals(user.id)
-      : asset ? await inspectAsset(user.id, asset, project) : await readAccountGallery(user.id, project, query.get("reuse") === "1");
+      : asset ? await inspectAsset(user.id, asset, project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets);
     return Response.json(result, { headers: { "cache-control": "private, no-store" } });
   } catch (error) { return failure(error); }
 }

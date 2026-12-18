@@ -11,6 +11,7 @@ import { renderContactCard } from "./contact-card";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, takeHostedUsage } from "./credits";
 import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
+import { matchPersonalPlaces, readPersonalPlaces } from "./personal-places";
 import { usesGeoapify } from "./geoapify";
 import { takeHostedProviderBudget } from "./hosted-processing";
 
@@ -152,8 +153,8 @@ export async function runStory(task: IngestionTask) {
   const { draft } = z.object({ draft: id }).parse(task.payload);
   const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; automatic?: boolean; location?: string | null;
     place?: { latitude: number; longitude: number }; confirmedPlace?: boolean; photos?: { venueText?: string | null }[];
-    leadingVenue?: { name: string; regions: string[] } | null }; project: string }>(`SELECT d.input,m.project
-    FROM memory_story_draft d JOIN memory m ON m.id=d.memory WHERE d.id=$1 AND d.state='pending'`, [draft]);
+    leadingVenue?: { name: string; regions: string[] } | null }; project: string; owner: string }>(`SELECT d.input,m.project,p.owner
+    FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
   if (!record) return transaction((tx) => finishIngestionTask(tx, task));
   const cancelled = new AbortController();
   const watch = setInterval(() => {
@@ -171,6 +172,10 @@ export async function runStory(task: IngestionTask) {
       regions = record.input.leadingVenue.regions;
     }
     else if (usesGeoapify() && record.input.location) title = record.input.location;
+    else if (coordinate && usesGeoapify()) {
+      const saved = matchPersonalPlaces(await readPersonalPlaces(record.owner), undefined, coordinate, true);
+      if (saved.length === 1) { title = saved[0].placeLabel; regions = saved[0].regions; }
+    }
     else if (coordinate && !usesGeoapify()) {
       resolved = await resolvePhotoPlace(coordinate, cancelled.signal, true);
       regions = resolved?.regions ?? [];

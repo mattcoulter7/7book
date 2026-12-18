@@ -1,0 +1,10 @@
+﻿.personal-place-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 14px; }
+.personal-place-card { border: 1px solid var(--ink); border-radius: 12px; background: var(--paper); overflow: hidden; min-width: 0; }
+.personal-place-link { display: grid; gap: 6px; padding-bottom: 9px; color: inherit; text-decoration: none; }
+.personal-place-link img, .personal-place-empty { display: grid; place-items: center; width: 100%; aspect-ratio: 4/3; object-fit: cover; background: var(--mint); }
+.personal-place-link strong, .personal-place-link small { margin-inline: 10px; overflow-wrap: anywhere; }
+.personal-place-link:hover strong { text-decoration: underline; }
+.personal-place-map { display: inline-flex; align-items: center; gap: 5px; margin: 0 10px 10px; min-height: 28px; }
+@media (max-width: 600px) {
+  .personal-place-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 135px), 1fr)); gap: 12px; }
+}

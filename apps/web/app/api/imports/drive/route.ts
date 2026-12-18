@@ -14,7 +14,7 @@ export async function POST(request: Request) {
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.length;
-      if (bytes > 20_000) {
+      if (bytes > 32_000) {
         await reader.cancel();
         return Response.json({ message: "Choose fewer files." }, { status: 413 });
       }

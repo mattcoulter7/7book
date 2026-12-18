@@ -80,11 +80,9 @@ async function main() {
     await authenticate(tablet, fixture.token);
     const library = await tablet.newPage();
     await library.goto(origin + "/photos");
-    await library.locator(".gallery-review-upload").getByRole("link", { name: "Checking files", exact: true }).waitFor();
+    await library.locator(".gallery-review-upload").getByRole("link", { name: "View progress", exact: true }).waitFor();
     await library.getByLabel("Group photos").selectOption("date");
     await complete(transfer.id);
-    await library.getByRole("button", { name: "Review uploads" }).waitFor();
-    await library.getByRole("button", { name: "Review uploads" }).tap();
     await library.locator(".gallery-review-upload").getByRole("link", { name: "Review processing", exact: true }).waitFor();
     await screenshot(library, "review-from-second-device-820");
     await tablet.close();

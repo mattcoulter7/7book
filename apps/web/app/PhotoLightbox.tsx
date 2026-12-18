@@ -72,6 +72,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [version, setVersion] = useState(0);
   const [activity, setActivity] = useState(0);
   const [suggestions, setSuggestions] = useState<{ asset: string; project: string; count: number }>();
+  const [showSuggestedPlace, setShowSuggestedPlace] = useState<string>();
   const [historyStatus, setHistoryStatus] = useState("");
   const [removal, setRemoval] = useState<{ asset: string; book?: string; impact?: Awaited<ReturnType<typeof photoRemovalImpact>> }>();
   const removalOpener = useRef<HTMLButtonElement>(null);
@@ -103,6 +104,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const reviewBooks = project ?? detail?.projects.map(({ id }) => id).join(",");
   const reviewProject = suggestions?.asset === asset ? suggestions.project : undefined;
   const suggestionCount = suggestions?.asset === asset ? suggestions.count : 0;
+  const localPlaceSuggestion = Boolean(calendar || detail?.nearby);
+  const localRotationSuggestion = rotation.success && rotation.data.confidence >= .85;
+  const manualPlaceOnly = manualPlace && showSuggestedPlace !== asset;
   const mapLink = metadata?.place || metadata?.label || metadata?.googlePlaceId
     ? "/photos?" + new URLSearchParams({ location: asset, ...(project ? { book: project } : {}) }) : null;
 
@@ -169,7 +173,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       if (!abort.signal.aborted) setSuggestions(undefined);
     })().catch(() => {});
     return () => abort.abort();
-  }, [asset, reviewBooks, version, detail?.visual_revision, collaborator, frameContent, reviewing]);
+  }, [asset, reviewBooks, version, activity, detail?.visual_revision, collaborator, frameContent, reviewing]);
   useEffect(() => {
     setGooglePlace(undefined);
     const placeId = metadata?.googlePlaceId;
@@ -300,8 +304,15 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           edited={Boolean(detail.visual_transform)} suggestedTurn={imageEdit.suggested} close={() => setImageEdit(undefined)} saved={() => {
             setImageEdit(undefined); setVersion((value) => value + 1); router.refresh();
           }} /> : frameContent ?? (available ? <FullPhoto key={asset + ":" + (detail?.visual_revision ?? version)} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
-        {!editingImage && !reviewing && !collaborator && reviewProject && suggestionCount > 0 && <Link className="photo-suggestions button"
-          href={`/projects/${reviewProject}?view=review&photo=${asset}`}><Sparkles size={16} /> {suggestionCount} {suggestionCount === 1 ? "suggestion" : "suggestions"}</Link>}
+        {!editingImage && !collaborator && (localPlaceSuggestion || localRotationSuggestion || reviewProject && suggestionCount > 0) &&
+          (reviewProject && suggestionCount > 0 ? <Link className="photo-suggestions button"
+            href={`/projects/${reviewProject}?view=review&photo=${asset}`}><Sparkles size={16} /> {suggestionCount} {suggestionCount === 1 ? "suggestion" : "suggestions"}</Link>
+            : <button className="photo-suggestions button" type="button" onClick={(event) => {
+              trigger.current = event.currentTarget;
+              setIssue("");
+              if (localPlaceSuggestion) setShowSuggestedPlace(asset);
+              setPanel({ asset, type: localPlaceSuggestion ? "place" : "info" });
+            }}><Sparkles size={16} /> {localPlaceSuggestion && localRotationSuggestion ? "Suggestions" : "1 suggestion"}</button>)}
         {!frameContent && !editingImage && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
         {!frameContent && !editingImage && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
       </div>
@@ -441,14 +452,15 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <button disabled={saving}>Save date</button>
         </form>}
         {panel === "place" && metadata && <fieldset disabled={saving}>
-          {!manualPlace && calendar && <div className="photo-actions">
+          {!manualPlaceOnly && calendar && <div className="photo-actions">
             <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
+            {calendar.lookup_source && <small>{calendar.lookup_source === "personal" ? "Your places" : "Geoapify"}{calendar.distanceMeters !== null && ` · ${calendar.distanceMeters} m from the camera pin`}</small>}
             <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name, googlePlaceId: null,
               latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
           </div>}
-          {!manualPlace && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker savedVenue={venue} focusSearch={manualPlace}
-            initial={!manualPlace && detail?.nearby ? { ...detail.nearby, fromReference: true }
+          {!manualPlaceOnly && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
+          <PlacePicker savedVenue={venue} focusSearch={manualPlaceOnly}
+            initial={!manualPlaceOnly && detail?.nearby ? { ...detail.nearby, fromReference: true }
               : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place,
                 placeDetails: metadata.venuePoint ? { ...metadata.venuePoint, regions: metadata.placeRegions } : undefined,
                 fromReference: metadata.placeEvidence === "reference" }}

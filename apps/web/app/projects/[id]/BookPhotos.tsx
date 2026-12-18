@@ -143,7 +143,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     if (rejected.length) messages.push(`${rejected.length} files could not be added.`);
     try {
       forBook(project).addFiles(photos.map((file) => ({ data: file, name: file.name, type: file.type,
-        meta: { batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}) } })));
+        meta: { batch: isPhotoArchive(file.name) ? crypto.randomUUID() : batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}) } })));
     } catch { messages.push("Some files were already added. Check the transfer list."); }
     let linked = 0;
     let waiting = 0;

@@ -57,6 +57,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     if (independent.status === "fulfilled" && independent.value?.placeLabel) {
       setLabel((current) => current || independent.value.placeLabel);
       setPlaceDetails(independent.value.placeDetails);
+      if (independent.value.source) setAddress([independent.value.placeLabel, independent.value.source === "personal" ? "Your places" : "Geoapify", independent.value.distanceMeters !== undefined ? `${Math.round(independent.value.distanceMeters)} m from pin` : null].filter(Boolean).join(" · "));
     }
     setLookingUp(false);
   }
@@ -125,7 +126,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setResults([]);
     setHighlight(-1);
     setSearchStatus("");
-    setAddress([item.name, item.address].filter(Boolean).join(" · "));
+    setAddress([item.name, item.source === "personal" ? "Your places" : item.source === "geoapify" ? "Geoapify" : null, item.distanceMeters !== undefined ? `${Math.round(item.distanceMeters)} m from pin` : null, item.address].filter(Boolean).join(" · "));
     setPlaceId(item.id ?? null);
     setPlaceDetails(undefined);
     setCredit(item.attributions);
@@ -137,7 +138,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setBoundary(undefined);
     map.current?.show(item);
     setQuery("");
-    if (item.source === "geoapify") {
+    if (item.source === "geoapify" || item.source === "personal") {
       setLabel(item.name);
       setPlacePoint(position);
       setPlaceDetails({ ...position, regions: item.regions });
@@ -215,9 +216,9 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         <ul id={list} role="listbox" aria-label="Matching places">{results.map((item, index) =>
           <li key={item.name + "-" + index} id={list + "-" + index} role="option" aria-selected={index === highlight}
             onPointerDown={(event) => event.preventDefault()} onClick={() => select(item)}>
-            <strong>{item.name}</strong>{item.address && <small>{item.address}</small>}
+            <strong>{item.name}</strong>{item.source && <small>{item.source === "personal" ? "Your places" : "Geoapify"}{item.distanceMeters !== undefined && ` · ${Math.round(item.distanceMeters)} m from pin`}</small>}{item.address && <small>{item.address}</small>}
           </li>)}</ul>
-        {independent ? <GeoapifyAttribution /> : <small translate="no">Google Maps</small>}
+        {independent ? results.some((item) => item.source === "geoapify") && <GeoapifyAttribution /> : <small translate="no">Google Maps</small>}
       </div>}
     </div>
     {searchStatus && <small role="status">{searchStatus}</small>}

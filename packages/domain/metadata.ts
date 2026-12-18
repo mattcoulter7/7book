@@ -175,12 +175,15 @@ export async function refreshMetadata(tx: Tx, asset: string, sidecar: Record<str
 
 export async function reconcileSidecars(tx: Tx, batch: string, owner: string, directory: string,
   only?: string[], incoming?: { filename: string; data: Record<string, unknown> }, completedName?: string) {
+  batch = await metadataBatch(tx, batch);
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["sidecars:" + batch + ":" + directory]);
   const { rows } = await tx.query<{ filename: string; asset: string | null; data: Record<string, unknown>; related_assets: string[] }>(
     "SELECT filename,asset,data,related_assets FROM imported_sidecar WHERE batch=$1 AND directory=$2 ORDER BY filename", [batch, directory]);
   const aliases = only && new Set(only);
   const { rows: photos } = await tx.query<{ filename: string; asset: string }>(
-    "SELECT filename,asset FROM imported_photo_name WHERE batch=$1 AND directory=$2", [batch, directory]);
+    `SELECT DISTINCT n.filename,n.asset FROM imported_photo_name n JOIN import_batch source ON source.id=$1
+    JOIN import_batch peer ON peer.id=n.batch AND peer.owner=source.owner AND peer.project=source.project
+    WHERE n.directory=$2 AND (peer.id=source.id OR peer.metadata_group=source.metadata_group)`, [batch, directory]);
   if (completedName && aliases) {
     const family = filenameKey(originalTakeoutFilename(completedName) ?? completedName);
     for (const { filename } of photos) {
@@ -249,6 +252,13 @@ export async function reconcileSidecars(tx: Tx, batch: string, owner: string, di
   return matches;
 }
 
+export async function metadataBatch(tx: Tx, batch: string) {
+  const { rows: [row] } = await tx.query<{ id: string }>(`SELECT peer.id FROM import_batch source JOIN import_batch peer ON
+    peer.project=source.project AND peer.owner=source.owner AND peer.metadata_group=source.metadata_group
+    WHERE source.id=$1 ORDER BY peer.created_at,peer.id LIMIT 1`, [batch]);
+  return row?.id ?? batch;
+}
+
 export async function receiveSidecar(owner: string, project: string, input: unknown) {
   const { batch, relative, filename, text } = z.object({ batch: id, relative: z.string().max(1024),
     filename: z.string().max(255).regex(/^[^/\\\p{Cc}]+$/u), text: z.string().max(200_000),
@@ -260,9 +270,10 @@ export async function receiveSidecar(owner: string, project: string, input: unkn
       SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL ON CONFLICT(project,client_key)
       DO UPDATE SET closed_at=NULL WHERE import_batch.canceled_at IS NULL RETURNING id`, [project, owner, batch]);
     if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+    const matchingBatch = await metadataBatch(tx, record.id);
     await tx.query(`INSERT INTO imported_sidecar(batch,directory,filename,data) VALUES ($1,$2,$3,$4)
-      ON CONFLICT(batch,directory,filename) DO NOTHING`, [record.id, directory, filename, data]);
-    const matches = await reconcileSidecars(tx, record.id, owner, directory, [filenameKey(filename)], { filename, data });
+      ON CONFLICT(batch,directory,filename) DO NOTHING`, [matchingBatch, directory, filename, data]);
+    const matches = await reconcileSidecars(tx, matchingBatch, owner, directory, [filenameKey(filename)], { filename, data });
     return { matched: Boolean(matches?.get(filename)) };
   });
 }

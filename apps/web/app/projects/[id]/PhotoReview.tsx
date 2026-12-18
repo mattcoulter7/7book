@@ -63,7 +63,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
   const option = matched?.options[matched.index];
   const label = option?.label ?? (googleLabel?.key === cardScope ? googleLabel?.label : undefined);
   const position = option?.point ?? coordinate ?? (lookup?.atPin ? lookup.near : undefined);
-  const mapId = option?.source === "geoapify" ? undefined : option?.id ?? savedId;
+  const mapId = option?.source === "geoapify" || option?.source === "personal" ? undefined : option?.id ?? savedId;
   const map = position || mapId ? "https://www.google.com/maps/search/?" + new URLSearchParams({
     api: "1", query: position ? position.latitude + "," + position.longitude : label || place?.value.placeLabel || "Saved place",
     ...(mapId ? { query_place_id: mapId } : {}),
@@ -377,13 +377,13 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
       <div className="review-choice">
         {!printOnly && card.type !== "placeConflict" && <small>{suggestionGuide[card.type].label}</small>}
         <h3>{option?.label || (!place?.value.placeLabel && label) || card.title}</h3>
-        {label && (option?.source === "geoapify" ? <GeoapifyAttribution />
+        {label && (option?.source === "personal" ? <small>Your places</small> : option?.source === "geoapify" ? <GeoapifyAttribution />
           : <small className="google-place-attribution" translate="no">Google Maps</small>)}
         {option?.address && option.address !== option.label && <p>{option.address}</p>}
         {map && <div className="review-place-pin">
           <a href={map} target="_blank" rel="noreferrer">{option?.cameraDistanceMeters === undefined ? "Check pin on Google Maps" : "View suggested place on Google Maps"}</a>
         </div>}
-        {option?.cameraDistanceMeters !== undefined && <small>About {Math.round(option.cameraDistanceMeters / 10) * 10} m from the {lookup?.referencePin ? "reference" : "camera"} pin</small>}
+        {option?.cameraDistanceMeters !== undefined && <small>About {option.source ? Math.round(option.cameraDistanceMeters) : Math.round(option.cameraDistanceMeters / 10) * 10} m from the {lookup?.referencePin ? "reference" : "camera"} pin</small>}
         {!review.geoapifyMode && !lookup && savedId && !place?.value.placeLabel && !label && <button type="button" className="quiet" disabled={lookingUp}
           onClick={() => void lookupGooglePlace()}>Show saved place</button>}
         {lookup && !matched && (card.lookupKey ? <small role="status">Finding places in the background…</small>
@@ -400,6 +400,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
           <ul className="review-place-choices">
             {card.choices.map((choice) => <li key={choice.key}>
               <strong>{choice.label}</strong>
+              {choice.venue?.source && <small>{choice.venue.source === "personal" ? "Your places" : "Geoapify"}{choice.venue.cameraDistanceMeters !== undefined && ` · ${choice.venue.cameraDistanceMeters} m from pin`}</small>}
               <small>{(choice.sources ?? [choice.type]).map((source) => suggestionGuide[source].label).join(" · ")}</small>
               {card.choices?.some((other) => other !== choice && other.label === choice.label) && choice.point &&
                 <small>{choice.venue?.address || `${choice.point.latitude.toFixed(4)}, ${choice.point.longitude.toFixed(4)}`}</small>}

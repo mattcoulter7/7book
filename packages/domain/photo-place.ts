@@ -6,6 +6,7 @@ import { mapPlaces, regionPlaces } from "@7book/book/regional-map";
 import { searchBoundary, type SearchBoundary } from "@7book/contracts/photo-search";
 import { isAddressLabel } from "@7book/contracts/place-label";
 
+import { matchPersonalPlaces, readPersonalPlaces } from "./personal-places";
 import { placesAtPin, searchGeoapify, usesGeoapify } from "./geoapify";
 
 const label = z.string().trim().min(1).max(100).refine((value) => !/[<>\p{Cc}]/u.test(value));
@@ -68,10 +69,16 @@ async function readGeocoder(url: URL, signal?: AbortSignal, retry = false): Prom
   } catch (error) { if (retry) throw error; return null; }
 }
 
-type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[]; boundary?: SearchBoundary; source?: "geoapify" };
+type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[]; boundary?: SearchBoundary; source?: "geoapify" | "personal"; distanceMeters?: number };
+const matchingName = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase().trim();
 
-export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false, areas = false, autocomplete = false): Promise<PlaceMatch[]> {
-  if (usesGeoapify()) return searchGeoapify(query, near, signal, retry, autocomplete);
+export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false, areas = false, autocomplete = false, owner?: string): Promise<PlaceMatch[]> {
+  if (usesGeoapify()) {
+    const personal = owner ? matchPersonalPlaces(await readPersonalPlaces(owner), query.split(",")[0], near) : [];
+    const external = await searchGeoapify(query, near, signal, retry, autocomplete).catch((error) => { if (!personal.length) throw error; return []; });
+    return [...personal, ...external.filter((entry) => !personal.some((saved) => matchingName(saved.placeLabel) === matchingName(entry.placeLabel)
+      && distanceKm(saved, entry) <= .035)).map((entry) => ({ ...entry, distanceMeters: near ? distanceKm(near, entry) * 1000 : undefined }))];
+  }
   const url = geocoder("search");
   const local = mapPlaces(query, await mapRegions());
   if (!url) return local;
@@ -105,14 +112,22 @@ export async function searchPhotoPlaces(query: string, near?: Place, signal?: Ab
   return [...new Map([...found, ...local].map((item) => [`${item.placeLabel}:${item.latitude.toFixed(4)}:${item.longitude.toFixed(4)}`, item])).values()].slice(0, 8);
 }
 
-export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retry = false) {
+export async function lookupPlacesAtPin(point: Place, signal?: AbortSignal, retry = false, owner?: string) {
+  const personal = owner ? matchPersonalPlaces(await readPersonalPlaces(owner), undefined, point, true) : [];
+  const external = await placesAtPin(point, signal, retry).catch((error) => { if (!personal.length) throw error; return []; });
+  return [...personal, ...external.filter((entry) => !personal.some((saved) => matchingName(saved.placeLabel) === matchingName(entry.placeLabel)
+    && distanceKm(saved, entry) <= .035)).map((entry) => ({ ...entry, distanceMeters: distanceKm(point, entry) * 1000 }))];
+}
+
+export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retry = false, owner?: string) {
   if (usesGeoapify()) {
-    const [place] = await placesAtPin(point, signal, retry);
+    const [place] = await lookupPlacesAtPin(point, signal, retry, owner);
     if (!place) return null;
+    const locality = "locality" in place ? place.locality : undefined;
     const specific = place.specific && distanceKm(point, place) <= .05;
-    return { name: specific ? place.placeLabel : place.locality ?? place.placeLabel, locality: place.locality ?? place.placeLabel,
+    return { name: specific ? place.placeLabel : locality ?? place.placeLabel, locality: locality ?? place.placeLabel,
       placeDetails: { ...(specific ? { latitude: place.latitude, longitude: place.longitude } : point), regions: place.regions },
-      specific, address: place.detail ?? null, regions: place.regions };
+      specific, address: place.detail ?? null, regions: place.regions, source: place.source, distanceMeters: place.distanceMeters };
   }
   const url = geocoder("reverse");
   if (url) {

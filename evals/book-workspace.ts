@@ -168,20 +168,20 @@ async function main() {
 
         const tabs = page.getByRole("navigation", { name: "Book workspace" });
         await tabs.getByRole("link", { name: /Memories/ }).click();
-        const memorySearch = page.getByRole("combobox", { name: "Search memories" });
+        const memorySearch = page.getByRole("textbox", { name: "Search memories and trips" });
         await memorySearch.fill("nonexistent memory");
         await page.getByText("No matching memories.", { exact: true }).waitFor();
+        assert.equal(await page.locator("[data-memory-card]").count(), 0);
         await memorySearch.fill("1000 steps");
-        const results = page.getByRole("listbox", { name: "Matching memories" });
-        await results.waitFor();
-        assert.equal(await results.getByRole("option").count(), 1);
-        const [searchBox, resultBox] = await Promise.all([memorySearch.boundingBox(), results.boundingBox()]);
-        assert.ok(searchBox && resultBox && Math.abs(searchBox.x - resultBox.x) < 2 && resultBox.y >= searchBox.y + searchBox.height);
+        await page.locator(`[data-memory-card="${memories[1]}"]`).waitFor();
+        assert.equal(await page.locator("[data-memory-card]").count(), 1);
         await capture(page, `memory-search-${width}`);
-        if (width === 390) await results.getByRole("option").tap();
-        else { await memorySearch.press("ArrowDown"); await memorySearch.press("Enter"); }
-        await page.waitForFunction((id) => document.activeElement?.closest("#memory-" + id) !== null &&
-          document.activeElement?.closest("#memory-" + id) !== undefined, memories[1]);
+        await memorySearch.fill("Melbourne");
+        await page.locator(`[data-memory-card="${memories[0]}"]`).waitFor();
+        assert.ok(await page.locator("[data-memory-card]").count() >= 3);
+        if (width === 390) await page.getByRole("button", { name: "Clear memory search" }).tap();
+        else await memorySearch.press("Escape");
+        await page.waitForFunction(() => (document.querySelector<HTMLInputElement>('input[aria-label="Search memories and trips"]')?.value ?? null) === "");
         const index = page.getByRole("slider", { name: "Jump to a trip or memory" });
         await index.press("End");
         const last = await index.inputValue();

@@ -92,6 +92,7 @@ jobs:
           node --import tsx evals/geoapify.ts
           node --import tsx evals/background-photo-review.ts
           node --import tsx evals/drive-oauth-reuse.ts
+          node --import tsx evals/upload-place-followup.ts --browser
           SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
           python evals/pdf-size-limit.py
           test -s .local/wave31-evidence/board-interactions.webm
@@ -139,6 +140,7 @@ jobs:
             .local/workspace-evidence/
             .local/drive-spreads-evidence/
             .local/processing-review-evidence/
+            .local/upload-place-evidence/
             .local/trips-places-evidence/
             .local/place-conflict-evidence/
           include-hidden-files: true

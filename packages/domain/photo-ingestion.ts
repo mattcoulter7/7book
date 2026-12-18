@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import versions from "../../models.lock.json";
 import { BookError } from "@7book/contracts";
-import { isPhotoArchive, uploadLifetimeMs } from "@7book/contracts/photos";
+import { isPhotoArchive, takeoutMetadataGroup, uploadLifetimeMs } from "@7book/contracts/photos";
 import { pool, transaction } from "@7book/db";
 import { checksum, immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
@@ -52,11 +52,12 @@ export async function registerPhotoUpload(input: {
     const limit = originalPhotoLimit();
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
     const archiveNames = isPhotoArchive(input.name) ? [input.name] : [];
-    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names)
-      SELECT id,owner,$3,$4 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
+    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
+      SELECT id,owner,$3,$4,$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
       ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL,archive_names=ARRAY(
-        SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name)
-      WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames]);
+        SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name),
+        metadata_group=coalesce(excluded.metadata_group,import_batch.metadata_group)
+      WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames, takeoutMetadataGroup(input.name)]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -167,14 +168,30 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
   const archive = isPhotoArchive(session.name);
   if (session.review_required && (!session.quote || session.quote.model !== (hosted ? null : assessmentModel))) {
     const hashes: string[] = [];
+    let checked = 0;
+    let total = 0;
+    let lastProgress = 0;
+    const publishProgress = async (start = false) => {
+      const { rows: [count] } = await pool.query<{ total: number }>(`SELECT count(DISTINCT hash)::int AS total FROM unnest($2::text[]) hash
+        WHERE NOT EXISTS (SELECT 1 FROM asset a WHERE a.owner=$1 AND a.sha256=hash AND a.processing_canceled_at IS NULL)`, [session.owner, hashes]);
+      await pool.query(`UPDATE upload_session SET scan_total=$2,scan_checked=$3,scan_new=$4,
+        scan_started_at=CASE WHEN $5 THEN now() ELSE scan_started_at END WHERE id=$1 AND state='transferring'
+        AND EXISTS(SELECT 1 FROM processing_task WHERE id=$6 AND lease_token=$7 AND state='running')`,
+      [upload, total, checked, count.total, start, task.id, task.lease_token]);
+    };
     try {
       if (archive) {
         await scanPhotoArchive(staged, async (file) => {
           if (file.sidecar) return;
           try { hashes.push(await file.digest()); }
           catch (error) { if (!(error instanceof InvalidPhotoArchive)) throw error; }
-        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000));
-      } else hashes.push(await checksum(staged));
+          checked++;
+          if (Date.now() - lastProgress >= 2000) { lastProgress = Date.now(); await publishProgress(); }
+        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000), async (count) => {
+          total = count; await publishProgress(true);
+        });
+      } else { total = 1; await publishProgress(true); hashes.push(await checksum(staged)); checked = 1; }
+      await publishProgress();
     } catch (error) {
       if (!(error instanceof InvalidPhotoArchive)) throw error;
       hashes.length = 0;

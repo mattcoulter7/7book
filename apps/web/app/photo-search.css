@@ -35,5 +35,4 @@
 
 .memory-search { width: min(100%, 20rem); }
 .memory-search:focus-within { width: min(100%, 20rem); }
-.memory-search .photo-search-suggestions button { display: grid; justify-content: stretch; justify-items: start; gap: 2px; text-align: start; }
-.memory-search .photo-search-suggestions small { white-space: nowrap; }
+.memory-search .photo-search-panel { width: 100%; }

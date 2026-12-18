@@ -162,7 +162,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
       return place ? { ...place, placeLabel: context.location } : null;
     }) : null;
   const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
-    ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string }>(`SELECT name,latitude,longitude,state
+    ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string; lookup_source: "personal" | "geoapify" | null }>(`SELECT name,latitude,longitude,state,lookup_source
       FROM google_calendar_photo_place WHERE owner=$1 AND asset=$2 AND state IN ('matched','suggested')`, [owner, asset])).rows[0] ?? null : null;
   const { rows: history } = await pool.query<{ id: string; kind: string; scope: "photo" | "details"; created_at: Date; undone: boolean;
     can_undo: boolean; automatic: boolean; title: string | null; value: Record<string, unknown> | null }>(`SELECT * FROM (
@@ -186,7 +186,10 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
     WHERE c.owner=$1 AND c.photos @> jsonb_build_array(jsonb_build_object('asset',$2::uuid)) AND item.asset=$2
       AND (c.project IS NULL OR c.project=$3 OR $3 IS NULL AND p.archived_at IS NULL)
     ) h ORDER BY created_at DESC,id LIMIT 40`, [owner, asset, project ?? null]);
-  return { ...rest, metadata, nearby, calendar, history, processing: await readPhotoProcessing(owner, asset) };
+  return { ...rest, metadata, nearby, calendar: calendar && { ...calendar,
+    distanceMeters: metadata.place && calendar.latitude !== null && calendar.longitude !== null
+      ? Math.round(distanceKm(metadata.place, { latitude: calendar.latitude, longitude: calendar.longitude }) * 1000) : null },
+    history, processing: await readPhotoProcessing(owner, asset) };
 }
 
 const dateRange = z.object({ start: z.iso.date(), end: z.iso.date() }).refine(({ start, end }) => start < end);
