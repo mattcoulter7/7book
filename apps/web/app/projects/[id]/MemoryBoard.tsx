@@ -58,7 +58,7 @@ function MemorySearch({ memories, disabled, jump }: {
     setActive(-1);
     jump(memory);
   }
-  return <div className="photo-search memory-search" onBlur={(event) => {
+  return <div className="photo-search photo-search-compact memory-search" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) { setOpen(false); setActive(-1); }
   }}>
     <div className="photo-search-panel" id={id + "-panel"}>
@@ -67,7 +67,7 @@ function MemorySearch({ memories, disabled, jump }: {
         <div className="photo-search-field">
           <input ref={input} type="text" inputMode="search" role="combobox" aria-label="Search memories" aria-autocomplete="list"
             aria-expanded={expanded} aria-controls={expanded ? id : undefined} aria-activedescendant={expanded && active >= 0 ? id + "-" + active : undefined}
-            placeholder="Search memories by name" autoComplete="off" maxLength={160} disabled={disabled}
+            placeholder="Search memories" autoComplete="off" maxLength={160} disabled={disabled}
             value={query} onFocus={() => setOpen(true)} onChange={(event) => { setQuery(event.target.value); setOpen(true); setActive(-1); }}
             onKeyDown={(event) => {
               if (event.key === "Escape" && query) {
@@ -722,10 +722,6 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
           {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} compact version={data.revision}
             visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
         </div></div>
-        {data.memories.length > 0 && <MemorySearch memories={data.memories} disabled={Boolean(session || placePhotos)} jump={(memory) => {
-          if (memory.trip && closedTrips.includes(memory.trip.id)) setTripOpen(memory.trip.id, true);
-          setJumpTarget({ anchor: "memory-" + memory.id, focus: true });
-        }} />}
         {regroup && <RegroupPanel state={regroup} revision={data.revision} busy={busy} applying={applyingRegroup}
           refresh={() => void previewRegroup()} apply={(revision) => void applyRegroup(revision)} close={closeRegroup} />}
         {selectedMemories && <div className="photo-actions memory-batch" role="group" aria-label="Selected memories">
@@ -766,6 +762,10 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
             setViewStack(null); setViewingMatch(true); setViewing(id);
           }}><img src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" /></button>)}</PhotoStrip></div>}
         <div className="photo-view-tools">
+          {data.memories.length > 0 && <MemorySearch memories={data.memories} disabled={Boolean(session || placePhotos)} jump={(memory) => {
+            if (memory.trip && closedTrips.includes(memory.trip.id)) setTripOpen(memory.trip.id, true);
+            setJumpTarget({ anchor: "memory-" + memory.id, focus: true });
+          }} />}
           {!collaborator && <PhotoMap project={project} assets={(matches ? matched : ordered).map(({ id }) => id)} openPhoto={(id, opener) => {
             opener.focus({ preventScroll: true }); setViewingMatch(Boolean(matches)); setViewing(id);
           }} />}

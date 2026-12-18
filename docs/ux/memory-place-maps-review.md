@@ -27,6 +27,6 @@ Commands: npm run typecheck; npm test; npm run build; evals/processing-review.ts
 
 ## Review
 
-Self-review in this session. Visual inspection identified a redundant native search clear button and cramped date layout; these were replaced with one clear action and a stacked date. The scope choices are hidden during confirmation so the controls fit in the mobile viewer. No visual baselines were changed.
+Self-review in this session. Visual inspection identified a redundant native search clear button and cramped date layout. The search uses one clear action and a stacked date. The scope choices are hidden during confirmation so the controls fit in the mobile viewer. The first CI run caught an existing drag journey whose destination moved below the viewport when a new search row was added. The memory search now uses the existing map and similarity toolbar, retaining the desktop timeline's vertical geometry. No visual baselines were changed.
 
 Remaining limits: provider outages or daily budget exhaustion use the existing vector map; previous frozen exports retain their historical scene. CI exercises the full workspace and renderer suites. No independent reviewer was available.
