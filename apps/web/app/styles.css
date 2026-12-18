@@ -598,6 +598,8 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .service-page > :is(h2, form, details, .service-list) { margin-block-start: 1.4rem; }
 .service-page > p { max-width: 68ch; }
 .service-page h1 { margin-block-end: 1rem; }
+.drive-import-button { gap: 6px; }
+.drive-import-description { display: block; margin-block: .5rem; }
 .public-service-page { margin-block-start: clamp(1.25rem, 6vw, 4.5rem); }
 .public-service-page > .wordmark { display: inline-block; margin-block-end: 1.25rem; }
 .wave-content .public-service-page > .wordmark { display: none; }

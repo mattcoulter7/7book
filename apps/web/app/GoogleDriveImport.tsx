@@ -112,11 +112,11 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
   return <>
     {config.redirect && !ticket ? <form action="/api/drive/google/start" method="post">
       <input type="hidden" name="project" value={project} />
-      <button className="quiet" type="submit"><FolderOpen size={17} /> Google Drive</button>
-    </form> : <button type="button" className="quiet" disabled={!ready || busy} onClick={open}>
+      <button className="quiet drive-import-button" type="submit"><FolderOpen size={17} /> Google Drive</button>
+    </form> : <button type="button" className="quiet drive-import-button" disabled={!ready || busy} onClick={open}>
       <FolderOpen size={17} /> {ticket ? "Choose files from Drive" : "Google Drive"}
     </button>}
-    <small>Choose photos or Google Takeout ZIPs from Drive. Review the processing estimate after the transfer.</small>
+    <small className="drive-import-description">Choose photos or Google Takeout ZIPs from Drive. Review the processing estimate after the transfer.</small>
     {issue && <p role="alert">{issue}</p>}
   </>;
 }

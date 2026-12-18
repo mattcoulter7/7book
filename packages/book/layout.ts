@@ -466,7 +466,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const usableHeight = height - top - mapMargin.edge - 18;
   // Keep a complete facing directory spread, using additional facing pairs only
   // when the smallest readable layout cannot contain every stop.
-  const maxRows = Math.max(1, Math.floor(usableHeight / 18));
+  const maxRows = Math.max(1, Math.floor(usableHeight / 17));
   const maxColumns = Math.max(1, Math.floor(mapMargin.w / 125));
   const columns = Math.min(maxColumns, Math.max(mapMargin.w >= 300 ? 2 : 1, Math.ceil(entries.length / (2 * maxRows))));
   const pageCount = Math.max(2, Math.ceil(entries.length / (2 * columns * maxRows)) * 2);
@@ -486,7 +486,7 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
       const label = String(start + index + 1);
       const pinned = "latitude" in place;
       const r = Math.min(9, rowHeight * .29);
-      const size = rowHeight >= 38 ? 10 : 8;
+      const size = rowHeight >= 38 ? 10 : rowHeight >= 18 ? 8 : 7.5;
       const lineHeight = size + 1;
       if (pinned) {
         page.dots ??= [];
@@ -502,9 +502,9 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
       const textWidth = columnWidth - (textX - x) - 5;
       const name = place.name || "Saved map location";
       const wrapped = lines(name, textWidth, size, "body");
-      const detail = !pinned ? "No map pin" : !mainStops.has(place) ? "Outside main map"
+      const detail = !pinned ? rowHeight >= 18 ? "No map pin" : "" : !mainStops.has(place) ? "Outside main map"
         : rowHeight >= 24 && place.photos ? place.photos + (place.photos === 1 ? " photo" : " photos") : "";
-      const maxLines = Math.min(2, Math.max(1, Math.floor((rowHeight - (detail ? 9 : 2)) / lineHeight)));
+      const maxLines = Math.min(2, Math.max(1, Math.floor((rowHeight - (detail ? 9 : 0)) / lineHeight)));
       const displayed = wrapped.slice(0, maxLines);
       displayed.forEach((line, lineIndex) => {
         const text = lineIndex === maxLines - 1 && wrapped.length > maxLines ? ellipsise(line, textWidth, size, "body") : line;
@@ -513,6 +513,9 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
       if (detail) page.text.push({ x: textX, y: y + displayed.length * lineHeight + 7, size: 7, font: "body", text: detail });
     }
     const missing = stories.length - mappedMemories.size;
+    if (!start && rowHeight < 18 && namedWithoutPin.size) page.text.push({
+      x: margin.x, y: height - margin.edge - (missing ? 10 : 0), size: 8, font: "body", text: "Unnumbered places have no map pin",
+    });
     if (!start && missing) page.text.push({ x: margin.x, y: height - margin.edge, size: 9, font: "body",
       text: missing + (missing === 1 ? " memory without map coordinates" : " memories without map coordinates") });
     directory.push(page);

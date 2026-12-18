@@ -269,3 +269,18 @@ test("ordinary single-photo pages fill the trim while explicit fit and printed n
   assert.ok(noted.frames[0].y > 0);
   assert.ok(noted.text.some(({ text }) => text === "By the lake"));
 });
+
+test("the small landscape book fits 23 numbered and 25 unpinned places into two directory pages", () => {
+  const places = Array.from({ length: 23 }, (_, index) => ({
+    name: "Saved stop " + (index + 1), latitude: -37.82 + index / 100, longitude: 144.97, photos: 1,
+  }));
+  const destinations = Array.from({ length: 25 }, (_, index) => ({ name: "Unpinned stop " + (index + 1), photos: 1 }));
+  const scene = layoutBook("Small travel book", 1, [{ ...memory, places, destinations }], true, false, undefined, undefined,
+    { cover: true, closing: true, size: "13x10" });
+  const directory = scene.pages.filter(({ label }) => label === "Places in this book");
+  assert.deepEqual(directory.map(({ side }) => side), ["left", "right"]);
+  assert.equal(directory.flatMap(({ dots }) => dots ?? []).length, 23);
+  const texts = directory.flatMap(({ text }) => text.map(({ text }) => text));
+  for (const { name } of [...places, ...destinations]) assert.ok(texts.includes(name), name);
+  assert.ok(texts.includes("Unnumbered places have no map pin"));
+});
