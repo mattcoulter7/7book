@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Archive, Bell, BookOpen, ChartNoAxesColumn, CircleHelp, Images, PanelTop, X } from "lucide-react";
+import { Activity, Archive, Bell, BookOpen, ChartNoAxesColumn, CircleHelp, Images, MapPin, PanelTop, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUploadStatus } from "./UploadManager";
 import { ActivityList, needsAttention } from "./ActivityList";
@@ -144,6 +144,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
       <nav aria-label="Workspace">
         <Link href="/" aria-current={pathname === "/" ? "page" : undefined}><BookOpen size={18} /> My books</Link>
         <Link href="/photos" aria-current={pathname === "/photos" ? "page" : undefined}><Images size={18} /> All photos</Link>
+        <Link href="/places" aria-current={pathname === "/places" ? "page" : undefined}><MapPin size={18} /> Your places</Link>
         <Link href="/reports" aria-current={pathname === "/reports" ? "page" : undefined}><ChartNoAxesColumn size={18} /> Reports</Link>
         {hosted && <>
           <Link href="/archive" aria-current={pathname === "/archive" ? "page" : undefined}><Archive size={18} /> Archive</Link>

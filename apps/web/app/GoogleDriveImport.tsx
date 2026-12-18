@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Config = { clientId: string; apiKey: string; appId: string; redirect: boolean };
-type Picked = { action: string; docs?: { id: string; resourceKey?: string }[] };
+type Picked = { action: string; docs?: { id: string; resourceKey?: string; name?: string; sizeBytes?: number }[] };
 type View = { setIncludeFolders: (enabled: boolean) => View; setMode: (mode: string) => View };
 type PickerBuilder = {
   addView: (view: View) => PickerBuilder; enableFeature: (value: string) => PickerBuilder;
@@ -83,12 +83,12 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
         if (action !== picker.Action.PICKED || !docs?.length) return;
         void fetch("/api/imports/drive", { method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ project, token, expiresIn: Number(expiresIn), selection: crypto.randomUUID(),
-            files: docs.map(({ id, resourceKey }) => ({ id, resourceKey })) }) })
+            files: docs.map(({ id, resourceKey, name, sizeBytes }) => ({ id, resourceKey, name, size: sizeBytes })) }) })
           .then(async (response) => {
             const data = await response.json();
             if (!response.ok) throw new Error(data.message);
             close?.();
-            router.push("/reports?batch=" + data.batch);
+            router.push(docs.length === 1 ? "/reports?batch=" + data.batch : "/reports");
           }).catch((error) => { setIssue(error.message || "Could not start the Drive transfer."); setBusy(false); });
       }).build();
     dialog.setVisible(true);
@@ -116,7 +116,7 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
     </form> : <button type="button" className="quiet drive-import-button" disabled={!ready || busy} onClick={open}>
       <FolderOpen size={17} /> {ticket ? "Choose files from Drive" : "Google Drive"}
     </button>}
-    <small className="drive-import-description">Choose photos or Google Takeout ZIPs from Drive. Review the processing estimate after the transfer.</small>
+    <small className="drive-import-description">Choose photos or ZIPs. Each ZIP has its own upload progress and estimate.</small>
     {issue && <p role="alert">{issue}</p>}
   </>;
 }

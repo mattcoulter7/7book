@@ -13,6 +13,7 @@ import { captureBoardChange, saveBoardChange } from "./board-history";
 import { lockProject, movePhotos, touchBook } from "./memories";
 import { calendarApplies, destinationNames, independentLocation, memoryDestinations, memoryEvidence, nearbyCapture,
   orderMemories, type MemoryPosition } from "./memory-order";
+import { matchPersonalPlaces, readPersonalPlaces, type PersonalPlaceMatch } from "./personal-places";
 import { placesAtPin, searchGeoapify, usesGeoapify } from "./geoapify";
 import { searchPhotoPlaces } from "./photo-place";
 import { editPhoto } from "./photo-edit";
@@ -45,7 +46,7 @@ type Row = {
   trip: string | null; grouping: string | null; memory_included: boolean;
   location: string; latitude: number | null; longitude: number | null; memory_place_id: string | null;
   rating: Record<string, unknown> | null; vector: string | null; calendar: string | null; calendar_state: string | null;
-  calendar_latitude: number | null; calendar_longitude: number | null; dismissals: string[];
+  calendar_latitude: number | null; calendar_longitude: number | null; calendar_source: "personal" | "geoapify" | null; dismissals: string[];
   visual_revision: number; stack: string | null; split: string[];
   original_missing: boolean;
   can_rotate: boolean;
@@ -73,30 +74,41 @@ function samePlace(left: ReviewChange, right: ReviewChange) {
 
 const venuePrefix = (key: string) => "venue:" + key + ":";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export type SavedPlaceOption = { id: string; label: string; address: string; point: Place; source: "geoapify";
+export type SavedPlaceOption = { id: string; label: string; address: string; point: Place; source: "geoapify" | "personal";
   regions?: string[]; specific?: boolean; cameraDistanceMeters?: number };
 function lookupKey({ text, near, atPin }: PlaceLookup) {
   return hash(["geoapify-v1", atPin && near ? null : text?.normalize("NFC").trim(),
     near?.latitude.toFixed(6), near?.longitude.toFixed(6), Boolean(atPin)]);
 }
-function savedOptions(rows: Awaited<ReturnType<typeof searchGeoapify>>, request: PlaceLookup): SavedPlaceOption[] {
-  return rows.map((row) => ({ id: ["geoapify", row.latitude, row.longitude, row.placeLabel].join(":"),
-    label: row.placeLabel, address: row.detail ?? "", source: "geoapify",
+function savedOptions(rows: (Awaited<ReturnType<typeof searchGeoapify>>[number] | PersonalPlaceMatch)[], request: PlaceLookup): SavedPlaceOption[] {
+  return rows.map((row) => ({ id: [row.source, row.latitude, row.longitude, row.placeLabel].join(":"),
+    label: row.placeLabel, address: row.detail ?? "", source: row.source,
     point: { latitude: row.latitude, longitude: row.longitude },
     regions: row.regions, specific: row.specific,
-    cameraDistanceMeters: request.atPin && request.near ? Math.round(distanceKm(row, request.near) * 1000) : undefined }));
+    cameraDistanceMeters: request.near ? Math.round(distanceKm(row, request.near) * 1000) : undefined }));
 }
-type Candidate = ReviewCard & { checksum?: string | null; confidence: number; targets: string[]; fromPhoto?: boolean; conflictingCapturePins?: Place[]; conflictOnly?: boolean };
+type Candidate = ReviewCard & { checksum?: string | null; confidence: number; targets: string[]; fromPhoto?: boolean; conflictingCapturePins?: Place[]; conflictOnly?: boolean; personalAvailable?: boolean };
 
 const placeWords = (label: string) => label.normalize("NFKD").toLowerCase()
   .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const matchesText = (name: string, text: string) => Boolean(placeWords(text) && (" " + placeWords(name) + " ").includes(" " + placeWords(text) + " "));
 
-async function savedPlaceOptions(db: Tx | typeof pool, cards: Candidate[]) {
-  const keys = [...new Set(cards.flatMap(({ lookupKey }) => lookupKey ? [lookupKey] : []))];
+async function savedPlaceOptions(db: Tx | typeof pool, owner: string, cards: Candidate[]) {
+  const lookups = new Map(cards.flatMap((card) => card.lookupKey && card.change.kind === "place" && card.change.lookup
+    ? [[card.lookupKey, card.change.lookup] as const] : []));
+  const keys = [...lookups.keys()];
   const { rows } = keys.length ? await db.query<{ key: string; results: SavedPlaceOption[] }>(
     "SELECT key,results FROM photo_review_lookup WHERE key=ANY($1::text[]) AND results IS NOT NULL", [keys]) : { rows: [] };
-  return { options: Object.fromEntries(rows.map(({ key, results }) => [key, results])), pending: keys.length - rows.length };
+  const external = new Map(rows.map(({ key, results }) => [key, results]));
+  const catalog = keys.length ? await readPersonalPlaces(owner, db) : [];
+  const options: Record<string, SavedPlaceOption[]> = {};
+  for (const [key, request] of lookups) {
+    const personal = savedOptions(matchPersonalPlaces(catalog, request.text, request.near, Boolean(request.near)), request);
+    const found = external.get(key);
+    if (personal.length || found) options[key] = [...personal, ...(found ?? []).filter((result) =>
+      !personal.some((saved) => placeWords(saved.label) === placeWords(result.label) && distanceKm(saved.point, result.point) <= .035))];
+  }
+  return { options, pending: keys.length - Object.keys(options).length };
 }
 
 function placeDisagreement(cards: Candidate[], options: Record<string, SavedPlaceOption[]>) {
@@ -179,7 +191,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
     CASE WHEN m.location_confirmed THEN m.google_place_id END AS memory_place_id,
     ar.result AS rating,e.embedding::text AS vector,c.name AS calendar,c.state AS calendar_state,d.checksum AS embed_checksum,
     (NOT a.original_missing AND a.processing_canceled_at IS NULL) AS can_rotate,
-    c.latitude AS calendar_latitude,c.longitude AS calendar_longitude,
+    c.latitude AS calendar_latitude,c.longitude AS calendar_longitude,c.lookup_source AS calendar_source,
     ARRAY(SELECT suggestion FROM photo_review_dismissal WHERE project=pa.project AND asset=a.id) AS dismissals
     FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL AND NOT p.library_import
     JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL
@@ -344,8 +356,11 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       const peers = memory ? (memories.get(memory) ?? []).filter((item) => item.asset !== asset) : [];
       if (!metadata.googlePlaceId && photo.calendar && calendarApplies(photo.raw, photo.overrides, metadata, Boolean(automaticPlace))) {
         const matched = photo.calendar_state === "matched";
-        addPlace(matched ? .99 : .73, point(photo.calendar_latitude, photo.calendar_longitude, true) ?? metadata.place,
-          photo.calendar, matched ? "The photo and a Google Calendar event point to this place." : "A Google Calendar event lists this place near the capture time.", undefined, undefined, "calendar");
+        const calendarPoint = point(photo.calendar_latitude, photo.calendar_longitude, true);
+        const source = photo.calendar_source === "personal" ? "Your places" : photo.calendar_source === "geoapify" ? "Geoapify" : null;
+        const distance = calendarPoint && metadata.place ? Math.round(distanceKm(calendarPoint, metadata.place) * 1000) + " m from the camera pin" : null;
+        const evidence = [matched ? "The photo and a Google Calendar event point to this place." : "A Google Calendar event lists this place near the capture time.", source, distance].filter(Boolean).join(" · ");
+        addPlace(matched ? .99 : .73, calendarPoint ?? metadata.place, photo.calendar, evidence, undefined, undefined, "calendar");
       }
       if (needsPlace && photo.grouping !== "theme") {
         const recent = peers.filter((peer) => nearbyCapture(metadata, peer.metadata));
@@ -468,7 +483,7 @@ export async function photoReview(owner: string, project: string, after?: string
   const [candidatesForView, print, settings, applying] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
     focus && !printOnly ? [] : readReviewWarnings(owner, project), readSuggestionSettings(pool, project),
     pool.query("SELECT 1 FROM photo_review_activity WHERE project=$1 AND kind='review_apply' AND remaining>0", [project])]);
-  const { options: lookupOptions, pending: pendingPlaceLookups } = await savedPlaceOptions(pool, candidatesForView);
+  const { options: lookupOptions, pending: pendingPlaceLookups } = await savedPlaceOptions(pool, owner, candidatesForView);
   const all = usesGeoapify() ? [...Map.groupBy(candidatesForView, ({ asset }) => asset).values()].flatMap((cards) => {
     const { conflict } = placeDisagreement(cards, lookupOptions);
     return conflict ? [conflict, ...cards.filter(({ change, title }) => change.kind !== "place" && title !== "Photo locations disagree")]
@@ -515,7 +530,7 @@ const reviewNavigation = z.object({ after: id.optional(), focus: id.optional(), 
 export const reviewDecision = z.discriminatedUnion("decision", [
   z.object({ asset: id, key: reviewKey, decision: z.enum(["apply", "dismiss"]), revision,
     conflictKey: reviewKey.optional(),
-    automatic: z.literal(true).optional(), guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ source: z.literal("geoapify").optional(), id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
+    automatic: z.literal(true).optional(), guard: reviewKey.optional(), rejectVenue: z.string().min(1).max(512).optional(), venue: z.object({ source: z.enum(["geoapify", "personal"]).optional(), id: z.string().min(1).max(512), label: z.string().max(350), text: z.string().max(100).optional(),
       point: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).optional() }).optional(),
     navigation: reviewNavigation.optional() }),
   z.object({ decision: z.literal("undo"), kind: z.enum(["correction", "board", "rotation"]), change: id }),
@@ -557,7 +572,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
         throw new BookError("REVIEW_CHANGED", "This automatic suggestion changed.", 409);
     }
     if (card.change.kind === "place" && usesGeoapify() && input.decision === "apply") {
-      const { options } = await savedPlaceOptions(tx, cards);
+      const { options } = await savedPlaceOptions(tx, owner, cards);
       const { conflict, pending } = placeDisagreement(cards, options);
       if (automatic && pending) throw new BookError("REVIEW_PENDING", "Waiting for other place suggestions.", 409);
       const choice = conflict?.choices?.find((option) => option.key === card.key && option.venue?.id === input.venue?.id);
@@ -619,10 +634,9 @@ export async function decidePhotoReview(owner: string, project: string, input: z
           throw new BookError("REVIEW_ACTION", "Choose the matching place first.");
         }
         if (usesGeoapify()) {
-          const { rows: [saved] } = await tx.query<{ results: SavedPlaceOption[] }>(
-            "SELECT results FROM photo_review_lookup WHERE key=$1 AND results IS NOT NULL", [card.lookupKey]);
-          const option = saved?.results.find(({ id }) => id === input.venue!.id);
-          if (!option || input.venue.source !== "geoapify") {
+          const { options } = await savedPlaceOptions(tx, owner, [card]);
+          const option = options[card.lookupKey!]?.find(({ id }) => id === input.venue!.id);
+          if (!option || input.venue.source !== option.source) {
             throw new BookError("REVIEW_ACTION", "Choose a place from the current results.");
           }
           fields = { googlePlaceId: null, placeLabel: option.label, placeDetails: { ...option.point, regions: option.regions },
@@ -738,10 +752,14 @@ async function scanBook() {
     ORDER BY s.scanned_at NULLS FIRST,p.id LIMIT 1`);
   if (!book) return;
   const cards = await candidates(pool, book.owner, book.id);
+  const catalog = cards.some((card) => card.lookupKey) ? await readPersonalPlaces(book.owner) : [];
   const byKey = new Map(cards.flatMap((card) => card.lookupKey && card.change.kind === "place" && card.change.lookup
     ? [[card.lookupKey, { key: card.lookupKey, request: card.change.lookup }] as const] : []));
   const savedCards = cards.filter((card) => card.type !== "exception").map((card) =>
-    ({ asset: card.asset, key: card.key, type: card.type, card, lookup: card.lookupKey ?? null }));
+    ({ asset: card.asset, key: card.key, type: card.type, card: { ...card,
+      ...(card.lookupKey && card.change.kind === "place" && card.change.lookup && matchPersonalPlaces(catalog,
+        card.change.lookup.text, card.change.lookup.near, Boolean(card.change.lookup.near)).length ? { personalAvailable: true } : {}) },
+      lookup: card.lookupKey ?? null }));
   await transaction(async (tx) => {
     const current = await tx.query("SELECT id FROM project WHERE id=$1 AND revision=$2 AND archived_at IS NULL FOR SHARE", [book.id, book.revision]);
     if (!current.rowCount) return;
@@ -815,7 +833,7 @@ async function applySavedSuggestion() {
       JOIN project p ON p.id=c.project AND p.archived_at IS NULL
       JOIN book_suggestion_preference s ON s.project=c.project AND s.type=c.type AND s.enabled
       LEFT JOIN photo_review_lookup l ON l.key=c.lookup
-    WHERE c.available_at<=now() AND (c.lookup IS NULL OR l.results IS NOT NULL) AND c.card->>'conflictOnly' IS DISTINCT FROM 'true'
+    WHERE c.available_at<=now() AND (c.lookup IS NULL OR l.results IS NOT NULL OR c.card->>'personalAvailable'='true') AND c.card->>'conflictOnly' IS DISTINCT FROM 'true'
       AND NOT EXISTS(SELECT 1 FROM photo_review_undo_task u WHERE u.project=c.project)
     ORDER BY c.available_at,c.project,c.asset,c.key LIMIT 1 FOR UPDATE OF c SKIP LOCKED
     ) UPDATE photo_review_candidate c SET available_at=now()+interval '3 minutes'
@@ -834,8 +852,12 @@ async function applySavedSuggestion() {
       if (!exclusive.rowCount) return;
     }
     const text = card.change.kind === "place" ? card.change.lookup?.text : undefined;
-    const option = results?.find(({ id, label }) => !card.rejectedVenues?.includes(id) && (!text || matchesText(label, text)));
-    if (card.lookupKey && !option) return;
+    const options = card.lookupKey ? (await savedPlaceOptions(pool, owner, [card])).options[card.lookupKey] : results;
+    const valid = options?.filter(({ id, label }) => !card.rejectedVenues?.includes(id) && (!text || matchesText(label, text))) ?? [];
+    const personal = valid.filter(({ source }) => source === "personal");
+    if (personal.length > 1 && personal[1].cameraDistanceMeters !== undefined && personal[0].cameraDistanceMeters !== undefined && personal[1].cameraDistanceMeters - personal[0].cameraDistanceMeters < 15) return;
+    const option = valid[0];
+    if (card.lookupKey && !option) { if (!results) waiting = true; return; }
     await decidePhotoReview(owner, project, { decision: "apply", asset: card.asset, key: card.key, guard: card.guard,
       revision, venue: option }, true);
     applied = true;

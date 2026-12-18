@@ -8,6 +8,7 @@ import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gal
 import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { PlacePicker } from "./PlacePicker";
+import { UploadBatchProgress } from "./UploadBatchProgress";
 import { PhotoLightbox } from "./PhotoLightbox";
 import { PhotoScore } from "./PhotoScore";
 import { PhotoAccessControls } from "./PhotoAccessControls";
@@ -34,9 +35,9 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
-  initialDay?: string; initialMap?: PhotoMapTarget;
+  initialDay?: string; initialMap?: PhotoMapTarget; placeScope?: string;
   assign?: (assets: string[]) => Promise<boolean>;
   onPhotoDrag?: (dragging: { ids: string[]; lead: string } | null) => void;
   consumed?: string[];
@@ -85,7 +86,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const countUpdate = useProjectPhotoCount()?.update;
   const fetchSeq = useRef(0);
   const previousPhotos = useRef(new Set(initial.photos.map(({ id }) => id)));
-  const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}) }), [project, reuse]);
+  const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}), ...(placeScope ? { place: placeScope } : {}) }), [project, reuse, placeScope]);
 
   async function refresh(signal?: AbortSignal) {
     const seq = ++fetchSeq.current;
@@ -393,14 +394,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     </div>
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
-    {grouping === "upload" && uploadReviews.filter((entry) => entry.pending || entry.preparing || entry.failed
-      || !gallery.photos.some((photo) => photo.upload?.id === entry.id)).map((entry) =>
+    {!placeScope && uploadReviews.filter((entry) => entry.pending || entry.preparing || entry.failed || entry.progress?.processing?.active
+      || (grouping === "upload" && !gallery.photos.some((photo) => photo.upload?.id === entry.id))).map((entry) =>
       <div key={entry.id} className="gallery-review-upload">
         <div><strong>{entry.name}</strong><time dateTime={new Date(entry.created_at).toISOString()}>{formatUpload.format(new Date(entry.created_at))}</time></div>
-        <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "Checking files" : entry.failed ? "View upload issue" : "Upload details"}</Link>
+        <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "View progress" : entry.progress?.processing?.active ? "View processing" : entry.failed ? "View upload issue" : "Upload details"}</Link>
+        <UploadBatchProgress progress={entry.progress} pending={entry.pending} />
       </div>)}
-    {grouping !== "upload" && uploadReviews.some(({ pending, preparing, failed }) => pending || preparing || failed) &&
-      <p><button className="quiet" type="button" onClick={() => setGroupBy("upload")}>Review uploads</button></p>}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;

@@ -1,13 +1,14 @@
 import { BookError } from "@7book/contracts";
-import { placesAtPin, usesGeoapify } from "@7book/domain/geoapify";
+import { usesGeoapify } from "@7book/domain/geoapify";
 import { requireAccount } from "@7book/domain/auth";
 import { point } from "@7book/clustering/metadata";
-import { resolvePhotoPlace, searchPhotoPlaces } from "@7book/domain/photo-place";
+import { lookupPlacesAtPin, resolvePhotoPlace, searchPhotoPlaces } from "@7book/domain/photo-place";
 import { mapRegions } from "@7book/book/map-source";
 import { interactiveWorld } from "@7book/book/regional-map";
 
 export async function GET(request: Request) {
-  if (!await requireAccount(request.headers).catch(() => null)) return new Response(null, { status: 401 });
+  const user = await requireAccount(request.headers).catch(() => null);
+  if (!user) return new Response(null, { status: 401 });
   const url = new URL(request.url);
   const headers = { "cache-control": "private, no-store" };
   const placeProvider = usesGeoapify() ? "geoapify" : "google";
@@ -36,16 +37,16 @@ export async function GET(request: Request) {
     if (url.searchParams.has("q")) {
       const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
       return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, coordinates ?? undefined, request.signal,
-        placeProvider === "geoapify", url.searchParams.has("area"), url.searchParams.has("autocomplete")), { headers });
+        placeProvider === "geoapify", url.searchParams.has("area"), url.searchParams.has("autocomplete"), user.id), { headers });
     }
     if (url.searchParams.has("nearby") && placeProvider === "geoapify") {
-      return Response.json(coordinates ? await placesAtPin(coordinates, request.signal, true) : [], { headers });
+      return Response.json(coordinates ? await lookupPlacesAtPin(coordinates, request.signal, true, user.id) : [], { headers });
     }
     if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
       const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
       if (!coordinate) return Response.json(null, { headers });
-      const match = await resolvePhotoPlace(coordinate, request.signal, placeProvider === "geoapify");
-      return Response.json(match ? { ...coordinate, placeLabel: match.name, ...("placeDetails" in match ? { placeDetails: match.placeDetails } : {}) } : null, { headers });
+      const match = await resolvePhotoPlace(coordinate, request.signal, placeProvider === "geoapify", user.id);
+      return Response.json(match ? { ...coordinate, placeLabel: match.name, ...("placeDetails" in match ? { placeDetails: match.placeDetails, source: match.source, distanceMeters: match.distanceMeters } : {}) } : null, { headers });
     }
   } catch (error) {
     if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status, headers });

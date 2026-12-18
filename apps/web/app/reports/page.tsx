@@ -9,6 +9,7 @@ import { z } from "zod";
 import { ReportPeriod } from "./ReportPeriod";
 import { readProcessingReport, reportingPeriods } from "@7book/domain/processing-report";
 import { readUploadReview, readUploadReviews, type UploadQuote } from "@7book/domain/upload-review";
+import { UploadBatchProgress } from "../UploadBatchProgress";
 import { RefreshWhilePending } from "../RefreshWhilePending";
 import { approveBatch, discardBatch, recalculateCosts, savePrice } from "./actions";
 import "./reports.css";
@@ -62,7 +63,6 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     ...(hosted ? [{ label: "Credits used", values: rows.map((row) => row.credits) }]
       : currencies.map((currency) => ({ label: "Cost · " + currency,
         values: rows.map((row) => row.spend.find((entry) => spendKey(entry) === currency)?.cost ?? 0) })))];
-  const awaiting = batches.filter((entry) => entry.pending || entry.preparing);
   return <section className="workspace-content reports-page">
     <header><h1>Reports</h1></header>
     {review && batch && <section className="workspace-section report-review" aria-labelledby="review-upload">
@@ -74,9 +74,9 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       {query.notice === "discarded" && <p role="status">Processing declined for the items in this estimate.</p>}
       {review.entry.failed > 0 && <p role="status">{plural(review.entry.failed, "file")} had no readable supported photos. Add the photos or a different ZIP to try again.</p>}
       {review.entry.canceled && <p>This upload was canceled.</p>}
-      {review.entry.preparing && !review.quote && <><p>{review.entry.importing
-        ? "Transferring your selected files from Google Drive. You can leave this page and come back to review the estimate."
-        : "Checking uploaded files for exact duplicates. The estimate will appear here when the check finishes."}</p><RefreshWhilePending pending timeout={0} /></>}
+      <UploadBatchProgress progress={review.progress} pending={review.quote ? 1 : 0} detail />
+      {review.entry.preparing && !review.quote && !review.progress?.scan && !review.progress?.files.some((file) => file.state === "pending") && <p role="status">Waiting to check files.</p>}
+      <RefreshWhilePending pending={Boolean(review.entry.preparing || review.progress?.processing?.active)} timeout={0} />
       {review.quote && <>
         <h3>Review processing</h3>
         {review.quote.files > 0 && <p>{plural(review.quote.photos, "photo")} across {plural(review.quote.files, "file")} · {plural(review.quote.duplicates, "exact duplicate")}</p>}
@@ -88,9 +88,6 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         <p>{!hosted && !review.quote.rate && review.quote.toProcess > 0
           ? <>{plural(review.quote.toProcess, "photo")} to process. Add model prices to calculate the estimate.</>
           : <><strong>{quoteCost(review.quote)}</strong> estimated for {plural(review.quote.toProcess, "photo")} to process.</>}</p>
-        {review.quote.tokens && review.quote.toProcess > 0 && <p>
-          About {number.format(review.quote.tokens.input * review.quote.toProcess)} input and {number.format(review.quote.tokens.output * review.quote.toProcess)} output tokens.
-        </p>}
         {balance && <p>{plural(balance.available, "credit")} available. {review.quote.toProcess > balance.available && <>
           Photos will wait when the available credits run out. <Link href="/billing">View credits</Link>.
         </>}</p>}
@@ -141,10 +138,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     </details>}
     {(batches.length > 0 || uploadPage > 1) && <section className="workspace-section">
       <h2>Uploads</h2>
-      {awaiting.length > 0 && <p>Uploads awaiting review appear first.</p>}
+      <RefreshWhilePending pending={Boolean(batches.some((entry) => entry.preparing || entry.progress?.processing?.active))} timeout={0} />
       <ul className="report-uploads">{batches.slice(0, pageSize).map((entry) => <li key={entry.id}>
         <span><strong>{entry.name}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time></span>
-        <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "Checking files" : entry.failed ? "View upload issue" : "Upload details"}</Link>
+        <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "View progress" : entry.progress?.processing?.active ? "View processing" : entry.failed ? "View upload issue" : "Upload details"}</Link>
+        <UploadBatchProgress progress={entry.progress} pending={entry.pending} />
       </li>)}</ul>
       {(uploadPage > 1 || batches.length > pageSize) && <nav className="photo-actions" aria-label="Upload report pages">
         {uploadPage > 1 && <Link className="quiet" href={"/reports?uploads=" + (uploadPage - 1)}>Newer uploads</Link>}

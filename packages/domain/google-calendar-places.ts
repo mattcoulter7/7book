@@ -8,9 +8,10 @@ import { calendarCandidates, calendarWindow, corroborateCalendarPlace, expectedS
 import { calendarEvents, googleCalendarEnabled, type CalendarConnection } from "./google-calendar";
 import { hosted } from "./credits";
 import { searchPhotoPlaces } from "./photo-place";
+import { personalPlaceRadiusMeters } from "./personal-places";
 
 type Ticket = CalendarConnection & { asset: string; lease: string; raw: RawMetadata; image: string; sign: string | null };
-type Outcome = { state: "matched" | "suggested"; name: string; point: Place | null; regions: string[] } | null;
+type Outcome = { state: "matched" | "suggested"; name: string; point: Place | null; regions: string[]; source?: "personal" | "geoapify" } | null;
 
 async function activeTicket(ticket: Ticket) {
   const result = await pool.query(`SELECT 1 FROM google_calendar_photo_place work
@@ -69,10 +70,12 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   if (!chosen) return null;
   if (!await activeTicket(ticket)) return null;
   const venueHint = chosen.location.split(",")[0].trim();
-  const venues = await searchPhotoPlaces(chosen.location, photo.place ?? undefined, signal, true);
+  const venues = await searchPhotoPlaces(chosen.location, photo.place ?? undefined, signal, true, false, false, ticket.owner);
   const possible = venues.filter((place) => place.specific && sameVenue(place.placeLabel, venueHint)
-    && (!photo.place || distanceKm(photo.place, place) <= .25));
-  const venue = possible.length === 1 ? possible[0] : undefined;
+    && (!photo.place || distanceKm(photo.place, place) * 1000 <= (place.source === "personal" ? personalPlaceRadiusMeters : 250)));
+  const personal = possible.filter((place) => place.source === "personal");
+  const preferred = personal.length ? personal : possible;
+  const venue = preferred.length === 1 ? preferred[0] : undefined;
   if (photo.place && !venue && venues.some((place) => place.specific && sameVenue(place.placeLabel, venueHint))) return null;
   const signMatches = ticket.sign && sameVenue(ticket.sign, venue?.placeLabel ?? venueHint);
   const scene = chosen.scene ?? expectedScene(venue?.category ?? "");
@@ -80,7 +83,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   const name = (publicName || venueHint).slice(0, 100);
   if (!/\p{L}/u.test(name) || /[<>\p{Cc}]/u.test(name) || !publicName && !signMatches && /^\d/u.test(name)
     || !scene && !publicName && !signMatches) return null;
-  const suggestion = { state: "suggested" as const, name, point: venue ?? null, regions: venue?.regions ?? [] };
+  const suggestion = { state: "suggested" as const, name, point: venue ?? null, regions: venue?.regions ?? [], source: venue?.source };
   if (signMatches) return { ...suggestion, state: venue ? "matched" : "suggested" };
   if (!venue || !scene || !chosen.inside) return suggestion;
   if (!await activeTicket(ticket)) return null;
@@ -108,9 +111,9 @@ export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
   finally { clearInterval(watch); }
   if (combined.aborted) return;
   await pool.query(`UPDATE google_calendar_photo_place SET lease=NULL,checked_at=now(),
-      state=$4,name=$5,latitude=$6,longitude=$7,regions=$8
+      state=$4,name=$5,latitude=$6,longitude=$7,regions=$8,lookup_source=$10
       WHERE asset=$1 AND connection=$2 AND lease=$3 AND NOT EXISTS(
         SELECT 1 FROM account_data_request WHERE owner=$9 AND kind='close' AND state='requested')`,
     [ticket.asset, ticket.connection, ticket.lease, result?.state ?? "none", result?.name ?? null,
-      result?.point?.latitude ?? null, result?.point?.longitude ?? null, JSON.stringify(result?.regions ?? []), ticket.owner]);
+      result?.point?.latitude ?? null, result?.point?.longitude ?? null, JSON.stringify(result?.regions ?? []), ticket.owner, result?.source ?? null]);
 }

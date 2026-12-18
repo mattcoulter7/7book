@@ -9,7 +9,7 @@ export type GooglePlace = {
   id?: string;
   name: string; address: string | null; location: google.maps.LatLng | google.maps.LatLngLiteral; viewport: google.maps.LatLngBounds | google.maps.LatLngBoundsLiteral | null;
   attributions: google.maps.places.Attribution[];
-  source?: "geoapify"; boundary?: SearchBoundary;
+  source?: "geoapify" | "personal"; distanceMeters?: number; boundary?: SearchBoundary;
   regions?: string[];
 };
 const coordinate = (value: Point): google.maps.LatLngLiteral => ({ lat: value.latitude, lng: value.longitude });
@@ -51,7 +51,7 @@ export async function googleMapsKey() {
   return config.placeProvider === "geoapify" ? null : config.googleMapsBrowserKey ?? null;
 }
 
-type IndependentPlace = Point & { placeLabel: string; detail?: string; specific?: boolean; boundary?: SearchBoundary; source?: "geoapify"; regions?: string[] };
+type IndependentPlace = Point & { placeLabel: string; detail?: string; specific?: boolean; boundary?: SearchBoundary; source?: "geoapify" | "personal"; distanceMeters?: number; regions?: string[] };
 
 async function serverPlaces(params: URLSearchParams, signal?: AbortSignal): Promise<IndependentPlace[]> {
   const response = await fetch("/api/map?" + params, { signal, cache: "no-store" });
@@ -59,7 +59,7 @@ async function serverPlaces(params: URLSearchParams, signal?: AbortSignal): Prom
   return response.json();
 }
 
-export type PlaceOption = { id: string; label: string; address: string; point: Point; cameraDistanceMeters?: number; source?: "geoapify" };
+export type PlaceOption = { id: string; label: string; address: string; point: Point; cameraDistanceMeters?: number; source?: "geoapify" | "personal"; distanceMeters?: number };
 const pendingLookups = new Map<string, Promise<PlaceOption[]>>();
 const genericPlaceTypes = new Set(["street_address", "route", "premise", "subpremise", "plus_code", "intersection", "locality",
   "political", "postal_code", "neighborhood", "country", "geocode"]);
@@ -156,7 +156,7 @@ export async function searchWorldwidePlaces(key: string | null, text: string, ne
     if (near) { params.set("lat", String(near.latitude)); params.set("lon", String(near.longitude)); }
     return (await serverPlaces(params, signal)).map((entry): GooglePlace => {
       const bounds = entry.boundary?.bounds;
-      return { name: entry.placeLabel, address: entry.detail ?? null, location: coordinate(entry), source: entry.source, regions: entry.regions,
+      return { name: entry.placeLabel, address: entry.detail ?? null, location: coordinate(entry), source: entry.source, distanceMeters: entry.distanceMeters, regions: entry.regions,
         viewport: bounds ? { south: bounds[0], north: bounds[1], west: bounds[2], east: bounds[3] } : null, boundary: entry.boundary, attributions: [] };
     });
   }
@@ -175,9 +175,9 @@ export async function photoPlaceOptions(lookup: { text?: string; near?: Point; a
   else if (lookup.near) params.set("nearby", "1");
   else return [];
   const found = await serverPlaces(params);
-  return found.map((entry) => ({ id: `geoapify:${entry.latitude}:${entry.longitude}:${entry.placeLabel}`,
-    label: entry.placeLabel, address: entry.detail ?? "", point: entry, source: "geoapify",
-    cameraDistanceMeters: lookup.atPin && lookup.near && entry.specific ? distanceKm(lookup.near, entry) * 1000 : undefined }));
+  return found.map((entry) => ({ id: `${entry.source ?? "geoapify"}:${entry.latitude}:${entry.longitude}:${entry.placeLabel}`,
+    label: entry.placeLabel, address: entry.detail ?? "", point: entry, source: entry.source ?? "geoapify",
+    cameraDistanceMeters: entry.distanceMeters ?? (lookup.near ? distanceKm(lookup.near, entry) * 1000 : undefined) }));
 }
 
 async function findPlaces(text: string, near?: Point): Promise<GooglePlace[]> {

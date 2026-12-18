@@ -1,0 +1,13 @@
+ALTER TABLE google_drive_import ADD COLUMN selection uuid;
+UPDATE google_drive_import SET selection=id;
+CREATE INDEX google_drive_import_selection ON google_drive_import(selection);
+ALTER TABLE google_drive_item ADD COLUMN name text;
+ALTER TABLE google_drive_item ADD COLUMN bytes bigint CHECK (bytes > 0);
+ALTER TABLE google_drive_item ADD COLUMN transferred_bytes bigint NOT NULL DEFAULT 0 CHECK (transferred_bytes >= 0);
+ALTER TABLE google_drive_item ADD COLUMN started_at timestamptz;
+ALTER TABLE import_batch ADD COLUMN metadata_group text;
+CREATE INDEX import_batch_metadata_group ON import_batch(project,owner,metadata_group,created_at) WHERE metadata_group IS NOT NULL;
+ALTER TABLE upload_session ADD COLUMN scan_total integer;
+ALTER TABLE upload_session ADD COLUMN scan_checked integer NOT NULL DEFAULT 0;
+ALTER TABLE upload_session ADD COLUMN scan_new integer NOT NULL DEFAULT 0;
+ALTER TABLE upload_session ADD COLUMN scan_started_at timestamptz;
