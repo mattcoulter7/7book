@@ -311,7 +311,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
       const needsPlace = unconfirmedPlace && (!metadata.place || metadata.placeConflict);
       if (needsPlace) for (const version of stack) {
         if (version.anchor) addPlace(.99, version.metadata.place, version.metadata.label ?? "",
-          "Another version of this photo has a saved place.", version.asset, version.metadata.googlePlaceId, "version");
+          "Another version of this photo has a saved place.", version.asset, version.metadata.googlePlaceId, "version", version.metadata.venuePoint ? { ...version.metadata.venuePoint, regions: version.metadata.placeRegions } : undefined);
       }
       const venueText = typeof photo.rating?.venueText === "string" ? photo.rating.venueText.trim().slice(0, 100) : "";
       if (automaticPlace && metadata.label) addPlace(.81, metadata.place, metadata.label,
@@ -765,7 +765,7 @@ async function scanBook() {
 
 async function refreshSavedPlaces(tx: Tx, project: string) {
   const { rows } = await tx.query<MemoryPosition>(`SELECT id,position,start_date::text,end_date::text,date_confirmed,
-    location,location_confirmed,latitude,longitude,trip,place_regions,google_place_id FROM memory WHERE project=$1`, [project]);
+    location,location_confirmed,latitude,longitude,trip,place_regions,google_place_id,place_identity FROM memory WHERE project=$1`, [project]);
   const summaries = orderMemories(rows, await memoryEvidence(tx, project), { kind: "date" });
   const memories = summaries.map(({ memory, place, places, destinations }) => {
     const saved = places.filter(({ name }) => name);

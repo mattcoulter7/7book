@@ -1,15 +1,17 @@
 import { distanceKm } from "./index";
 import type { Place } from "./metadata";
 
-export type Venue = { googlePlaceId?: string | null; label?: string | null; place?: Place | null };
+export type Venue = { placeIdentity?: string | null; googlePlaceId?: string | null; label?: string | null; place?: Place | null };
 export type VenueRelation = "same" | "different" | "uncertain";
 export const venuePairKey = (left: string, right: string) => JSON.stringify(left < right ? [left, right] : [right, left]);
 export const venueWords = (value: string) => value.normalize("NFKD").toLowerCase()
   .replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+export const venueIdentity = (venue: Venue) => venue.placeIdentity ?? venue.googlePlaceId;
+
 export function compareVenues(a: Venue, b: Venue, decisions?: ReadonlyMap<string, VenueRelation>): VenueRelation {
-  const left = a.googlePlaceId;
-  const right = b.googlePlaceId;
+  const left = venueIdentity(a);
+  const right = venueIdentity(b);
   if (left && right) {
     if (left === right) return "same";
     const decided = decisions?.get(venuePairKey(left, right));

@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
-import { ArrowDownUp, Check, ChevronsDownUp, ChevronsUpDown, GripVertical, Images, Layers, MapPin, Move, Plus, Sparkles, Star, X } from "lucide-react";
+import { ArrowDownUp, Check, ChevronsDownUp, ChevronsUpDown, GripVertical, Images, Layers, MapPin, Move, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BoardMemory, BoardPhoto } from "@7book/domain/board";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
@@ -27,11 +27,74 @@ import { groupingLabel, photoTotal, RegroupPanel, TripBranch, type RegroupPrevie
 import { MemoryScrubber } from "./MemoryScrubber";
 import { DraftConflict } from "./InlineMemory";
 import "./memory-timeline.css";
+import "../../photo-search.css";
 
 type Session = { base: Board; source: Source; spot: Spot | null; input: "pointer" | "keyboard" | "library" };
 const titleFor = (board: Board, id: string | null) => board.memories.find((memory) => memory.id === id)?.title ?? "Unsorted";
 const sameSpot = (left: Spot | null, right: Spot | null) => JSON.stringify(left) === JSON.stringify(right);
 const distanceFormat = new Intl.NumberFormat("en-AU", { style: "unit", unit: "kilometer", maximumFractionDigits: 1 });
+const searchWords = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+
+function MemorySearch({ memories, disabled, jump }: {
+  memories: BoardMemory[]; disabled: boolean; jump: (memory: BoardMemory) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const terms = searchWords(query.trim()).split(/\s+/u).filter(Boolean);
+  const results = terms.length ? memories.filter((memory) => {
+    const title = searchWords([memory.title, memory.location, memory.captionTitle, ...(memory.destinations ?? []).flatMap(({ name }) => name ?? [])].filter(Boolean).join(" "));
+    return terms.every((term) => title.includes(term));
+  }) : [];
+  const expanded = open && terms.length > 0 && !disabled;
+  useEffect(() => {
+    if (expanded && active >= 0) document.getElementById(id + "-" + active)?.scrollIntoView({ block: "nearest" });
+  }, [active, expanded, id]);
+  function choose(memory: BoardMemory) {
+    setQuery("");
+    setOpen(false);
+    setActive(-1);
+    jump(memory);
+  }
+  return <div className="photo-search photo-search-compact memory-search" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) { setOpen(false); setActive(-1); }
+  }}>
+    <div className="photo-search-panel" id={id + "-panel"}>
+      <div className="photo-search-entry">
+        <Search size={17} aria-hidden="true" />
+        <div className="photo-search-field">
+          <input ref={input} type="text" inputMode="search" role="combobox" aria-label="Search memories" aria-autocomplete="list"
+            aria-expanded={expanded} aria-controls={expanded ? id : undefined} aria-activedescendant={expanded && active >= 0 ? id + "-" + active : undefined}
+            placeholder="Search memories" autoComplete="off" maxLength={160} disabled={disabled}
+            value={query} onFocus={() => setOpen(true)} onChange={(event) => { setQuery(event.target.value); setOpen(true); setActive(-1); }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && query) {
+                event.preventDefault(); event.stopPropagation(); setOpen(false); setQuery(""); setActive(-1);
+              } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && results.length) {
+                event.preventDefault(); setOpen(true);
+                setActive(event.key === "ArrowDown" ? (active + 1) % results.length : active <= 0 ? results.length - 1 : active - 1);
+              } else if (event.key === "Enter" && expanded && results.length) {
+                event.preventDefault(); choose(results[Math.max(0, active)]);
+              }
+            }} />
+          {expanded && <ul className="photo-search-suggestions" id={id} role="listbox" aria-label="Matching memories">
+            {results.length ? results.map((memory, index) => <li key={memory.id} role="presentation">
+              <button type="button" role="option" id={id + "-" + index} aria-selected={index === active} tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => choose(memory)}>
+                <span>{memory.title}</span>
+                {memory.day && <small>{memory.day}</small>}
+              </button>
+            </li>) : <li role="presentation"><p role="status">No matching memories.</p></li>}
+          </ul>}
+        </div>
+        {query && <button className="icon-button" type="button" aria-label="Clear memory search" title="Clear memory search"
+          onClick={() => { setQuery(""); setActive(-1); input.current?.focus(); }}><X size={18} /></button>}
+      </div>
+    </div>
+  </div>;
+}
 
 function BoardTile({ photo, beforePhoto, selected, selecting, incoming, hero, muted, stackSize, source, toggle, open, openStack, onKey }: {
   photo: BoardPhoto; selected: boolean; selecting: boolean; incoming: boolean; hero: boolean; muted: boolean; stackSize: number;
@@ -238,7 +301,7 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
     const target = document.getElementById(jumpTarget.anchor);
     if (!target?.getClientRects().length) return;
     target.scrollIntoView({ block: "start", behavior: "instant" });
-    if (jumpTarget.focus) target.focus({ preventScroll: true });
+    if (jumpTarget.focus) (target.querySelector<HTMLElement>(".board-title") ?? target).focus({ preventScroll: true });
     setJumpTarget(undefined);
   }, [jumpTarget, closedTrips]);
   useEffect(() => playMemoryNavigation(project, "board", (memory) => document.getElementById("memory-" + memory)?.querySelector("img") ?? null), [project]);
@@ -699,6 +762,10 @@ export function MemoryBoard({ project, initial, collaborator }: { project: strin
             setViewStack(null); setViewingMatch(true); setViewing(id);
           }}><img src={`/api/photos/${id}/thumbnail`} alt="" loading="lazy" /></button>)}</PhotoStrip></div>}
         <div className="photo-view-tools">
+          {data.memories.length > 0 && <MemorySearch memories={data.memories} disabled={Boolean(session || placePhotos)} jump={(memory) => {
+            if (memory.trip && closedTrips.includes(memory.trip.id)) setTripOpen(memory.trip.id, true);
+            setJumpTarget({ anchor: "memory-" + memory.id, focus: true });
+          }} />}
           {!collaborator && <PhotoMap project={project} assets={(matches ? matched : ordered).map(({ id }) => id)} openPhoto={(id, opener) => {
             opener.focus({ preventScroll: true }); setViewingMatch(Boolean(matches)); setViewing(id);
           }} />}

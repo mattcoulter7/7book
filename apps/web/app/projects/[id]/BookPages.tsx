@@ -16,23 +16,23 @@ import { workspaceRequest } from "./workspace-client";
 const thumbnail = (asset: string) => "/api/photos/" + asset + "/thumbnail";
 const full = (asset: string) => "/api/photos/" + asset + "/full";
 const PageArtwork = memo(PrintPage);
-const sheet = (dimensions: BookDimensions, page?: Page, id?: string, sharedSource?: (asset: string) => string) => page &&
-  <PageArtwork id={id} page={page} dimensions={dimensions} source={sharedSource ?? full} fallback={sharedSource ? undefined : thumbnail} />;
+const sheet = (dimensions: BookDimensions, source: (asset: string) => string, shared: boolean, page?: Page, id?: string) => page &&
+  <PageArtwork id={id} page={page} dimensions={dimensions} source={source} fallback={shared ? undefined : thumbnail} />;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
 const spreadLabel = (pages: Page[]) => [...new Set(pages.map(({ label }) => label === "Title" ? "Cover" : label))].join(" · ");
 
-function TurningLeaf({ turn, dimensions, front, back, sharedSource }: {
-  turn: Curl; dimensions: BookDimensions; front?: Page; back?: Page; sharedSource?: (asset: string) => string;
+function TurningLeaf({ turn, dimensions, front, back, source, shared }: {
+  turn: Curl; dimensions: BookDimensions; front?: Page; back?: Page; source: (asset: string) => string; shared: boolean;
 }) {
   const id = useId();
   const width = turn.width / stripCount;
   const overlap = 1.5;
   return <div className="book-turn" aria-hidden="true" data-page-turn={turn.progress.toFixed(3)}>
     <svg className="book-turn-defs" width="0" height="0"><defs>
-      {sheet(dimensions, front, id + "-front", sharedSource)}
-      {sheet(dimensions, back, id + "-back", sharedSource)}
+      {sheet(dimensions, source, shared, front, id + "-front")}
+      {sheet(dimensions, source, shared, back, id + "-back")}
     </defs></svg>
     {curlStrips(turn, stripCount).map((strip) => {
       const page = strip.back ? back : front;
@@ -60,7 +60,9 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
 }) {
   const { pages, width, height } = scene;
   const dimensions = useMemo(() => ({ width, height }), [width, height]);
-  const sharedSource = useMemo(() => shared ? (asset: string) => `/api/projects/${project}/shared-photo/${asset}` : undefined, [project, shared]);
+  const source = useMemo(() => (asset: string) => asset.startsWith("map-")
+    ? `/api/projects/${project}/map-artwork/${asset.slice(4)}`
+    : shared ? `/api/projects/${project}/shared-photo/${asset}` : full(asset), [project, shared]);
   const spreads = useMemo(() => {
     const result: Page[][] = [];
     for (const page of pages) {
@@ -154,7 +156,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
       } } : frame),
     } : item;
     return <div className="print-sheet book-leaf">
-      {sheet(dimensions, visible, undefined, sharedSource)}
+      {sheet(dimensions, source, Boolean(shared), visible)}
       {editable && visible?.frames.map((frame) => {
         if (frame.crop.w >= frame.width * .999 && frame.crop.h >= frame.height * .999) return null;
         // The two halves of a panorama share one crop across the binding.
@@ -255,7 +257,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
           {turn && <>
             <div aria-hidden="true" className="book-curl-shadow" style={{ opacity: shadow * .76,
               transform: `translate(${turn.direction * Math.cos(turn.progress * Math.PI) * 34}%, ${turn.pull * .4}px)` }} />
-            <TurningLeaf turn={turn} dimensions={dimensions} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} sharedSource={sharedSource} />
+            <TurningLeaf turn={turn} dimensions={dimensions} front={forward ? right(spread) : left(spread)} back={forward ? left(target) : right(target)} source={source} shared={Boolean(shared)} />
           </>}
         </div>
       </div>}

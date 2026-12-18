@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { headBlob } from "@7book/storage";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
+import { usesGeoapify } from "./geoapify";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 
 export async function readPhotoMap(owner: string, project?: string, memory?: string, context?: string) {
@@ -22,9 +23,10 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
   const points: { id: string; latitude: number; longitude: number; label: string }[] = [];
   const venues: { id: string; placeId: string; label: string }[] = [];
   for (const { id, raw, overrides } of rows.slice(0, galleryPhotoLimit)) {
-    const { place, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
-    if (googlePlaceId) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
-    else if (place && !placeConflict) points.push({ id, ...place, label: label ?? "" });
+    const { place, venuePoint, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
+    const pin = venuePoint ?? (!placeConflict ? place : null);
+    if (googlePlaceId && !usesGeoapify()) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
+    else if (pin) points.push({ id, ...pin, label: label ?? "" });
   }
   return { points, venues, limited: rows.length > galleryPhotoLimit };
 }

@@ -47,9 +47,14 @@ async function render(job: Job) {
   let published = false;
   const target = `exports/${job.owner}/${job.id}/${job.lease_token}`;
   try {
-    const { rows: [snapshot] } = await pool.query<{ scene: FrozenScene }>(
-      "SELECT scene FROM book_snapshot WHERE id=$1 AND owner=$2", [job.snapshot, job.owner]);
+    const { rows: [snapshot] } = await pool.query<{ scene: FrozenScene; project: string }>(
+      "SELECT scene,project FROM book_snapshot WHERE id=$1 AND owner=$2", [job.snapshot, job.owner]);
     const { scene } = snapshot;
+    const mapKeys = [...new Set(scene.pages.flatMap(({ mapSource }) => mapSource?.artwork ? [mapSource.artwork.key] : []))];
+    const maps = new Map((mapKeys.length ? (await pool.query<{ key: string; png: Buffer }>(
+      "SELECT key,png FROM book_map_artwork WHERE project=$1 AND key=ANY($2::text[]) AND png IS NOT NULL", [snapshot.project, mapKeys])).rows : [])
+      .map(({ key, png }) => ["map-" + key, png]));
+    if (maps.size !== mapKeys.length) throw new Error("Snapshot map artwork missing");
     if (Object.entries(scene.fontHashes).some(([name, hash]) => fontHashes[name] !== hash)) {
       throw new Error("This snapshot needs the fonts used when it was created.");
     }
@@ -77,7 +82,10 @@ async function render(job: Job) {
       sources.set(id, key);
     }
     const server = createServer(async (request, response) => {
-      const file = sources.get(request.url?.slice(1) ?? "");
+      const asset = request.url?.slice(1) ?? "";
+      const map = maps.get(asset);
+      if (map) { response.writeHead(200, { "content-type": "image/png" }).end(map); return; }
+      const file = sources.get(asset);
       if (!file) { response.writeHead(404).end(); return; }
       const stream = await readBlob(file).catch(() => null);
       if (!stream) { response.writeHead(404).end(); return; }
