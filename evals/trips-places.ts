@@ -151,11 +151,17 @@ async function main() {
       ] as const) await tx.query("UPDATE memory SET location=$2,location_confirmed=true,latitude=$3,longitude=$4 WHERE id=$1",
         [memories[index], name, latitude, longitude]);
     });
-    const map = (await readBook(owner, project))!.scene.pages.find(({ label }) => label === "Memory map")!;
+    const scene = (await readBook(owner, project))!.scene;
+    const map = scene.pages.find(({ label }) => label === "Memory map")!;
     assert.ok(map.mapSource!.bounds[0] > 160);
     await page.goto(`${origin}/projects/${project}?view=book&page=${map.number}#book-pages`);
-    await page.getByText("Outside main map", { exact: true }).waitFor();
+    await page.getByText("1 distant stop in the directory", { exact: true }).waitFor();
     await capture(page, "new-zealand-map");
+    const directory = scene.pages.find(({ label }) => label === "Places in this book")!;
+    await page.goto(`${origin}/projects/${project}?view=book&page=${directory.number}#book-pages`);
+    await page.getByText("Melbourne Airport", { exact: true }).waitFor();
+    await page.getByText("Outside main map", { exact: true }).waitFor();
+    await capture(page, "new-zealand-directory");
     await context.close();
   } finally { await browser.close(); }
   console.log("Same-place consolidation and undo, stack previews, trip renaming and both memory place scopes passed.");

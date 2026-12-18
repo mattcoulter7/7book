@@ -129,8 +129,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       return { revision: current.revision + 1, message: action.op === "renameTrip" ? "Trip renamed." : "Timeline updated." };
     }
     if (action.op === "undo") {
-      const { rows: [change] } = await tx.query<{ before_state: BoardBefore; after_revision: number; undone: boolean }>(
-        "SELECT before_state,after_revision,undone FROM board_change WHERE id=$1 AND owner=$2 AND project=$3 FOR UPDATE", [action.change, owner, project]);
+      const { rows: [change] } = await tx.query<{ before_state: BoardBefore; after_revision: number; undone: boolean; suggestion_automatic: boolean }>(
+        "SELECT before_state,after_revision,undone,suggestion_automatic FROM board_change WHERE id=$1 AND owner=$2 AND project=$3 FOR UPDATE", [action.change, owner, project]);
       const stale = () => new BookError("UNDO_STALE", "The book has newer changes. Those edits have been kept.", 409);
       if (!change || change.undone) throw stale();
       const before = change.before_state;
@@ -184,6 +184,20 @@ export async function editBoard(owner: string, project: string, action: z.infer<
       [project, JSON.stringify(before.photoPositions)]);
       if (before.memoryOrder) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, before.memoryOrder]);
       await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [action.change]);
+      if (change.suggestion_automatic && before.reviewMove?.beforeRevisions?.length) {
+        // This undo restored the snapshot seen by the previous automatic move on these
+        // memories. Carry its revision guard forward only from that exact snapshot.
+        await tx.query(`UPDATE board_change b SET before_state=jsonb_set(b.before_state,'{reviewMove,revisions}',r.guards)
+          FROM (SELECT prior.id,jsonb_agg(CASE WHEN snapshot.id IS NULL THEN g.guard
+              ELSE jsonb_build_object('id',snapshot.id,'revision',memory.revision) END) AS guards
+            FROM board_change prior CROSS JOIN LATERAL jsonb_array_elements(prior.before_state->'reviewMove'->'revisions') g(guard)
+            LEFT JOIN jsonb_to_recordset($3::jsonb) snapshot(id uuid,revision int)
+              ON snapshot.id::text=g.guard->>'id' AND snapshot.revision=(g.guard->>'revision')::int
+            LEFT JOIN memory ON memory.id=snapshot.id AND memory.project=$1
+            WHERE prior.project=$1 AND prior.owner=$2 AND prior.suggestion_automatic AND NOT prior.undone
+            GROUP BY prior.id HAVING bool_or(snapshot.id IS NOT NULL)) r WHERE b.id=r.id`,
+        [project, owner, JSON.stringify(before.reviewMove.beforeRevisions)]);
+      }
       await touchBook(tx, project);
       return { revision: current.revision + 1, message: "Change undone." };
     }

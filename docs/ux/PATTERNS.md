@@ -27,7 +27,7 @@ Book review presents one photo or memory decision at a time, starting with sugge
 
 The photo viewer links a confirmed date or place to All photos. An open map filters the grid to its visible area and keeps the camera in place while results refresh. Show a photo thumbnail on a map pin and a count when it represents several photos. The book has a live Google map and a print-safe map spread with photo markers.
 
-A photo can open its own suggestion queue, with an explicit invitation to review the rest of the book when finished. Automatically turn confidently sideways originals upright. Retain the original and show the recorded change in the photo's edit history alongside manual crop and metadata edits. Undo protects any newer conflicting edit.
+A photo can open its own suggestion queue, with an explicit invitation to review the rest of the book when finished. Offer to turn confidently sideways originals upright. Rotation and memory-move automation are off by default and run in the background when enabled for a book. Retain the original and show the recorded change in the photo's edit history alongside manual crop and metadata edits. Undo protects any newer conflicting edit.
 
 Rename a book in its displayed title. Configure the intended audience beside the cover. The cover picker matches everyone selected from profiles or imported people. Share access through the separate sharing flow.
 

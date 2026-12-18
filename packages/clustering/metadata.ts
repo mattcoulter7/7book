@@ -83,6 +83,7 @@ function localizeTakeoutTime(time: DateCandidate, zone: string): DateCandidate {
 
 export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {}) {
   const corrections = { ...record(raw["7book:Corrections"]), ...overrides };
+  const savedPlace = record(corrections.placeDetails);
   const sourceList = Object.values(record(raw["7book:Sidecars"])).map(record);
   const google = sourceList.filter((data) => data.source === "Google Photos");
   const people = new Map<string, string>();
@@ -151,6 +152,9 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
     offset: chosenDate?.offset ?? matching?.offset ?? null, dateSource: chosenDate?.source ?? (dateRange ? "Your correction" : null), dateRange, dateConflict, placeConflict, place: chosenPlace,
     placeSource: "latitude" in corrections ? "Your correction" : placeSources[0]?.source ?? null,
     label: typeof corrections.placeLabel === "string" ? corrections.placeLabel : null,
+    venuePoint: point(savedPlace.latitude, savedPlace.longitude, true),
+    placeRegions: Array.isArray(savedPlace.regions) ? savedPlace.regions.filter((item): item is string => typeof item === "string") : [],
+    automaticPlaceSource: typeof corrections.automaticPlaceSource === "string" ? corrections.automaticPlaceSource : null,
     googlePlaceId: typeof corrections.googlePlaceId === "string" ? corrections.googlePlaceId : null,
     placeEvidence: corrections.placeEvidence === "reference" || corrections.placeEvidence === "confirmed" ? corrections.placeEvidence : null,
     times, places: placeSources,

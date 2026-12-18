@@ -304,9 +304,11 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
-      {!pendingPlace && <PlacePicker focusSearch initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "", googlePlaceId: context.googlePlaceId }}
+      {!pendingPlace && <PlacePicker focusSearch initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "",
+        googlePlaceId: context.googlePlaceId, placeDetails: context.venuePoint && memory.place_regions?.length
+          ? { ...context.venuePoint, regions: memory.place_regions } : undefined }}
         save={(value) => {
-          const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null,
+          const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
             coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude } };
           if (!collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
           else void save(fields);

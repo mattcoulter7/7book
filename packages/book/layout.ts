@@ -201,8 +201,8 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
 
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
   if (!first) return undefined;
-  const place = story.location || story.places?.find(({ name }) => name)?.name || "";
-  const content = [...new Set([story.chapter, story.dates, story.captionTitle, place].filter(Boolean))].join(" · ");
+  const place = story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || "";
+  const content = [...new Set((place ? [place, story.chapter, story.dates, story.captionTitle] : [story.chapter, story.dates, story.captionTitle]).filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
@@ -239,9 +239,10 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   const featured = (photo: AssetGeometry, spread = false) =>
     story.photoFit === "fit" || photo.note?.trim() ? undefined : featuredFrame(photo, dimensions, spread);
   function newPage(): Page {
-    const page = blank(number + pages.length, story.title, memoryPaper(story.accent));
+    const page = blank(number + pages.length, story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || story.title, memoryPaper(story.accent));
     page.side = pages.length % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
     page.memory = story.id;
+    if (story.googlePlaceId) page.googlePlaceId = story.googlePlaceId;
     return page;
   }
   function fullCaption(page: Page, first: boolean) {
@@ -294,6 +295,12 @@ export function layoutMemory(story: Story, number: number, _strict = false,
         used = count;
         break;
       }
+      if (story.photoFit !== "fit" && note === undefined) {
+        page.text.length = 0;
+        page.frames = [frame(first, { x: 0, y: 0, w: dimensions.width, h: dimensions.height })];
+        fullCaption(page, opening);
+        break;
+      }
       const ratio = Math.min(1, .62 + grade(first) / 200);
       const bounds = { x: area.x + area.w * (1 - ratio) / 2, y: area.y + area.h * (1 - ratio) / 2, w: area.w * ratio, h: area.h * ratio };
       page.frames = [frame(first, singleFrame(first, bounds, story.photoFit === "fit" ? 1 : collageRetention), story.photoFit)];
@@ -327,12 +334,11 @@ function mainMapStops<T extends { latitude: number; longitude: number }>(stops: 
 }
 
 function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimensions, firstSide: Page["side"]): Page[] {
-  const left = blank(2, "Memory map", memoryPaper(3));
   const { width, height } = dimensions;
-  const opposite = firstSide === "left" ? "right" : "left";
   const mapMargin = pageMargins(dimensions, firstSide);
   const headingY = mapMargin.edge + 16;
-  const panel = { x: mapMargin.x, y: headingY + 17, w: mapMargin.w, h: height - headingY - mapMargin.edge - 28 };
+  const panel = { x: 0, y: 0, w: width * 2, h: height };
+  const mapPages = [blank(2, "Memory map", memoryPaper(3)), blank(3, "Memory map", memoryPaper(3))];
   const mappedMemories = new Set<string>();
   const byPlace = new Map<string, { latitude: number; longitude: number; name: string | null; photos: number; photo?: AssetGeometry; accent: number }>();
   const namedWithoutPin = new Map<string, { name: string; photos: number; photo?: AssetGeometry; accent: number }>();
@@ -368,31 +374,44 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
   const map = regionalMap([...mainStops], panel, regions);
   const outside = places.length - mainStops.size;
   const mapTitle = map?.area && map.width < 2 ? "Around " + map.area : "Places we remember";
-  left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "title",
-    text: measure(mapTitle, 15, "title") > panel.w ? ellipsise(mapTitle, panel.w, 15, "title") : mapTitle });
+  const [left, right] = mapPages;
+  const title = measure(mapTitle, 15, "title") > mapMargin.w ? ellipsise(mapTitle, mapMargin.w, 15, "title") : mapTitle;
+  left.text.push({ x: mapMargin.x, y: headingY, size: 15, font: "title", text: title });
   if (map) {
-    left.rectangles.push({ ...panel, fill: mapWater });
-    left.mapSource = { version: map.source, bounds: map.bounds };
-    left.paths = [...map.shapes];
-    for (const place of map.labels) left.text.push({ x: place.x, y: place.y, size: 8, font: "body", color: "#544e5a", text: place.name });
-    const radius = places.length > 80 ? 7 : places.length > 25 ? 8 : 10;
+    for (const [index, page] of mapPages.entries()) {
+      page.background = mapWater;
+      page.mapSource = { version: map.source, bounds: map.bounds };
+      page.pathOffsetX = -index * width;
+      page.paths = [...map.shapes];
+    }
+    const radius = places.length > 80 ? 6 : places.length > 25 ? 7 : 10;
+    const spacing = radius * 2 + 2;
+    const gutter = Math.min(12, mapMargin.edge / 2);
     const markers: { x: number; y: number }[] = [];
-    const spacing = radius * 2 + 3;
+    const markerPaths: NonNullable<Page["paths"]>[] = [[], []];
+    const labelAt = (x: number, y: number, text: string, size: number, color?: string) => {
+      const page = x < width ? left : right;
+      page.text.push({ x: x % width, y, size, font: "body", text, color });
+    };
     for (const [index, place] of places.entries()) {
       if (!mainStops.has(place)) continue;
       const anchor = map.project(place);
       if (!anchor) continue;
       const [x, y] = anchor;
-      let marker = { x, y: y - radius * 1.45 };
-      const fits = ({ x, y }: typeof marker) =>
-        x >= panel.x + radius && x <= panel.x + panel.w - radius &&
-        y >= panel.y + radius && y <= panel.y + panel.h - radius &&
-        markers.every((other) => Math.hypot(other.x - x, other.y - y) >= spacing);
-      for (let ring = 1; !fits(marker) && ring <= 15; ring++) {
-        const count = ring * 8;
+      const preferred = { x, y: y - radius * 1.45 };
+      const fits = (candidate: typeof preferred) =>
+        candidate.x >= radius + 4 && candidate.x <= panel.w - radius - 4 &&
+        candidate.y >= headingY + radius + 8 && candidate.y <= height - mapMargin.edge - radius * 2 - 12 &&
+        Math.abs(candidate.x - width) >= radius + gutter &&
+        markers.every((other) => Math.hypot(other.x - candidate.x, other.y - candidate.y) >= spacing);
+      let marker = preferred;
+      // Search the whole spread for the closest free pin position, including across the binding.
+      const stepSize = spacing / 2;
+      for (let ring = 1; !fits(marker) && ring <= Math.ceil(Math.hypot(panel.w, height) / stepSize); ring++) {
+        const count = Math.max(8, Math.ceil(2 * Math.PI * ring));
         for (let step = 0; step < count; step++) {
           const angle = step * 2 * Math.PI / count;
-          const candidate = { x: x + Math.sin(angle) * ring * spacing, y: y - radius * 1.45 - Math.cos(angle) * ring * spacing };
+          const candidate = { x: preferred.x + Math.sin(angle) * ring * stepSize, y: preferred.y - Math.cos(angle) * ring * stepSize };
           if (fits(candidate)) { marker = candidate; break; }
         }
       }
@@ -400,65 +419,108 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
       const { x: mx, y: my } = marker;
       const r = radius;
       const label = String(index + 1);
-      const size = label.length > 2 ? 6 : 8;
+      const size = label.length > 2 ? 6 : Math.min(8, radius);
       const color = ACCENTS[place.accent % ACCENTS.length] ?? ACCENTS[0];
-      left.paths.push({ path: `M${x},${y}L${mx},${my}`, fill: "none", stroke: INK },
-        { path: `M${mx},${my + r * 1.45}C${mx - r},${my + r * .45} ${mx - r},${my} ${mx - r},${my}a${r},${r} 0 1,1 ${r * 2},0C${mx + r},${my} ${mx + r},${my + r * .45} ${mx},${my + r * 1.45}Z`,
-          fill: color, stroke: INK });
-      left.text.push({ x: mx - measure(label, size, "body") / 2, y: my + size * .34, size, font: "body", text: label });
+      const pageIndex = Number(mx >= width);
+      if (Math.hypot(mx - preferred.x, my - preferred.y) > 1) {
+        const connector = { path: `M${x},${y}L${mx},${my + r * 1.45}`, fill: "none", stroke: "#716b72" };
+        mapPages[pageIndex].paths!.push(connector);
+        if (Number(x >= width) !== pageIndex) mapPages[1 - pageIndex].paths!.push(connector);
+      }
+      markerPaths[pageIndex].push({
+        path: `M${mx},${my + r * 1.45}C${mx - r},${my + r * .45} ${mx - r},${my} ${mx - r},${my}a${r},${r} 0 1,1 ${r * 2},0C${mx + r},${my} ${mx + r},${my + r * .45} ${mx},${my + r * 1.45}Z`,
+        fill: color, stroke: INK,
+      });
+      labelAt(mx - measure(label, size, "body") / 2, my + size * .34, label, size);
     }
-    for (const [index, line] of lines(map.attribution, panel.w, 8, "body").entries()) {
-      left.text.push({ x: panel.x, y: panel.y + panel.h + 13 + index * 9, size: 8, font: "body", text: line });
+    for (const [index, page] of mapPages.entries()) page.paths!.push(...markerPaths[index]);
+    for (const place of map.labels) {
+      const labelWidth = measure(place.name, 8, "body");
+      if (place.y < headingY + 12 || place.y > height - mapMargin.edge - 18 ||
+        place.x < 8 || place.x + labelWidth > panel.w - 8 ||
+        place.x < width + gutter && place.x + labelWidth > width - gutter ||
+        markers.some(({ x, y }) => x + radius + 3 > place.x && x - radius - 3 < place.x + labelWidth &&
+          Math.abs(y - place.y) < radius + 10)) continue;
+      labelAt(place.x, place.y, place.name, 8, "#544e5a");
     }
-    if (outside) left.text.push({ x: panel.x, y: panel.y + panel.h + 24, size: 8, font: "body",
-      text: outside === 1 ? "1 distant stop in the directory" : `${outside} distant stops in the directory` });
+    const attribution = lines(map.attribution, mapMargin.w, 8, "body");
+    const footerY = height - mapMargin.edge - (attribution.length - 1) * 9;
+    left.overlays = [
+      { x: mapMargin.x - 6, y: headingY - 16, w: Math.min(mapMargin.w, measure(title, 15, "title")) + 12, h: 22, fill: albumPaper },
+      { x: mapMargin.x - 6, y: footerY - 10, w: Math.max(...attribution.map((line) => measure(line, 8, "body"))) + 12,
+        h: attribution.length * 9 + 6, fill: albumPaper },
+    ];
+    attribution.forEach((text, index) => left.text.push({ x: mapMargin.x, y: footerY + index * 9, size: 8, font: "body", text }));
+    if (outside) {
+      const text = outside === 1 ? "1 distant stop in the directory" : `${outside} distant stops in the directory`;
+      const margin = pageMargins(dimensions, "right");
+      right.overlays = [{ x: margin.x - 6, y: height - margin.edge - 10, w: measure(text, 8, "body") + 12, h: 16, fill: albumPaper }];
+      right.text.push({ x: margin.x, y: height - margin.edge, size: 8, font: "body", text });
+    }
   } else {
-    left.text.push({ x: panel.x, y: panel.y + 15, size: 11, font: "body", text: "There are no saved map locations yet." });
+    left.text.push({ x: mapMargin.x, y: headingY + 30, size: 11, font: "body", text: "There are no saved map locations yet." });
   }
 
   const directory: Page[] = [];
-  const columns = width >= 460 ? 2 : 1;
-  const rowHeight = Math.min(49, Math.max(33, panel.h / 10));
-  const rows = Math.floor(panel.h / rowHeight);
-  const capacity = rows * columns;
-  for (let start = 0; start < Math.max(1, entries.length); start += capacity) {
-    const side = directory.length % 2 === 0 ? opposite : firstSide;
-    const margin = pageMargins(dimensions, side);
-    const right = blank(3 + directory.length, "Places in this book", albumPaper);
+  const top = headingY + 14;
+  const usableHeight = height - top - mapMargin.edge - 18;
+  // Keep a complete facing directory spread, using additional facing pairs only
+  // when the smallest readable layout cannot contain every stop.
+  const maxRows = Math.max(1, Math.floor(usableHeight / 17));
+  const maxColumns = Math.max(1, Math.floor(mapMargin.w / 125));
+  const columns = Math.min(maxColumns, Math.max(mapMargin.w >= 300 ? 2 : 1, Math.ceil(entries.length / (2 * maxRows))));
+  const pageCount = Math.max(2, Math.ceil(entries.length / (2 * columns * maxRows)) * 2);
+  const perPage = Math.max(1, Math.ceil(entries.length / pageCount));
+  const rows = Math.max(1, Math.ceil(perPage / columns));
+  const rowHeight = Math.min(49, usableHeight / rows);
+  for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
+    const start = pageIndex * perPage;
+    const margin = pageMargins(dimensions, pageIndex % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left");
+    const page = blank(4 + pageIndex, "Places in this book", albumPaper);
     const columnWidth = margin.w / columns;
-    right.text.push({ x: margin.x, y: headingY, size: 15, font: "title", text: "Places in this book" });
-    for (const [index, place] of entries.slice(start, start + capacity).entries()) {
+    page.text.push({ x: margin.x, y: headingY, size: 15, font: "title", text: "Places in this book" });
+    for (const [index, place] of entries.slice(start, start + perPage).entries()) {
       const x = margin.x + Math.floor(index / rows) * columnWidth;
-      const y = panel.y + index % rows * rowHeight;
+      const y = top + index % rows * rowHeight;
       const color = ACCENTS[place.accent % ACCENTS.length] ?? ACCENTS[0];
       const label = String(start + index + 1);
       const pinned = "latitude" in place;
+      const r = Math.min(9, rowHeight * .29);
+      const size = rowHeight >= 38 ? 10 : rowHeight >= 18 ? 8 : 7.5;
+      const lineHeight = size + 1;
       if (pinned) {
-        right.dots ??= [];
-        right.dots.push({ x: x + 9, y: y + 10, r: 9, color });
-        right.text.push({ x: x + 9 - measure(label, 7, "body") / 2, y: y + 12.5, size: 7, font: "body", text: label });
+        page.dots ??= [];
+        page.dots.push({ x: x + r, y: y + r, r, color });
+        page.text.push({ x: x + r - measure(label, 7, "body") / 2, y: y + r + 2.5, size: 7, font: "body", text: label });
       }
-      const image = place.photo && !right.frames.some(({ asset }) => asset === place.photo?.id) ? place.photo : undefined;
-      const thumb = rowHeight - 8;
-      if (image) right.frames.push(frame(image, { x: x + 23, y, w: thumb, h: thumb }));
-      const textX = x + 23 + (image ? thumb + 7 : 0);
-      const textWidth = columnWidth - (textX - x) - 7;
+      const thumb = Math.min(37, rowHeight - 5);
+      const image = rowHeight >= 32 && columnWidth >= 160 && place.photo &&
+        !page.frames.some(({ asset }) => asset === place.photo?.id) ? place.photo : undefined;
+      const textStart = x + r * 2 + 4;
+      if (image) page.frames.push(frame(image, { x: textStart, y, w: thumb, h: thumb }));
+      const textX = textStart + (image ? thumb + 5 : 0);
+      const textWidth = columnWidth - (textX - x) - 5;
       const name = place.name || "Saved map location";
-      const wrapped = lines(name, textWidth, 10, "body");
-      for (const [lineIndex, line] of wrapped.slice(0, 2).entries()) {
-        const text = lineIndex === 1 && wrapped.length > 2 ? ellipsise(line, textWidth, 10, "body") : line;
-        right.text.push({ x: textX, y: y + 10 + lineIndex * 11, size: 10, font: "body", text });
-      }
-      const detail = !pinned ? "No map pin" : !mainStops.has(place) ? "Outside main map"
-        : place.photos ? place.photos + (place.photos === 1 ? " photo" : " photos") : "";
-      if (detail) right.text.push({ x: textX, y: y + 11 + Math.min(2, wrapped.length) * 11, size: 8, font: "body", text: detail });
+      const wrapped = lines(name, textWidth, size, "body");
+      const detail = !pinned ? rowHeight >= 18 ? "No map pin" : "" : !mainStops.has(place) ? "Outside main map"
+        : rowHeight >= 24 && place.photos ? place.photos + (place.photos === 1 ? " photo" : " photos") : "";
+      const maxLines = Math.min(2, Math.max(1, Math.floor((rowHeight - (detail ? 9 : 0)) / lineHeight)));
+      const displayed = wrapped.slice(0, maxLines);
+      displayed.forEach((line, lineIndex) => {
+        const text = lineIndex === maxLines - 1 && wrapped.length > maxLines ? ellipsise(line, textWidth, size, "body") : line;
+        page.text.push({ x: textX, y: y + size + lineIndex * lineHeight, size, font: "body", text });
+      });
+      if (detail) page.text.push({ x: textX, y: y + displayed.length * lineHeight + 7, size: 7, font: "body", text: detail });
     }
     const missing = stories.length - mappedMemories.size;
-    if (!start && missing) right.text.push({ x: margin.x, y: height - margin.edge, size: 9, font: "body",
+    if (!start && rowHeight < 18 && namedWithoutPin.size) page.text.push({
+      x: margin.x, y: height - margin.edge - (missing ? 10 : 0), size: 8, font: "body", text: "Unnumbered places have no map pin",
+    });
+    if (!start && missing) page.text.push({ x: margin.x, y: height - margin.edge, size: 9, font: "body",
       text: missing + (missing === 1 ? " memory without map coordinates" : " memories without map coordinates") });
-    directory.push(right);
+    directory.push(page);
   }
-  return [left, ...directory];
+  return [...mapPages, ...directory];
 }
 
 export function layoutCover(title: string, cover?: AssetGeometry, strict = false, fit?: "fill" | "fit",

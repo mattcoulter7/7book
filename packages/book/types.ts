@@ -14,17 +14,18 @@ export type Story = {
   chapter?: string | null; note?: string; captionTitle?: string;
   coordinates: { latitude: number; longitude: number } | null;
   places?: { latitude: number; longitude: number; name: string | null; photos: number }[];
-  destinations?: { name: string | null; photos: number }[];
+  destinations?: { name: string | null; photos: number; googlePlaceId?: string | null }[];
+  googlePlaceId?: string | null;
 };
 export type SceneText = { x: number; y: number; size: number; text: string; font: "title" | "body"; color?: string; bounds?: Rect };
 export type SceneFrame = Rect & { asset: string; crop: Rect; width: number; height: number; ppi: number; alt: string };
 export type ScenePath = { path: string; fill: string; stroke?: string };
 export type SceneDot = { x: number; y: number; r: number; color: string };
 export type Page = {
-  number: number; side: "left" | "right"; label: string; memory?: string;
+  number: number; side: "left" | "right"; label: string; memory?: string; googlePlaceId?: string;
   background: string; text: SceneText[]; frames: SceneFrame[]; rectangles: (Rect & { fill: string })[];
   overlays?: (Rect & { fill: string })[];
-  paths?: ScenePath[]; dots?: SceneDot[];
+  paths?: ScenePath[]; dots?: SceneDot[]; pathOffsetX?: number;
   mapSource?: { version: string; bounds: [number, number, number, number] };
 };
 export type Scene = { revision: number; style: string; title: string; width: number; height: number; pages: Page[];

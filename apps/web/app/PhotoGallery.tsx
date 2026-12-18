@@ -121,7 +121,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     const sync = () => { if (!document.hidden) void refresh(cancel.signal); };
     const timer = window.setInterval(sync, 6000);
     window.addEventListener("7book-photo-activity", sync);
-    return () => { cancel.abort(); window.clearInterval(timer); window.removeEventListener("7book-photo-activity", sync); };
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("7book-transfer-finished", sync);
+    return () => {
+      cancel.abort(); window.clearInterval(timer);
+      window.removeEventListener("7book-photo-activity", sync);
+      window.removeEventListener("7book-transfer-finished", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [query]);
   useEffect(() => { setGallery((current) => (initial.revision ?? 0) >= (current.revision ?? 0) ? initial : current); }, [initial]);
   useLayoutEffect(() => { if (project && !reuse) countUpdate?.({ revision: gallery.revision, total: gallery.total }); }, [countUpdate, gallery.revision, gallery.total, project, reuse]);
@@ -386,14 +393,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
     </div>
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
-    {grouping === "upload" && uploadReviews.filter((entry) => entry.pending || entry.preparing
+    {grouping === "upload" && uploadReviews.filter((entry) => entry.pending || entry.preparing || entry.failed
       || !gallery.photos.some((photo) => photo.upload?.id === entry.id)).map((entry) =>
       <div key={entry.id} className="gallery-review-upload">
         <div><strong>{entry.name}</strong><time dateTime={new Date(entry.created_at).toISOString()}>{formatUpload.format(new Date(entry.created_at))}</time></div>
-        <Link href={"/reports?batch=" + entry.id}>{entry.preparing ? "Checking files" : entry.pending ? "Review processing" : "Upload details"}</Link>
+        <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "Checking files" : entry.failed ? "View upload issue" : "Upload details"}</Link>
       </div>)}
-    {grouping !== "upload" && uploadReviews.some(({ pending, preparing }) => pending || preparing) &&
-      <p><button className="quiet" type="button" onClick={() => setGroupBy("upload")}>Show uploads awaiting review</button></p>}
+    {grouping !== "upload" && uploadReviews.some(({ pending, preparing, failed }) => pending || preparing || failed) &&
+      <p><button className="quiet" type="button" onClick={() => setGroupBy("upload")}>Review uploads</button></p>}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;
@@ -563,7 +570,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <label>End day (optional)<input name="end" type="date" /></label>
         <button disabled={busy}>Save dates</button></form>}
       {action === "place" && <PlacePicker focusSearch save={(value) => void apply("correct", { fields: {
-        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null, googlePlaceId: value.googlePlaceId ?? null,
+        placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null,
+        googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
       } })} />}
       {actionError && <p role="alert">{actionError}</p>}
       <button className="quiet" disabled={busy} onClick={closeAction}>Cancel</button>

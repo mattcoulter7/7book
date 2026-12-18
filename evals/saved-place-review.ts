@@ -65,6 +65,7 @@ async function check(engine: BrowserType, widths: number[]) {
     assert.equal((await suggestions(bridge)).suggestions, 0);
 
     await page.goto(focused);
+    await page.getByRole("button", { name: "Show saved place", exact: true }).click();
     await page.getByRole("heading", { name: venue, exact: true }).waitFor();
     const pin = page.getByRole("link", { name: "Check pin on Google Maps" });
     assert.match((await pin.getAttribute("href"))!, /query_place_id=fixture-cafe/);
@@ -79,6 +80,7 @@ async function check(engine: BrowserType, widths: number[]) {
     assert.equal((await suggestions(bridge)).suggestions, 0);
     await page.reload();
     await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await page.getByRole("button", { name: "Show saved place", exact: true }).click();
     await page.getByRole("heading", { name: venue, exact: true }).waitFor();
     assert.equal((await suggestions(candidate)).suggestions, 1);
 

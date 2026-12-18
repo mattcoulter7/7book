@@ -5,6 +5,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "r
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { libraryMutation, PhotoGallery } from "../../PhotoGallery";
+import { GoogleDriveImport } from "../../GoogleDriveImport";
+import type { googleDriveConfig } from "@7book/domain/google-drive";
 import { useWorkspace } from "./workspace-client";
 
 type Transfer = { id: string; name: string; bytes: number; size: number; error: boolean };
@@ -12,8 +14,8 @@ type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery")
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, heading, children }: {
-  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; heading?: string; children?: ReactNode;
+export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, drive, heading, children }: {
+  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; drive?: ReturnType<typeof googleDriveConfig>; heading?: string; children?: ReactNode;
 }) {
   const forBook = useBookUploads();
   const uploads = useUploadStatus();
@@ -196,6 +198,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
                 <a href="/legal/privacy">Privacy policy</a>
               </form> : <p role="status">Direct import isn’t available here yet.</p>}
             </>}
+            {drive && <GoogleDriveImport project={project} config={drive} close={() => closeSources()} />}
             <small>Review the processing estimate after your files upload.</small>
             {credits !== undefined && <small>New photos use 1 credit each. <a href="/billing">{credits} available</a></small>}
           </div>}

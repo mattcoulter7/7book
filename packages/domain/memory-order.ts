@@ -26,7 +26,7 @@ export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: 
 export type MemoryPlace = Place & { name: string | null; photos: number; regions: string[] };
 export type Destination = { name: string | null; googlePlaceId: string | null; photos: number };
 
-export function memoryDestinations(evidence: PlaceEvidence[], confirmed?: Destination) {
+export function memoryDestinations(evidence: PlaceEvidence[], confirmed: Destination[] = []) {
   const named = new Map<string, Destination>();
   const labelKey = (value: string) => value.trim().normalize("NFC").toLowerCase();
   const knownIds = new Map(evidence.flatMap(({ label, googlePlaceId, placeConflict }) => label && googlePlaceId && !placeConflict
@@ -38,7 +38,7 @@ export function memoryDestinations(evidence: PlaceEvidence[], confirmed?: Destin
     const previous = named.get(key);
     named.set(key, { name: previous?.name || name, googlePlaceId: id, photos: (previous?.photos ?? 0) + photos });
   }
-  if (confirmed) add(confirmed.name, confirmed.googlePlaceId, confirmed.photos);
+  for (const place of confirmed) add(place.name, place.googlePlaceId, place.photos);
   for (const photo of evidence) {
     if (!photo.placeConflict) add(photo.label || placeEvidence(photo)?.name || null, photo.googlePlaceId, 1);
   }
@@ -63,8 +63,9 @@ export function independentLocation(raw: RawMetadata, overrides: RawMetadata) {
     Object.hasOwn(overrides, field) || corrections && Object.hasOwn(corrections, field));
 }
 
-export function calendarApplies(raw: RawMetadata, overrides: RawMetadata, metadata: Evidence) {
-  if (metadata.dateConflict || metadata.placeConflict || metadata.placeSource === "Your correction" || metadata.label) return false;
+export function calendarApplies(raw: RawMetadata, overrides: RawMetadata, metadata: Evidence, reviewAutomaticPlace = false) {
+  if (metadata.dateConflict || metadata.placeConflict ||
+    (!reviewAutomaticPlace && (metadata.placeSource === "Your correction" || metadata.label))) return false;
   if (!Object.keys(overrides).length) return true;
   const original = normalizeMetadata(raw);
   return original.instant === metadata.instant && original.localDateTime === metadata.localDateTime;
@@ -73,9 +74,9 @@ export function calendarApplies(raw: RawMetadata, overrides: RawMetadata, metada
 export function placeEvidence(photo: PlaceEvidence) {
   if (photo.placeConflict) return null;
   const calendar = photo.placeSource === "Your correction" || photo.label ? undefined : photo.calendarPlace;
-  const place = photo.place ?? calendar?.point;
+  const place = photo.venuePoint ?? photo.place ?? calendar?.point;
   return place ? { latitude: place.latitude, longitude: place.longitude, name: photo.label || calendar?.name || null,
-    regions: calendar?.regions ?? [] } : null;
+    regions: photo.placeRegions.length ? photo.placeRegions : calendar?.regions ?? [] } : null;
 }
 
 export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string, independent = false, excludingAsset?: string) {
@@ -193,9 +194,9 @@ export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[
   const primary = mainVenue ?? mode ?? inferred;
   const place: Place | null = memory.location_confirmed ? point(memory.latitude, memory.longitude, true)
     : primary ? point(primary.latitude, primary.longitude, true) : null;
-  const destinations = memoryDestinations(evidence, memory.location_confirmed ? {
+  const destinations = memoryDestinations(evidence, memory.location_confirmed ? [{
     name: memory.location || null, googlePlaceId: memory.google_place_id ?? null, photos: 0,
-  } : undefined);
+  }] : undefined);
   const location = memory.location_confirmed && memory.location
     ? memory.location : destinationNames(destinations) || (destinations.length ? "" : memory.location);
   const googlePlaceId = memory.location_confirmed ? memory.google_place_id ?? null : destinations[0]?.googlePlaceId ?? null;
@@ -220,8 +221,16 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
   const trips = Map.groupBy(ordered.filter(({ memory }) => memory.trip), ({ memory }) => memory.trip!);
   const details = new Map([...trips].map(([id, summaries]) => {
     const photos = summaries.flatMap(({ memory }) => evidence.get(memory.id) ?? []);
-    const tripDestinations = memoryDestinations(photos);
+    const confirmed = summaries.filter(({ memory }) => memory.location_confirmed);
+    const tripDestinations = memoryDestinations(photos, confirmed.map(({ memory }) => ({
+      name: memory.location || null, googlePlaceId: memory.google_place_id ?? null, photos: 0,
+    })));
     const tripPlaces = rankMemoryPlaces(photos);
+    for (const { memory, place } of confirmed) {
+      if (place && memory.location && !tripPlaces.some((stop) => stop.name === memory.location && distanceKm(stop, place) < .1)) {
+        tripPlaces.push({ ...place, name: memory.location, regions: memory.place_regions ?? [], photos: 0 });
+      }
+    }
     const knownStops = summaries.filter(({ memory, location, place, places, destinations }) =>
       place || places.length || destinations.length || memory.location_confirmed && location);
     const paths = knownStops.map(({ memory, places }) =>

@@ -46,7 +46,7 @@ async function main() {
     await settleCredit(tx, owner, reservation, true, new Date(), { id: approved.asset, name: "Fixture upload.jpg" });
   });
   assert.equal((await readPhotoProcessing(owner, approved.asset)).credits, 1);
-  assert.equal((await readProcessingReport(owner, 7, "Australia/Sydney")).at(-1)?.credits, 1);
+  assert.equal((await readProcessingReport(owner, "week", "Australia/Sydney")).at(-1)?.credits, 1);
   console.log("Hosted approval, deferred charges and credit reporting verified");
 }
 

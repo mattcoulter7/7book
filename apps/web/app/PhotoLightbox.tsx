@@ -173,7 +173,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   useEffect(() => {
     setGooglePlace(undefined);
     const placeId = metadata?.googlePlaceId;
-    if (collaborator || !placeId) return;
+    if (collaborator || !placeId || metadata?.label) return;
     const abort = new AbortController();
     void (async () => {
       const { googleMapsKey, googleVenue } = await import("./google-place-map");
@@ -216,14 +216,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     }
     finally { pending.current = false; setSaving(false); }
   }
-  async function correct(fields: Record<string, unknown>, fromReference?: boolean) {
+  async function correct(fields: Record<string, unknown>, fromReference?: boolean, resolvePin?: { latitude: number; longitude: number }) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
     setIssue("");
     try {
       const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference }) });
+        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference, resolvePin }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
       setVersion((value) => value + 1);
@@ -350,7 +350,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {historyStatus && <p role="status">{historyStatus}</p>}
           <details className="photo-edit-history"><summary>Edit history{detail.history.length > 0 && ` · ${detail.history.length}`}</summary>
             {detail.history.length ? <ul className="activity-list">{detail.history.map((entry) => <li key={entry.id}>
-              <span>{editNames[entry.kind] ?? "Photo edited"}{entry.title && ` · ${entry.title}`}{entry.undone && " · Undone"}</span>
+              <span>{editNames[entry.kind] ?? "Photo edited"}{entry.title && ` · ${entry.title}`}{entry.automatic && " · Automatic"}{entry.undone && " · Undone"}</span>
               <small><time dateTime={new Date(entry.created_at).toISOString()}>{formatDay.format(new Date(entry.created_at))}</time>
                 {editValue(entry) && ` · ${editValue(entry)}`}</small>
               {entry.can_undo && <button type="button" className="quiet" disabled={saving} onClick={() => void undoHistory(entry)}
@@ -359,7 +359,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           </details>
           {detail.processing && <details className="photo-edit-history"><summary>Processing history</summary>
             {detail.processing.credits !== null ? <p>{detail.processing.credits} credits used</p> :
-              <p>{detail.processing.totals.length ? "Estimated cost to date · " + detail.processing.totals.map(({ currency, cost }) =>
+              <p>{detail.processing.totals.length ? "Assessment cost to date · " + detail.processing.totals.map(({ currency, cost }) =>
                 new Intl.NumberFormat("en-AU", { style: "currency", currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(cost)).join(" · ")
                 : "No priced assessments recorded."}</p>}
             {detail.processing.creditEvents.length > 0 && <ul className="activity-list">{detail.processing.creditEvents.map((entry) =>
@@ -370,7 +370,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
                 {formatDay.format(new Date(entry.created_at))}</time></span>
                 {detail.processing.credits === null && <small>{entry.cost !== null && entry.currency
                   ? new Intl.NumberFormat("en-AU", { style: "currency", currency: entry.currency, currencyDisplay: "code", maximumFractionDigits: 6 }).format(entry.cost)
-                  : "Price unavailable"} · {entry.input_tokens} input and {entry.output_tokens} output tokens{entry.measured ? "" : " (estimated)"}</small>}
+                  : "Price unavailable"} · {entry.input_tokens} input and {entry.output_tokens} output tokens{entry.measured ? "" : " (estimated)"}{entry.elapsed_ms !== null ? " · " + entry.elapsed_ms + " ms" : ""}{entry.actual ? " · Reported cost" : entry.cost !== null ? " · Estimated cost" : ""}</small>}
               </li>)}</ul> : <p>No recent processing entries.</p>}
           </details>}
           <h3>7book assessment</h3>
@@ -433,11 +433,12 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           <PlacePicker savedVenue={venue} focusSearch={manualPlace}
             initial={!manualPlace && detail?.nearby ? { ...detail.nearby, fromReference: true }
               : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place,
+                placeDetails: metadata.venuePoint ? { ...metadata.venuePoint, regions: metadata.placeRegions } : undefined,
                 fromReference: metadata.placeEvidence === "reference" }}
-          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null,
+          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
             ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
               : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
-                : { latitude: null, longitude: null }) }, value.fromReference)} /></fieldset>}
+                : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} /></fieldset>}
       </aside>}
       {children}
     </div>

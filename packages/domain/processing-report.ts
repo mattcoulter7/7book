@@ -3,43 +3,66 @@ import { hosted } from "./credits";
 
 type Spend = { currency: string; cost: number };
 
-export async function readProcessingReport(owner: string, days: number, timezone: string) {
-  const { rows } = await pool.query<{ day: string; photos: number; runs: number; unpriced: number; credits: number; spend: Spend[] }>(`
-    WITH calendar AS (
-      SELECT ((now() AT TIME ZONE $3)::date-n)::date AS day FROM generate_series(0,$2::int-1) n
+export const reportingPeriods = ["today", "week", "month", "year", "all", "custom"] as const;
+export type ReportingPeriod = typeof reportingPeriods[number];
+
+export async function readProcessingReport(owner: string, period: ReportingPeriod, timezone: string, from?: string, through?: string) {
+  const { rows } = await pool.query<{ day: string; photos: number; runs: number; unpriced: number; credits: number;
+    input: number; output: number; elapsed: number; spend: (Spend & { actual: boolean })[] }>(`
+    WITH local AS (SELECT (now() AT TIME ZONE $3)::date AS today), dates AS (
+      SELECT CASE $2 WHEN 'today' THEN today WHEN 'week' THEN date_trunc('week',today)::date
+        WHEN 'month' THEN date_trunc('month',today)::date WHEN 'year' THEN date_trunc('year',today)::date
+        WHEN 'custom' THEN $4::date END AS first,
+        CASE WHEN $2='custom' THEN $5::date WHEN $2<>'all' THEN today END AS last FROM local
+    ), limits AS (
+      SELECT first::timestamp AT TIME ZONE $3 AS first,(last+1)::timestamp AT TIME ZONE $3 AS last FROM dates
     ), recorded AS (
-      SELECT (created_at AT TIME ZONE $3)::date AS day,asset,id,estimated_cost,currency FROM photo_assessment_usage
-      WHERE owner=$1 AND created_at>now()-($2::int+1)*interval '1 day'
+      SELECT (created_at AT TIME ZONE $3)::date AS day,asset,
+        CASE WHEN actual_cost_usd IS NOT NULL THEN 'USD' ELSE currency END AS currency,
+        coalesce(actual_cost_usd,estimated_cost) AS cost,actual_cost_usd IS NOT NULL AS actual,input_tokens,output_tokens
+      FROM photo_assessment_usage, limits WHERE owner=$1 AND (first IS NULL OR created_at>=first) AND (last IS NULL OR created_at<last)
     ), earlier AS (
       SELECT DISTINCT ON (aa.asset,aa.created_at) (aa.created_at AT TIME ZONE $3)::date AS day,aa.asset
-      FROM asset_analysis aa JOIN asset a ON a.id=aa.asset
-      WHERE a.owner=$1 AND aa.result ? 'score' AND aa.created_at>now()-($2::int+1)*interval '1 day'
+      FROM asset_analysis aa JOIN asset a ON a.id=aa.asset CROSS JOIN limits
+      WHERE a.owner=$1 AND aa.result ? 'score' AND (first IS NULL OR aa.created_at>=first) AND (last IS NULL OR aa.created_at<last)
         AND NOT EXISTS (SELECT 1 FROM photo_assessment_usage u WHERE u.asset=aa.asset AND u.owner=$1
-          AND abs(extract(epoch FROM u.created_at-aa.created_at))<1)
+          AND (u.historical_key=concat(aa.asset,':',extract(epoch FROM aa.created_at))
+            OR u.created_at BETWEEN aa.created_at-interval '1 second' AND aa.created_at+interval '1 second'))
     ), assessment AS (
-      SELECT day,count(DISTINCT asset)::int+count(*) FILTER (WHERE asset IS NULL)::int AS photos,
-        count(*)::int AS runs,count(*) FILTER (WHERE estimated_cost IS NULL)::int AS unpriced
-      FROM (SELECT day,asset,estimated_cost FROM recorded UNION ALL SELECT day,asset,NULL::numeric FROM earlier) events GROUP BY day
+      SELECT day,(count(DISTINCT asset)+count(*) FILTER (WHERE asset IS NULL))::int AS photos,
+        count(*)::int AS runs,count(*) FILTER (WHERE cost IS NULL)::int AS unpriced,
+        sum(input_tokens)::float8 AS input,sum(output_tokens)::float8 AS output
+      FROM (SELECT day,asset,cost,input_tokens,output_tokens FROM recorded
+        UNION ALL SELECT day,asset,NULL,NULL,NULL FROM earlier) events GROUP BY day
     ), spending AS (
-      SELECT day,jsonb_agg(jsonb_build_object('currency',currency,'cost',cost) ORDER BY currency) AS spend
-      FROM (SELECT day,currency,sum(estimated_cost) AS cost FROM recorded WHERE currency IS NOT NULL GROUP BY day,currency) costs GROUP BY day
+      SELECT day,jsonb_agg(jsonb_build_object('currency',currency,'cost',cost,'actual',actual) ORDER BY currency,actual) AS spend
+      FROM (SELECT day,currency,actual,sum(cost) AS cost FROM recorded WHERE cost IS NOT NULL GROUP BY day,currency,actual) costs GROUP BY day
     ), credit_usage AS (
-      SELECT (created_at AT TIME ZONE $3)::date AS day,sum(amount)::int AS credits FROM credit_entry
-      WHERE owner=$1 AND action='consume' AND created_at>now()-($2::int+1)*interval '1 day' GROUP BY 1
+      SELECT (created_at AT TIME ZONE $3)::date AS day,sum(amount)::int AS credits FROM credit_entry, limits
+      WHERE owner=$1 AND action='consume' AND (first IS NULL OR created_at>=first) AND (last IS NULL OR created_at<last) GROUP BY 1
+    ), processing AS (
+      SELECT (recorded_at AT TIME ZONE $3)::date AS day,sum(elapsed_ms)::float8 AS elapsed FROM processing_attempt, limits
+      WHERE owner=$1 AND (first IS NULL OR recorded_at>=first) AND (last IS NULL OR recorded_at<last) GROUP BY 1
+    ), calendar AS (
+      SELECT day FROM assessment UNION SELECT day FROM credit_usage UNION SELECT day FROM processing
     )
     SELECT c.day::text,coalesce(a.photos,0)::int AS photos,coalesce(a.runs,0)::int AS runs,coalesce(a.unpriced,0)::int AS unpriced,
+      coalesce(a.input,0) AS input,coalesce(a.output,0) AS output,coalesce(p.elapsed,0) AS elapsed,
       coalesce(u.credits,0)::int AS credits,coalesce(s.spend,'[]') AS spend FROM calendar c
-    LEFT JOIN assessment a ON a.day=c.day LEFT JOIN credit_usage u ON u.day=c.day LEFT JOIN spending s ON s.day=c.day ORDER BY c.day`, [owner, days, timezone]);
+    LEFT JOIN assessment a USING(day) LEFT JOIN credit_usage u USING(day)
+    LEFT JOIN spending s USING(day) LEFT JOIN processing p USING(day) ORDER BY c.day`, [owner, period, timezone, from ?? null, through ?? null]);
   return rows;
 }
 
 export async function readPhotoProcessing(owner: string, asset: string) {
   const history = await pool.query<{ id: string; created_at: Date; reassessment: boolean; input_tokens: number; output_tokens: number;
-    measured: boolean; currency: string | null; cost: number | null }>(`SELECT id::text,created_at,reassessment,input_tokens,
-    output_tokens,measured,currency,estimated_cost::float8 AS cost FROM photo_assessment_usage
+    measured: boolean; actual: boolean; elapsed_ms: number | null; currency: string | null; cost: number | null }>(`SELECT id::text,created_at,reassessment,input_tokens,
+    output_tokens,measured,actual_cost_usd IS NOT NULL AS actual,elapsed_ms,
+    CASE WHEN actual_cost_usd IS NOT NULL THEN 'USD' ELSE currency END AS currency,coalesce(actual_cost_usd,estimated_cost)::float8 AS cost FROM photo_assessment_usage
     WHERE owner=$1 AND asset=$2 ORDER BY created_at DESC,id DESC LIMIT 30`, [owner, asset]);
-  const { rows: totals } = await pool.query<Spend>(`SELECT currency,sum(estimated_cost)::float8 AS cost FROM photo_assessment_usage
-    WHERE owner=$1 AND asset=$2 AND currency IS NOT NULL GROUP BY currency ORDER BY currency`, [owner, asset]);
+  const { rows: totals } = await pool.query<Spend>(`SELECT CASE WHEN actual_cost_usd IS NOT NULL THEN 'USD' ELSE currency END AS currency,
+    sum(coalesce(actual_cost_usd,estimated_cost))::float8 AS cost FROM photo_assessment_usage
+    WHERE owner=$1 AND asset=$2 AND coalesce(actual_cost_usd,estimated_cost) IS NOT NULL GROUP BY 1 ORDER BY 1`, [owner, asset]);
   const { rows: creditEvents } = hosted ? await pool.query<{ id: string; credits: number; total: number; created_at: Date }>(`
     SELECT id::text,amount AS credits,sum(amount) OVER ()::int AS total,created_at FROM credit_entry
     WHERE owner=$1 AND photo_asset=$2 AND action='consume' ORDER BY created_at DESC,id DESC LIMIT 30`, [owner, asset]) : { rows: [] };

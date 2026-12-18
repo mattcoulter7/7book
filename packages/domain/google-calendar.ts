@@ -2,12 +2,14 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { z } from "zod";
 import { BookError } from "@7book/contracts";
 import { pool, type Tx } from "@7book/db";
+import { googleOAuthClient } from "./google-oauth";
 
-const scope = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
+const scope = "https://www.googleapis.com/auth/calendar.readonly";
 const hash = (text: string) => createHash("sha256").update(text).digest("base64url");
 const key = () => Buffer.from(process.env.GOOGLE_CALENDAR_ENCRYPTION_KEY ?? "", "base64");
 const callback = () => new URL("/api/calendar/google/callback", process.env.APP_ORIGIN).href;
-const sharedProject = () => process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1";
+const sharedProject = () => process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1" ||
+  Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 
 async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise<T>) {
   const client = await pool.connect();
@@ -22,7 +24,7 @@ async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise
 }
 
 export function googleCalendarEnabled() {
-  return Boolean(process.env.GOOGLE_CALENDAR_CLIENT_ID && process.env.GOOGLE_CALENDAR_CLIENT_SECRET && key().length === 32 &&
+  return Boolean(googleOAuthClient("CALENDAR").clientId && googleOAuthClient("CALENDAR").clientSecret && key().length === 32 &&
     /^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/u.test(process.env.APP_ORIGIN ?? ""));
 }
 
@@ -52,7 +54,7 @@ export async function startGoogleCalendar(owner: string) {
     VALUES ($1,$2,$3,now()+interval '10 minutes') ON CONFLICT(owner) DO UPDATE SET
     state_hash=excluded.state_hash,verifier=excluded.verifier,expires_at=excluded.expires_at,exchanging=false`, [owner, hash(state), verifier]));
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.search = new URLSearchParams({ client_id: process.env.GOOGLE_CALENDAR_CLIENT_ID!, redirect_uri: callback(), response_type: "code",
+  url.search = new URLSearchParams({ client_id: googleOAuthClient("CALENDAR").clientId!, redirect_uri: callback(), response_type: "code",
     scope, state, code_challenge: hash(verifier), code_challenge_method: "S256", access_type: "offline", prompt: "consent select_account" }).toString();
   return url.href;
 }
@@ -68,7 +70,7 @@ async function googleFetch(url: string | URL, init?: RequestInit) {
 
 async function exchange(parameters: Record<string, string>, signal?: AbortSignal) {
   const result = await googleFetch("https://oauth2.googleapis.com/token", { method: "POST", signal, body: new URLSearchParams({
-    client_id: process.env.GOOGLE_CALENDAR_CLIENT_ID!, client_secret: process.env.GOOGLE_CALENDAR_CLIENT_SECRET!, ...parameters,
+    client_id: googleOAuthClient("CALENDAR").clientId!, client_secret: googleOAuthClient("CALENDAR").clientSecret!, ...parameters,
   }) });
   if (!result.ok) throw new CalendarError(result.status);
   return z.object({ access_token: z.string().min(1).max(8192), refresh_token: z.string().min(1).max(8192).optional(),
@@ -139,7 +141,8 @@ const calendarPage = z.object({ items: z.array(calendarEvent).default([]), nextP
 export type CalendarEvent = z.infer<typeof calendarEvent>;
 export type CalendarConnection = { owner: string; connection: string; refresh_secret: string };
 
-const accessTokens = new Map<string, { until: number; access: string }>();
+const accessTokens = new Map<string, { until: number; access: string; calendars?: string[] }>();
+const calendarListPage = z.object({ items: z.array(z.object({ id: z.string() })).default([]), nextPageToken: z.string().optional() });
 
 export async function calendarEvents(connection: CalendarConnection, from: number, to: number, signal?: AbortSignal,
   stillConnected?: () => Promise<boolean>) {
@@ -152,21 +155,40 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
       if (accessTokens.size >= 64) accessTokens.delete(accessTokens.keys().next().value!);
       accessTokens.set(connection.connection, token);
     }
-    const url = new URL("https://www.googleapis.com/calendar/v3/calendars/primary/events");
-    url.search = new URLSearchParams({ timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(),
-      singleEvents: "true", eventTypes: "default", showDeleted: "false", maxAttendees: "1", maxResults: "100",
-      fields: "nextPageToken,items(summary,location,status,start(dateTime,timeZone),end(dateTime,timeZone),attendees(self,responseStatus))" }).toString();
-    const found: CalendarEvent[] = [];
-    for (let page = 0; page < 3; page++) {
-      if (stillConnected && !await stillConnected()) return [];
-      const response = await googleFetch(url, { signal, headers: { Authorization: `Bearer ${token.access}` } });
-      if (!response.ok) throw new CalendarError(response.status);
-      const { items, nextPageToken } = calendarPage.parse(await response.json());
-      found.push(...items);
-      if (!nextPageToken) return found;
-      url.searchParams.set("pageToken", nextPageToken);
+    const headers = { Authorization: `Bearer ${token.access}` };
+    if (!token.calendars) {
+      const url = new URL("https://www.googleapis.com/calendar/v3/users/me/calendarList");
+      url.search = new URLSearchParams({ minAccessRole: "reader", showHidden: "true", maxResults: "250", fields: "nextPageToken,items(id)" }).toString();
+      const ids = new Set<string>();
+      for (;;) {
+        if (stillConnected && !await stillConnected()) return [];
+        const response = await googleFetch(url, { signal, headers });
+        if (!response.ok) throw new CalendarError(response.status);
+        const { items, nextPageToken } = calendarListPage.parse(await response.json());
+        items.forEach(({ id }) => ids.add(id));
+        if (!nextPageToken) break;
+        url.searchParams.set("pageToken", nextPageToken);
+      }
+      token.calendars = [...ids];
     }
-    return [];
+    const found: CalendarEvent[] = [];
+    for (const calendar of token.calendars) {
+      const url = new URL("https://www.googleapis.com/calendar/v3/calendars/" + encodeURIComponent(calendar) + "/events");
+      url.search = new URLSearchParams({ timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(),
+        singleEvents: "true", eventTypes: "default", showDeleted: "false", maxResults: "250",
+        fields: "nextPageToken,items(summary,location,status,start(dateTime,timeZone),end(dateTime,timeZone),attendees(self,responseStatus))" }).toString();
+      for (;;) {
+        if (stillConnected && !await stillConnected()) return [];
+        const response = await googleFetch(url, { signal, headers });
+        if ([403, 404, 410].includes(response.status)) break;
+        if (!response.ok) throw new CalendarError(response.status);
+        const { items, nextPageToken } = calendarPage.parse(await response.json());
+        found.push(...items);
+        if (!nextPageToken) break;
+        url.searchParams.set("pageToken", nextPageToken);
+      }
+    }
+    return found;
   } catch (error) {
     if (error instanceof CalendarError && [400, 401, 403].includes(error.status)) {
       await pool.query("UPDATE google_calendar_connection SET needs_reconnect=true WHERE id=$1 AND owner=$2", [connection.connection, connection.owner]);

@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { GeoapifyAttribution } from "./GeoapifyAttribution";
 import { MapPinned, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { readPhotoMap } from "@7book/domain/photos";
@@ -139,7 +140,13 @@ export function PhotoMap({ project, memory, assets, openPhoto, target, initialOp
       const request = ++search.current;
       const key = data.googleMapsBrowserKey;
       void import("./google-place-map").then(async ({ googleVenue }) => {
-        const venue = await googleVenue(key, target.placeId!);
+        const venue = await googleVenue(key, target.placeId!).catch(() => null);
+        if (!venue && target.point && request === search.current) {
+          map.current?.centre(target.point);
+          setText(target.name ?? "");
+          return;
+        }
+        if (!venue) throw new Error("Place unavailable");
         if (!venue.point || request !== search.current || !map.current) return;
         start.current = venue.point;
         map.current.centre(venue.point);
@@ -184,6 +191,7 @@ export function PhotoMap({ project, memory, assets, openPhoto, target, initialOp
             {results.map(({ id, name, address }, index) => <option key={id ?? index} value={index}>{name}{address ? ` · ${address}` : ""}</option>)}
           </select>}
         </form>}
+        {results.some(({ source }) => source === "geoapify") && <GeoapifyAttribution />}
         {searchStatus && <p role="status">{searchStatus}</p>}
         <div ref={root} className="interactive-map photo-geography" aria-label="Map with photo pins" hidden={!!issue} />
         {points && <small>{points.length} {points.length === 1 ? "photo" : "photos"} with a location{data.limited ? " in this view" : ""} · Google Maps</small>}

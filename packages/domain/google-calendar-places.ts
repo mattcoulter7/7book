@@ -63,7 +63,9 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   if (!window) return null;
   if (!await activeTicket(ticket)) return null;
   const events = calendarCandidates(await calendarEvents(ticket, window.from, window.to, signal, () => activeTicket(ticket)), window, photo.localDateTime);
-  const chosen = events.length === 1 ? events[0] : events.find((event) => ticket.sign && sameVenue(event.location.split(",")[0], ticket.sign));
+  const signed = events.find((event) => ticket.sign && sameVenue(event.location.split(",")[0], ticket.sign));
+  const inside = events.filter((event) => event.inside);
+  const chosen = signed ?? (inside.length === 1 ? inside[0] : events.length === 1 ? events[0] : undefined);
   if (!chosen) return null;
   if (!await activeTicket(ticket)) return null;
   const venueHint = chosen.location.split(",")[0].trim();
@@ -71,7 +73,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   const possible = venues.filter((place) => place.specific && sameVenue(place.placeLabel, venueHint)
     && (!photo.place || distanceKm(photo.place, place) <= .25));
   const venue = possible.length === 1 ? possible[0] : undefined;
-  if (photo.place && !venue) return null;
+  if (photo.place && !venue && venues.some((place) => place.specific && sameVenue(place.placeLabel, venueHint))) return null;
   const signMatches = ticket.sign && sameVenue(ticket.sign, venue?.placeLabel ?? venueHint);
   const scene = chosen.scene ?? expectedScene(venue?.category ?? "");
   const publicName = venue?.placeLabel;

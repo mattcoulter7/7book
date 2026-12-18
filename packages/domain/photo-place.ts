@@ -6,6 +6,8 @@ import { mapPlaces, regionPlaces } from "@7book/book/regional-map";
 import { searchBoundary, type SearchBoundary } from "@7book/contracts/photo-search";
 import { isAddressLabel } from "@7book/contracts/place-label";
 
+import { placesAtPin, searchGeoapify, usesGeoapify } from "./geoapify";
+
 const label = z.string().trim().min(1).max(100).refine((value) => !/[<>\p{Cc}]/u.test(value));
 const reverseResult = z.object({
   name: label.or(z.literal("")).optional(),
@@ -47,6 +49,7 @@ function geocoder(operation: "reverse" | "search") {
   try {
     const url = new URL(endpoint);
     if (!["https:", "http:"].includes(url.protocol) || url.hostname === "nominatim.openstreetmap.org") return null;
+    if (operation === "search") for (const filter of ["countrycodes", "viewbox", "bounded"]) url.searchParams.delete(filter);
     if (operation === "search") url.pathname = url.pathname.replace(/\/reverse(?:\.php)?\/?$/u, "/search");
     if (operation === "search" && !url.pathname.endsWith("/search")) return null;
     url.searchParams.set("format", "jsonv2");
@@ -65,9 +68,10 @@ async function readGeocoder(url: URL, signal?: AbortSignal, retry = false): Prom
   } catch (error) { if (retry) throw error; return null; }
 }
 
-type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[]; boundary?: SearchBoundary };
+type PlaceMatch = Place & { placeLabel: string; detail?: string; specific?: boolean; category?: string; regions?: string[]; boundary?: SearchBoundary; source?: "geoapify" };
 
-export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false, areas = false): Promise<PlaceMatch[]> {
+export async function searchPhotoPlaces(query: string, near?: Place, signal?: AbortSignal, retry = false, areas = false, autocomplete = false): Promise<PlaceMatch[]> {
+  if (usesGeoapify()) return searchGeoapify(query, near, signal, retry, autocomplete);
   const url = geocoder("search");
   const local = mapPlaces(query, await mapRegions());
   if (!url) return local;
@@ -102,6 +106,14 @@ export async function searchPhotoPlaces(query: string, near?: Place, signal?: Ab
 }
 
 export async function resolvePhotoPlace(point: Place, signal?: AbortSignal, retry = false) {
+  if (usesGeoapify()) {
+    const [place] = await placesAtPin(point, signal, retry);
+    if (!place) return null;
+    const specific = place.specific && distanceKm(point, place) <= .05;
+    return { name: specific ? place.placeLabel : place.locality ?? place.placeLabel, locality: place.locality ?? place.placeLabel,
+      placeDetails: { ...(specific ? { latitude: place.latitude, longitude: place.longitude } : point), regions: place.regions },
+      specific, address: place.detail ?? null, regions: place.regions };
+  }
   const url = geocoder("reverse");
   if (url) {
     url.searchParams.set("lat", String(point.latitude));

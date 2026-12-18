@@ -26,14 +26,22 @@ async function verifyFormats() {
       const { width, height } = bookFormats[size];
       const wide = { ...photo, id: "wide", width: 2 * width * 5, height: height * 5, score: 97 };
       const album = { ...memory, location: "", photos: [wide] };
-      const scene = layoutBook("À la mer", 1, [album], false, true, photo, undefined, { cover: true, closing: true, size });
+      const checkMap = size === "28x21";
+      const ordinary = { ...photo, id: "ordinary", width: width * 5, height: height * 5, score: 45 };
+      const places = Array.from({ length: 100 }, (_, index) => ({
+        name: "Stop " + (index + 1), photos: 1,
+        latitude: (index < 40 ? -38 : -45) + index / 10000,
+        longitude: (index < 40 ? 176 : 168) + index / 10000,
+      }));
+      const stories = checkMap ? [{ ...album, places }, { ...memory, id: "ordinary", coordinates: null, dates: "", location: "", photos: [ordinary] }] : [album];
+      const scene = layoutBook("À la mer", 1, stories, checkMap, true, photo, undefined, { cover: true, closing: true, size });
       // A saturated empty closing sheet makes a one-pixel white edge detectable.
       scene.pages.at(-1)!.background = "#84375d";
       const panorama = scene.pages.filter(({ memory, frames }) => memory && frames.some(({ asset }) => asset === wide.id));
       assert.deepEqual(panorama.map(({ side }) => side), ["left", "right"]);
       const chunks: string[] = [];
       for (const pages of [scene.pages.slice(0, 2), scene.pages.slice(2)]) {
-        await page.setContent(printDocument({ ...scene, pages }, (asset) => asset === wide.id ? gradient : image), { waitUntil: "load" });
+        await page.setContent(printDocument({ ...scene, pages }, (asset) => asset === wide.id || asset === ordinary.id ? gradient : image), { waitUntil: "load" });
         await page.evaluate(() => document.fonts.ready);
         const chunk = `${folder}/batch-${chunks.length}.pdf`;
         await page.pdf({ path: chunk, printBackground: true, preferCSSPageSize: true });
@@ -43,6 +51,10 @@ async function verifyFormats() {
       const binary = process.env.PYTHON_BIN ?? "python";
       const args = { env: { ...process.env, SEVEN_PDF_FIRST_SIDE: "right", SEVEN_PDF_PAGES: String(scene.pages.length),
         SEVEN_TEST_PANORAMA: String(panorama[0].number),
+        ...(checkMap ? {
+          SEVEN_TEST_MAP: String(scene.pages.find(({ label }) => label === "Memory map")!.number),
+          SEVEN_TEST_FULL_PAGE: String(scene.pages.find(({ memory }) => memory === "ordinary")!.number),
+        } : {}),
         SEVEN_PDF_WIDTH: String(scene.width), SEVEN_PDF_HEIGHT: String(scene.height),
         SEVEN_PDF_SHEET_WIDTH: String(sheet.width), SEVEN_PDF_SHEET_HEIGHT: String(sheet.height) } };
       await python(binary, ["apps/renderer/pages.py", folder, ...chunks], args);

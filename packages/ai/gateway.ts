@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { captureTaskUsage } from "./task-usage";
 import { OllamaVision } from "./index";
 
 export type TaskAlias = "photo-assessment" | "photo-comparison" | "memory-story" | "photo-context-suggestion";
@@ -14,7 +15,11 @@ export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, pr
   temperature = 0, signal?: AbortSignal, options?: RequestOptions) {
   const proxy = process.env.LITELLM_URL;
   // Standalone fixture and development runs can use the pinned local provider without Compose.
-  if (!proxy) return new OllamaVision().structured(schema, prompt, images, temperature, signal);
+  if (!proxy) {
+    const reply = await new OllamaVision().structured(schema, prompt, images, temperature, signal);
+    captureTaskUsage(reply.usage, null);
+    return reply;
+  }
   const key = process.env.LITELLM_KEY;
   if (!key) throw new ProviderError(401);
   const configured = Number(process.env.AI_TIMEOUT_MS ?? process.env.OLLAMA_TIMEOUT_MS ?? 600_000);
@@ -44,8 +49,12 @@ export async function structuredAI<T>(alias: TaskAlias, schema: z.ZodType<T>, pr
     throw new ProviderError(response.status, Number.isFinite(retryAfter) ? Math.max(1, Math.min(3600, Math.ceil(retryAfter))) : null);
   }
   const result = await response.json();
+  const charge = response.headers.get("x-litellm-response-cost");
+  const parsedCost = charge?.trim() ? Number(charge) : NaN;
+  const costUsd = Number.isFinite(parsedCost) && parsedCost >= 0 && parsedCost < 1_000_000 ? parsedCost : null;
+  captureTaskUsage(result.usage, costUsd);
   const content = result.choices?.[0]?.message?.content;
   if (typeof content !== "string" || content.length > 24_000) throw new Error("Invalid structured result");
-  return { value: schema.parse(JSON.parse(content)), elapsedMs: Math.round(performance.now() - started),
+  return { costUsd, value: schema.parse(JSON.parse(content)), elapsedMs: Math.round(performance.now() - started),
     model: String(result.model ?? "").slice(0, 200), usage: result.usage };
 }

@@ -1,3 +1,5 @@
+import { BookError } from "@7book/contracts";
+import { placesAtPin, usesGeoapify } from "@7book/domain/geoapify";
 import { requireAccount } from "@7book/domain/auth";
 import { point } from "@7book/clustering/metadata";
 import { resolvePhotoPlace, searchPhotoPlaces } from "@7book/domain/photo-place";
@@ -8,12 +10,13 @@ export async function GET(request: Request) {
   if (!await requireAccount(request.headers).catch(() => null)) return new Response(null, { status: 401 });
   const url = new URL(request.url);
   const headers = { "cache-control": "private, no-store" };
+  const placeProvider = usesGeoapify() ? "geoapify" : "google";
   if (url.searchParams.has("config")) {
     const googleMapsBrowserKey = process.env.GOOGLE_MAPS_BROWSER_KEY?.trim() || null;
-    if (!url.searchParams.has("picker")) return Response.json({ googleMapsBrowserKey }, { headers });
+    if (!url.searchParams.has("picker")) return Response.json({ googleMapsBrowserKey, placeProvider }, { headers });
     const [region] = await mapRegions();
     const [west, south, east, north] = region.bounds;
-    return Response.json({ googleMapsBrowserKey, centre: [(west + east) / 2, (south + north) / 2] }, { headers });
+    return Response.json({ googleMapsBrowserKey, placeProvider, centre: [(west + east) / 2, (south + north) / 2] }, { headers });
   }
   if (url.searchParams.has("tiles")) {
     const source = process.env.MAP_PMTILES_URL;
@@ -27,17 +30,27 @@ export async function GET(request: Request) {
     }
     return new Response(response.body, { status: 206, headers: outgoing });
   }
-  if (url.searchParams.has("q")) {
-    const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
-    const near = url.searchParams.has("lat") && url.searchParams.has("lon")
-      ? point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true) : null;
-    return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, near ?? undefined, request.signal, false, url.searchParams.has("area")), { headers });
-  }
-  if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
-    const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
-    if (!coordinate) return Response.json(null, { headers });
-    const match = await resolvePhotoPlace(coordinate, request.signal);
-    return Response.json(match ? { ...coordinate, placeLabel: match.name } : null, { headers });
+  const coordinates = url.searchParams.has("lat") && url.searchParams.has("lon")
+    ? point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true) : null;
+  try {
+    if (url.searchParams.has("q")) {
+      const query = (url.searchParams.get("q") ?? "").trim().slice(0, 120);
+      return Response.json(query.length < 2 ? [] : await searchPhotoPlaces(query, coordinates ?? undefined, request.signal,
+        placeProvider === "geoapify", url.searchParams.has("area"), url.searchParams.has("autocomplete")), { headers });
+    }
+    if (url.searchParams.has("nearby") && placeProvider === "geoapify") {
+      return Response.json(coordinates ? await placesAtPin(coordinates, request.signal, true) : [], { headers });
+    }
+    if (url.searchParams.has("lat") && url.searchParams.has("lon")) {
+      const coordinate = point(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lon")), true);
+      if (!coordinate) return Response.json(null, { headers });
+      const match = await resolvePhotoPlace(coordinate, request.signal, placeProvider === "geoapify");
+      return Response.json(match ? { ...coordinate, placeLabel: match.name, ...("placeDetails" in match ? { placeDetails: match.placeDetails } : {}) } : null, { headers });
+    }
+  } catch (error) {
+    if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status, headers });
+    if (placeProvider === "geoapify") return Response.json({ message: "Place lookup is temporarily unavailable." }, { status: 503, headers });
+    throw error;
   }
   const regions = await mapRegions();
   const [w, s, e, n] = regions[0].bounds;

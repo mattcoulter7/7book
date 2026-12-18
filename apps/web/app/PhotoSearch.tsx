@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { PhotoPersonOption, SearchArea, SearchFacet } from "@7book/contracts/photo-search";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { readReceivedPhotos } from "@7book/domain/photo-access";
+import { mapConfiguration, placePoint } from "./google-place-map";
 import { PlacePicker } from "./PlacePicker";
 import type { PhotoMapTarget } from "./PhotoMap";
 import "./photo-search.css";
@@ -33,6 +34,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const [facets, setFacets] = useState<SearchFacet[]>(() => initialDay ? [{ kind: "date", label: initialDay }] : []);
   const [area, setArea] = useState<{ label: string; value: SearchArea }>();
   const [showMap, setShowMap] = useState(false);
+  const [independent, setIndependent] = useState(false);
+  useEffect(() => { if (onBrowse && !shared) void mapConfiguration().then(({ placeProvider }) => setIndependent(placeProvider === "geoapify")).catch(() => {}); }, [Boolean(onBrowse), shared]);
+  const [worldwide, setWorldwide] = useState<import("./google-place-map").GooglePlace[]>([]);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
   const [people, setPeople] = useState<PhotoPersonOption[]>([]);
   const [hasMe, setHasMe] = useState(false);
@@ -105,13 +109,33 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [active, activity, area, description, details, facets, me, memory, peopleMode, project, ready, reuse, sharedLibrary, text, version]);
 
+  useEffect(() => {
+    setWorldwide([]);
+    const query = text.trim();
+    if (!onBrowse || shared || description || query.length < 3 || !showSuggestions || pending ||
+      suggestions.some(({ kind, label }) => kind === "place" && label.toLowerCase() === query.toLowerCase())) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void import("./google-place-map").then(async ({ mapConfiguration, searchWorldwidePlaces }) => {
+        const { placeProvider } = await mapConfiguration();
+        if (active && placeProvider !== "geoapify") {
+          const matches = await searchWorldwidePlaces(null, query);
+          if (active) setWorldwide(matches.slice(0, 3));
+        }
+      }).catch(() => {});
+    }, 350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [Boolean(onBrowse), shared, description, text, suggestions, pending, showSuggestions]);
+
   function clear() {
     setText(""); setFacets([]); setArea(undefined); setDescription(undefined); setSuggestions([]); setShowMap(false);
     setPeopleMode("include"); setMe(false); setShowSuggestions(true); publish.current(null);
   }
 
   const pickedPeople = facets.filter(({ kind }) => kind === "person");
-  const suggestionsToShow = suggestions.filter(({ kind }) => kind !== "person" || text.trim());
+  const suggestionsToShow: SearchFacet[] = [...suggestions.filter(({ kind }) => kind !== "person" || text.trim()),
+    ...[...new Set(worldwide.map(({ name }) => name))].filter((name) => !suggestions.some(({ kind, label }) => kind === "place" && label === name))
+      .map((label) => ({ kind: "place" as const, label }))];
   const expanded = Boolean(showSuggestions && text.trim() && suggestionsToShow.length && !showMap && facets.length < 12);
   const listId = panel + "-suggestions";
   const selected = activeSuggestion < suggestionsToShow.length ? activeSuggestion : -1;
@@ -130,7 +154,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   function add(facet: SearchFacet) {
     setActiveSuggestion(-1);
     if (facet.kind === "place" && onBrowse) {
-      onBrowse({ name: facet.label });
+      const result = worldwide.find(({ name }) => name === facet.label);
+      onBrowse(result ? { name: result.name, point: placePoint(result.location) }
+        : { name: facet.label });
       setText(""); setArea(undefined); setDescription(undefined); setSuggestions([]);
       return;
     }
@@ -190,11 +216,14 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             {suggestionsToShow.map((facet, index) => <li role="presentation" key={`${facet.kind}:${facet.personKey ?? facet.label}`}>
               <button type="button" tabIndex={-1} id={`${listId}-${index}`} role="option" aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => add(facet)}>
-                <small>{names[facet.kind]}</small> {facet.label}
+                <small>{names[facet.kind]}</small> {facet.label}{facet.kind === "place" && worldwide.some(({ name }) => name === facet.label) && <small>Google Maps</small>}
               </button>
             </li>)}
           </ul>}
           </div>
+          {independent && onBrowse && text.trim().length >= 2 && !description && <button type="button" className="icon-button"
+            aria-label="Find this place on the map" title="Find this place on the map"
+            onClick={() => { setShowMap(true); setShowSuggestions(false); }}><MapPin size={17} /></button>}
           {active && <button type="button" className="icon-button" aria-label="Clear photo search" title="Clear photo search"
             onClick={() => { clear(); input.current?.focus({ preventScroll: true }); }}><X size={18} /></button>}
           <details ref={filters} className="photo-search-filters"><summary aria-label="Photo search filters" title="Photo search filters">
@@ -235,11 +264,14 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
             setArea(undefined); input.current?.focus({ preventScroll: true });
           }}>{area.label}<X size={14} aria-hidden="true" /></button>}
         </div>}
-        {showMap && <PlacePicker purpose="area" centre={area?.value} useArea={(label, value) => {
-          if (onBrowse) {
+        {showMap && <PlacePicker initialQuery={independent ? text : undefined} purpose="area" centre={area?.value} useArea={(label, value) => {
+          if (onBrowse && !independent) {
             onBrowse(label === "Visible map" ? { point: value } : { name: label });
             setArea(undefined); setText("");
-          } else setArea({ label, value });
+          } else {
+            setArea({ label, value });
+            if (independent) setText("");
+          }
           setShowMap(false); input.current?.focus({ preventScroll: true });
         }} />}
         {(active || feedback) && <p role="status">{pending ? "Searching photos…" : feedback || (visibleCount !== undefined &&

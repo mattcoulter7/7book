@@ -41,13 +41,14 @@ async function main() {
   const next = await readFile(".local/wave31-fixtures/scene-2.jpg");
   await pool.query("UPDATE asset SET sha256=$2 WHERE id=$1", [fixture.assets[0], hash(known)]);
   // Real ZIP stream. Padding slows the network enough to observe live speed without creating displayable photos.
-  const zip = archiver("zip", { store: true });
+  const zip = archiver("zip");
   const chunks: Buffer[] = [];
   zip.on("data", (chunk: Buffer) => chunks.push(chunk));
   zip.append(known, { name: "known.jpg" });
-  zip.append(next, { name: "new.jpg" });
+  zip.append(next, { name: "Takeout/Google Photos/Europe: Rome/new.jpg" });
   zip.append(next, { name: "repeat.jpg" });
   zip.append(randomBytes(8_000_000), { name: "padding.bin" });
+  zip.append(Buffer.alloc(2_000_000), { name: "Takeout/Google Photos/movie.mp4" });
   await zip.finalize();
   const archive = Buffer.concat(chunks);
   const name = "December coastal photos.zip";
@@ -75,7 +76,18 @@ async function main() {
     assert.equal((await done).status(), 204);
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     const { rows: [transfer] } = await pool.query<{ id: string; batch: string }>("SELECT id,batch FROM upload_session WHERE owner=$1 AND name=$2", [owner, name]);
+    const tablet = await browser.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true });
+    await authenticate(tablet, fixture.token);
+    const library = await tablet.newPage();
+    await library.goto(origin + "/photos");
+    await library.locator(".gallery-review-upload").getByRole("link", { name: "Checking files", exact: true }).waitFor();
+    await library.getByLabel("Group photos").selectOption("date");
     await complete(transfer.id);
+    await library.getByRole("button", { name: "Review uploads" }).waitFor();
+    await library.getByRole("button", { name: "Review uploads" }).tap();
+    await library.locator(".gallery-review-upload").getByRole("link", { name: "Review processing", exact: true }).waitFor();
+    await screenshot(library, "review-from-second-device-820");
+    await tablet.close();
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM archive_import_entry WHERE archive=$1", [transfer.id])).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM asset WHERE owner=$1 AND sha256=$2", [owner, hash(next)])).rows[0].n, 0);
     await stat(storagePath(photoStaging + "/" + transfer.id));
@@ -167,7 +179,7 @@ async function main() {
     const viewer = page.getByRole("dialog", { name: "Photo viewer" });
     await viewer.getByRole("button", { name: "Photo information" }).click();
     await viewer.getByText("Processing history", { exact: true }).click();
-    await viewer.getByText(/Estimated cost to date.+AUD.*0\.046/u).waitFor();
+    await viewer.getByText(/Assessment cost to date.+AUD.*0\.046/u).waitFor();
     await viewer.getByRole("button", { name: "Remove photo from One photo" }).click();
     await viewer.getByRole("button", { name: "Confirm removal" }).click();
     await viewer.getByText("Photo removed from the book.", { exact: true }).waitFor();

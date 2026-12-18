@@ -19,10 +19,8 @@ function safePackagePath(entry: Entry) {
   const mode = (entry.externalFileAttributes >>> 16) & 0xf000;
   const name = entry.fileName.normalize("NFC");
   const segments = name.replace(/\/$/u, "").split("/");
-  if ((entry.generalPurposeBitFlag & 1) || ![0, 0x4000, 0x8000].includes(mode) || /[\\:\p{Cc}]/u.test(name)
-    || name.length > 1024 || segments.length > 24 || segments.some((segment) => !segment || segment === "." || segment === ".." || segment.length > 255)
-    || ![0, 8].includes(entry.compressionMethod) || entry.uncompressedSize > maxPhotoBytes
-    || entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250)
+  if ((entry.generalPurposeBitFlag & 1) || ![0, 0x4000, 0x8000].includes(mode) || /[\\\p{Cc}]/u.test(name)
+    || name.length > 1024 || segments.length > 24 || segments.some((segment) => !segment || segment === "." || segment === ".." || segment.length > 255))
     throw new InvalidPhotoArchive();
   return { name, segments };
 }
@@ -42,7 +40,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       for await (const entry of validated.eachEntry()) {
         signal.throwIfAborted();
         const { name } = safePackagePath(entry);
-        const key = name.replace(/\/$/u, "").toLowerCase();
+        const key = name.replace(/\/$/u, "");
         expanded += entry.uncompressedSize;
         if (seen.has(key) || expanded > maxExpanded) throw new InvalidPhotoArchive();
         seen.add(key);
@@ -62,7 +60,8 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       const name = segments.at(-1)!;
       const sidecar = /\.(json|xmp)$/iu.test(name) && entry.uncompressedSize <= 200_000;
       if (relative.endsWith("/")) continue;
-      if (!entry.uncompressedSize || segments.some((part) => part === "__MACOSX" || part.startsWith("."))
+      if (!entry.uncompressedSize || entry.uncompressedSize > maxPhotoBytes || ![0, 8].includes(entry.compressionMethod)
+        || entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250 || segments.some((part) => part === "__MACOSX" || part.startsWith("."))
         || (!sidecar && !hasPhotoExtension(name))) {
         skipped++;
         continue;

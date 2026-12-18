@@ -72,11 +72,12 @@ async function main() {
     await capture(page, "audience-cover-1440");
     const selected = await readBook(owner, project);
     assert.ok(selected);
-    const mapPage = selected.scene.pages.find(({ label }) => label === "Memory map");
-    const directory = selected.scene.pages.find(({ label }) => label === "Places in this book");
-    assert.ok(mapPage?.mapSource && mapPage.paths?.some(({ fill }) => fill === ACCENTS[0]));
-    assert.ok(mapPage.text.some(({ text }) => text === "1"));
-    assert.ok(directory?.frames.length && directory.text.some(({ text }) => text === "Fixture Google Café"));
+    const maps = selected.scene.pages.filter(({ label }) => label === "Memory map");
+    const mapPage = maps[0];
+    const directory = selected.scene.pages.filter(({ label }) => label === "Places in this book");
+    assert.ok(mapPage?.mapSource && maps.some((page) => page.paths?.some(({ fill }) => fill === ACCENTS[0])));
+    assert.ok(maps.some((page) => page.text.some(({ text }) => text === "1")));
+    assert.ok(directory.some((page) => page.frames.length && page.text.some(({ text }) => text === "Fixture Google Café")));
     await page.goto(path + "?view=book&page=" + mapPage.number + "#book-pages");
     await page.getByRole("button", { name: "Explore on Google Maps" }).waitFor();
     await capture(page, "print-map-1440");

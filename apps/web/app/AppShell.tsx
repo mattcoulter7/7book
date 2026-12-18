@@ -10,8 +10,8 @@ import { SignOut } from "./SignOut";
 import type { readActivity } from "@7book/domain/activity";
 
 type Item = Awaited<ReturnType<typeof readActivity>>[number];
-export function AppShell({ name, avatar, external, hosted, children }: {
-  name: string; avatar?: number; external: boolean; hosted: boolean; children: ReactNode;
+export function AppShell({ name, avatar, external, hosted, version, children }: {
+  name: string; avatar?: number; external: boolean; hosted: boolean; version: string; children: ReactNode;
 }) {
   const pathname = usePathname();
   const project = /^\/projects\/([a-f0-9-]{36})$/iu.exec(pathname)?.[1];
@@ -73,10 +73,19 @@ export function AppShell({ name, avatar, external, hosted, children }: {
       setActivity(JSON.parse(event.data));
       window.dispatchEvent(new Event("7book-photo-activity"));
     });
-    stream.onerror = () => { void refresh(); };
+    const resume = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    window.addEventListener("7book-transfer-finished", resume);
+    stream.onerror = resume;
     void refresh();
     const timer = window.setInterval(refresh, 8000);
-    return () => { abort.abort(); stream.close(); window.clearInterval(timer); };
+    return () => {
+      abort.abort(); stream.close(); window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("7book-transfer-finished", resume);
+    };
   }, []);
 
   useEffect(() => { if (open) panel.current?.focus({ preventScroll: true }); }, [open]);
@@ -164,6 +173,7 @@ export function AppShell({ name, avatar, external, hosted, children }: {
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
           <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
+          <Link onClick={() => setProfile(false)} href="/how-it-works">How it works</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
           <button className="quiet" type="button" onClick={() => {
             setProfile(false);
@@ -171,6 +181,7 @@ export function AppShell({ name, avatar, external, hosted, children }: {
             else openActivity(profileToggle.current);
           }}>Recent activity</button>
           <SignOut />
+          <small>7book v{version}</small>
         </div>}
       </div>
     </header>

@@ -62,4 +62,7 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-048 | A recurring tag could group distant dates and feed a false location suggestion | Group by capture evidence. Verify retired tag memories retain every photo, preserve edited memories, and refuse to borrow a place from a distant capture date. |
 | UX-049 | Portrait profile photos rendered as an oval or cut off the subject | Crop the image in a square with a circular preview, verify keyboard framing and a saved square image after reload. |
 
+| UX-050 | A New Zealand book used one inset map page and six directory pages for 100 pins and three unpinned places | Verify a full-bleed facing map, the matching numbers on a compact facing directory, every saved place, and continuous print trim. See `evals/drive-and-book-spreads.ts` and `evals/photobook-render.ts`. |
+| UX-051 | A lone photo on a page in Fill frames mode retained a large inset border because its score was below the featured-photo threshold | Verify a single photo in Fill frames mode reaches all trim edges, with the caption overlay, crop controls and print warnings. Preserve explicit Fit and printed notes. See `packages/book/layout.test.ts` and `evals/photobook-render.ts`. |
+
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

@@ -8,6 +8,7 @@ import { listProjects } from "@7book/domain/projects";
 import { BookPhotos } from "../projects/[id]/BookPhotos";
 import { PhotoGallery } from "../PhotoGallery";
 import { getCreditBalance, hosted } from "@7book/domain/credits";
+import { googleDriveConfig } from "@7book/domain/google-drive";
 import { googlePickerEnabled } from "@7book/domain/google-picker";
 import { readReceivedPhotos } from "@7book/domain/photo-access";
 import { PhotoAccessTabs, ReceivedPhotos } from "../ReceivedPhotos";
@@ -35,7 +36,7 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
     placeId: detail.metadata.googlePlaceId ?? undefined, context: book } : undefined;
   return <section className="workspace-content">
     <PhotoAccessTabs shared={false} />
-    {transfers && <BookPhotos heading="All photos" project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} />}
+    {transfers && <BookPhotos heading="All photos" project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()} />}
     <PhotoGallery key={`${date ?? ""}:${location.data ?? ""}:${book ?? ""}`} initial={data} initialPhoto={photo}
       initialDay={date} initialMap={map} uploadTimezone={user.timezone} books={books.map(({ id, title }) => ({ id, title }))} />
   </section>;

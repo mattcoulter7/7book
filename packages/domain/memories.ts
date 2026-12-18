@@ -27,6 +27,7 @@ export type Memory = {
   title_manual: boolean;
   grouping: string | null;
   google_place_id: string | null;
+  place_regions?: string[];
 };
 export type MemoryPhoto = {
   id: string; name: string; stack: string; excluded: boolean; focal_x: number; focal_y: number;
@@ -56,7 +57,7 @@ export const editMemorySchema = z.discriminatedUnion("op", [
 type MemoryEdit = z.infer<typeof editMemorySchema>;
 const memoryColumns = `m.id,m.title,m.description,m.location,m.location_confirmed,m.start_date::text,m.end_date::text,m.date_confirmed,
   m.latitude,m.longitude,m.position,m.revision,m.membership_revision,m.stack_revision,m.selection_revision,
-  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual,m.grouping,m.google_place_id`;
+  m.selection_accepted,m.included,m.accent,m.hero,m.context_note,m.context_revision,m.note_printable,m.automatic_picks,m.pick_count,m.title_manual,m.grouping,m.google_place_id,m.place_regions`;
 
 export async function lockProject(tx: Tx, actor: string, project: string, allowEditor = false) {
   const editorOwner = allowEditor ? await editableProjectOwner(tx, actor, project) : undefined;
@@ -281,7 +282,7 @@ export async function assignPhotos(owner: string, project: string, input: unknow
   });
 }
 
-export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string) {
+export async function movePhotos(tx: Tx, project: string, assets: string[], target: string | null, source?: string, automatic = false) {
   const { rows } = await tx.query<{ asset: string; memory: string | null; pinned: boolean | null; excluded: boolean; focal_x: number; focal_y: number }>(`SELECT
     pa.asset,ma.memory,si.pinned,coalesce(ma.excluded,false) AS excluded,coalesce(ma.focal_x,0.5) AS focal_x,coalesce(ma.focal_y,0.5) AS focal_y
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.state='ready' AND a.deleted_at IS NULL
@@ -304,8 +305,8 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
     await tx.query("UPDATE memory SET hero=NULL WHERE id=$1 AND hero=ANY($2::uuid[])", [source, assets]);
     await tx.query("DELETE FROM memory_asset WHERE memory=$1 AND asset=ANY($2::uuid[])", [source, assets]);
     await tx.query(`UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,selection_revision=selection_revision+1,
-      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=true,
-      included=included AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=$1) WHERE id=$1`, [source]);
+      selection_accepted=selection_accepted OR EXISTS(SELECT 1 FROM selection_item WHERE memory=$1),protected=protected OR NOT $2,
+      included=included AND EXISTS(SELECT 1 FROM memory_asset WHERE memory=$1) WHERE id=$1`, [source, automatic]);
   }
   if (!target) {
     await tx.query(`INSERT INTO clustering_exception(project,asset,reasons,resolution)
@@ -316,7 +317,7 @@ export async function movePhotos(tx: Tx, project: string, assets: string[], targ
   await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack,excluded,focal_x,focal_y)
     SELECT $1,$2,asset,'confirmed',asset,excluded,focal_x,focal_y
       FROM jsonb_to_recordset($3::jsonb) item(asset uuid,excluded boolean,focal_x float8,focal_y float8)`, [target, project, JSON.stringify(rows)]);
-  await tx.query("UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,protected=true WHERE id=$1", [target]);
+  await tx.query("UPDATE memory SET revision=revision+1,membership_revision=membership_revision+1,protected=protected OR NOT $2 WHERE id=$1", [target, automatic]);
   for (const pair of constraints) await tx.query(
     "INSERT INTO stack_override(memory,left_asset,right_asset,together) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     [target, pair.left_asset, pair.right_asset, pair.together]);
@@ -362,7 +363,7 @@ export async function editMemory(owner: string, project: string, memory: string,
       await tx.query(`UPDATE memory SET title=$2,description=$3,location=$4,location_confirmed=$5,start_date=$6,end_date=$7,
         included=$8,position=$9,latitude=$10,longitude=$11,date_confirmed=date_confirmed OR $12,revision=revision+1,
         refresh_picks_at=CASE WHEN automatic_picks AND included<>$8 THEN now() ELSE refresh_picks_at END,
-        protected=true,title_manual=title_manual OR $13,place_regions=CASE WHEN $14 THEN '[]'::jsonb ELSE place_regions END,
+        protected=true,title_manual=title_manual OR $13,place_regions=CASE WHEN $14 THEN $16::jsonb ELSE place_regions END,
         google_place_id=CASE WHEN $14 THEN $15 ELSE google_place_id END WHERE id=$1`,
       [memory, fields.title || (!record.title_manual && fields.locationConfirmed && fields.location) || record.title,
         fields.description ?? record.description, fields.location ?? record.location,
@@ -370,7 +371,7 @@ export async function editMemory(owner: string, project: string, memory: string,
         fields.coordinates === undefined ? record.latitude : fields.coordinates?.latitude ?? null,
         fields.coordinates === undefined ? record.longitude : fields.coordinates?.longitude ?? null,
         fields.startDate !== undefined || fields.endDate !== undefined, Boolean(fields.title && fields.title !== record.title),
-        fields.location !== undefined || fields.coordinates !== undefined, fields.googlePlaceId ?? null]);
+        fields.location !== undefined || fields.coordinates !== undefined, fields.googlePlaceId ?? null, JSON.stringify(fields.placeDetails?.regions ?? [])]);
       if (fields.position !== undefined) await tx.query("UPDATE project SET memory_order=$2 WHERE id=$1", [project, { kind: "manual" }]);
       if (fields.applyPlaceToPhotos) {
         if (book.owner !== owner || !fields.locationConfirmed || fields.location === undefined || fields.coordinates === undefined) {
@@ -383,7 +384,7 @@ export async function editMemory(owner: string, project: string, memory: string,
         if (!photos.length) throw new BookError("PHOTO_UNAVAILABLE", "This memory no longer has photos to update.", 409);
         const { correctPhotos } = await import("./account-gallery");
         const { change } = await correctPhotos(tx, owner, { op: "correct", project, assets: photos.map(({ asset }) => asset),
-          fields: { placeLabel: fields.location, googlePlaceId: fields.googlePlaceId ?? null,
+          fields: { placeLabel: fields.location, googlePlaceId: fields.googlePlaceId ?? null, placeDetails: fields.placeDetails,
             latitude: fields.coordinates?.latitude ?? null, longitude: fields.coordinates?.longitude ?? null } });
         return { revision: record.revision + 1, change };
       }

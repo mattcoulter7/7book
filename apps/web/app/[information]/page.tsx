@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { pool } from "@7book/db";
 import { hosted, originalPhotoLimit } from "@7book/domain/credits";
 import { PublicFooter } from "../PublicFooter";
+import { HowItWorks } from "../HowItWorks";
 
 async function ServiceStatus() {
   let available = false;
@@ -26,11 +27,7 @@ export default async function Information({ params }: { params: Promise<{ inform
       <p>Purchased credits carry forward while your account is open. Your original photo storage limit is {originalPhotoLimit() / 1024 ** 3} GiB.</p>
       <Link className="button" href="/billing">Billing &amp; credits</Link>
     </> },
-    "how-it-works": { title: "How it works", body: <>
-      <p>Add your photos and 7book helps group them into memories. Choose up to seven distinct photos for each two-page spread and edit the story in your own words.</p>
-      <p>Preview the book and download a print-ready PDF. You arrange any printing yourself.</p>
-      <Link className="button" href="/">Open 7book</Link>
-    </> },
+    "how-it-works": { title: "How it works", body: <HowItWorks /> },
     help: { title: "Help", body: <>
       <h2>Adding photos</h2><p>Choose individual photos, a folder or a ZIP from your book. If a transfer is interrupted, reselect the original files in the same browser to resume.</p>
       <h2>Apple Photos and iCloud</h2><p>On iPhone or iPad, select Photo Library in the device picker. On Mac, export selected originals from Photos and choose that folder.

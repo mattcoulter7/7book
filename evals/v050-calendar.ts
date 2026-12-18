@@ -40,10 +40,11 @@ async function main() {
       if (url.pathname === "/revoke") { revoked++; return Response.json({}); }
       exchanges++;
       return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600,
-        scope: "https://www.googleapis.com/auth/calendar.events.owned.readonly" });
+        scope: "https://www.googleapis.com/auth/calendar.readonly" });
     }
     if (url.origin === "https://www.googleapis.com") {
-      assert.equal(url.pathname, "/calendar/v3/calendars/primary/events");
+      if (url.pathname === "/calendar/v3/users/me/calendarList") return Response.json({ items: [{ id: "work-calendar" }] });
+      assert.equal(url.pathname, "/calendar/v3/calendars/work-calendar/events");
       assert.equal(url.searchParams.get("singleEvents"), "true");
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-access");
       if (disconnectDuringLookup) await disconnectGoogleCalendar(owner);
@@ -73,7 +74,7 @@ async function main() {
     assert.equal(connection.status(), 303);
     const google = new URL(connection.headers().location);
     assert.equal(google.origin, "https://accounts.google.com");
-    assert.equal(google.searchParams.get("scope"), "https://www.googleapis.com/auth/calendar.events.owned.readonly");
+    assert.equal(google.searchParams.get("scope"), "https://www.googleapis.com/auth/calendar.readonly");
     const state = google.searchParams.get("state")!;
     assert.equal(await connectGoogleCalendar(fixture.memories[0], "wrong-account-code", state), false);
     assert.equal(exchanges, 0);

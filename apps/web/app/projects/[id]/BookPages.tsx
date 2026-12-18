@@ -21,7 +21,7 @@ const sheet = (dimensions: BookDimensions, page?: Page, id?: string, sharedSourc
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 const stripCount = 24;
-const spreadLabel = (pages: Page[]) => [...new Set(pages.map((page) => page.label === "Title" ? "Cover" : page.label))].join(" · ");
+const spreadLabel = (pages: Page[]) => [...new Set(pages.map(({ label }) => label === "Title" ? "Cover" : label))].join(" · ");
 
 function TurningLeaf({ turn, dimensions, front, back, sharedSource }: {
   turn: Curl; dimensions: BookDimensions; front?: Page; back?: Page; sharedSource?: (asset: string) => string;
