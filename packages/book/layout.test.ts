@@ -24,7 +24,9 @@ test("photo counts paginate in order with compact place captions and bounded cro
     const text = spread[0].text.flatMap((row) => row.bounds ? [row.bounds] : []);
     for (const [index, box] of text.entries()) {
       assert.ok(box.y >= (index ? text[index - 1].y + text[index - 1].h : 20));
-      assert.ok(box.y + box.h < Math.min(576, ...spread[0].frames.map((frame) => frame.y)));
+      if (spread[0].overlays?.length) {
+        assert.ok(spread[0].overlays.some(({ x, y, w, h }) => box.x >= x && box.y >= y && box.x + box.w <= x + w && box.y + box.h <= y + h));
+      } else assert.ok(box.y + box.h < Math.min(576, ...spread[0].frames.map((frame) => frame.y)));
     }
     for (const frame of spread.flatMap((page) => page.frames)) {
       assert.ok(frame.crop.x >= 0 && frame.crop.y >= 0);
@@ -52,7 +54,7 @@ test("adding the offline map preserves memory parity and the cover uses the high
   const normal = layoutBook("À la mer", 1, [memory], false, true, cover);
   const mapped = layoutBook("À la mer", 1, [memory], true, true, cover);
   assert.deepEqual([mapped.width, mapped.height], [720, 576]);
-  assert.equal(mapped.pages.length, normal.pages.length + 2);
+  assert.equal(mapped.pages.length, normal.pages.length + 4);
   assert.deepEqual(mapped.pages.filter((page) => page.memory).map((page) => page.side),
     normal.pages.filter((page) => page.memory).map((page) => page.side));
   assert.deepEqual(mapped.pages[0].frames, normal.pages[0].frames);
@@ -64,11 +66,11 @@ test("places sharing a pin stay separate and named places without coordinates st
     places: [{ ...place, name: "First stop" }, { ...place, name: "Second stop" }],
     destinations: [{ name: "One more stop", photos: 2 }],
   }], true);
-  const map = scene.pages.find(({ label }) => label === "Memory map")!;
-  const directory = scene.pages.find(({ label }) => label === "Places in this book")!;
-  assert.equal(map.paths?.filter(({ fill }) => fill === ACCENTS[memory.accent]).length, 2);
-  assert.deepEqual(map.text.filter(({ text }) => /^\d+$/.test(text)).map(({ text }) => text), ["1", "2"]);
-  assert.deepEqual(directory.text.filter(({ text }) => text.includes("stop") || text === "No map pin").map(({ text }) => text),
+  const maps = scene.pages.filter(({ label }) => label === "Memory map");
+  const directory = scene.pages.filter(({ label }) => label === "Places in this book").flatMap(({ text }) => text);
+  assert.equal(maps.flatMap(({ paths }) => paths ?? []).filter(({ fill }) => fill === ACCENTS[memory.accent]).length, 2);
+  assert.deepEqual(maps.flatMap(({ text }) => text).filter(({ text }) => /^\d+$/.test(text)).map(({ text }) => text).sort(), ["1", "2"]);
+  assert.deepEqual(directory.filter(({ text }) => text.includes("stop") || text === "No map pin").map(({ text }) => text),
     ["First stop", "Second stop", "One more stop", "No map pin"]);
 });
 
@@ -81,12 +83,12 @@ test("isolated airport stops stay in the directory without shrinking a New Zeala
     { name: "Melbourne Airport", latitude: -37.67, longitude: 144.84 },
   ].map((stop) => ({ ...stop, photos: 1 }));
   const scene = layoutBook("New Zealand", 1, [{ ...memory, places }], true);
-  const map = scene.pages.find(({ label }) => label === "Memory map")!;
-  assert.ok(map.mapSource!.bounds[0] > 160);
-  assert.equal(map.text.filter(({ text }) => /^\d+$/u.test(text)).length, 4);
-  const directory = scene.pages.find(({ label }) => label === "Places in this book")!;
-  assert.ok(directory.text.some(({ text }) => text === "Melbourne Airport"));
-  assert.ok(directory.text.some(({ text }) => text === "Outside main map"));
+  const maps = scene.pages.filter(({ label }) => label === "Memory map");
+  assert.ok(maps[0].mapSource!.bounds[0] > 160);
+  assert.equal(maps.flatMap(({ text }) => text).filter(({ text }) => /^\d+$/u.test(text)).length, 4);
+  const directory = scene.pages.filter(({ label }) => label === "Places in this book").flatMap(({ text }) => text);
+  assert.ok(directory.some(({ text }) => text === "Melbourne Airport"));
+  assert.ok(directory.some(({ text }) => text === "Outside main map"));
 });
 
 test("saved memory names appear beside the date on the actual page", () => {
@@ -107,7 +109,7 @@ test("strong photos can fill several pages and each page holds a single memory",
   for (const { frames: [frame] } of scene.pages.slice(0, strong.length)) {
     assert.deepEqual([frame.x, frame.y, frame.w, frame.h], [0, 0, 720, 576]);
   }
-  assert.ok(scene.pages[4].frames[0].w * scene.pages[4].frames[0].h < 720 * 576 * .6);
+  assert.deepEqual([scene.pages[4].frames[0].x, scene.pages[4].frames[0].y, scene.pages[4].frames[0].w, scene.pages[4].frames[0].h], [0, 0, 720, 576]);
   assert.ok(scene.pages.flatMap(({ text }) => text).every(({ size }) => size <= 11));
 });
 
@@ -140,7 +142,10 @@ test("automatic collages fill the usable area with bounded cropping, and fit kee
       assert.deepEqual(pages.flatMap(({ frames }) => frames.map(({ asset }) => asset)), selected.map(({ id }) => id));
       for (const { frames } of pages) for (const [index, image] of frames.entries()) {
         const context = `${size}, ${count}, ${photoFit}, ${ratios.join(",")}`;
-        const minimumRetention = photoFit === "fit" ? 1 : frames.length > 1 ? .48 : .88;
+        const fullPage = image.x === 0 && image.y === 0 && image.w === dimensions.width && image.h === dimensions.height;
+        const minimumRetention = photoFit === "fit" ? 1 : frames.length > 1 ? .48 : fullPage ? Math.min(
+          image.width / image.height / (dimensions.width / dimensions.height),
+          dimensions.width / dimensions.height / (image.width / image.height)) : .88;
         assert.ok(image.crop.w * image.crop.h / (image.width * image.height) >= minimumRetention - 1e-9, context);
         assert.ok(Math.abs(image.w / image.h - image.crop.w / image.crop.h) < 1e-8, context);
         assert.ok(image.x >= 0 && image.y >= 0 && image.x + image.w <= dimensions.width + 1e-8 &&
@@ -180,7 +185,7 @@ test("a print-ready panorama crosses one real facing pair with a continuous crop
 test("cover and closing can be excluded independently without breaking facing spreads", () => {
   for (const cover of [true, false]) for (const closing of [true, false]) for (const map of [true, false]) {
     const { pages } = layoutBook("Our photos", 1, [memory], map, true, photos[0], undefined, { cover, closing });
-    assert.equal(pages.length, Number(cover) + Number(closing) + Number(map) * 2 + layoutMemory(memory, 2).length);
+    assert.equal(pages.length, Number(cover) + Number(closing) + Number(map) * 4 + layoutMemory(memory, 2).length);
     assert.deepEqual(pages.map((page) => page.number), pages.map((_, index) => index + 1));
     assert.ok(pages.every((page, index) => !index || page.side !== pages[index - 1].side));
     assert.equal(pages[0].side, cover ? "right" : "left");
@@ -228,4 +233,39 @@ test("paper, accents and keyboard focus meet the intended contrast targets", () 
     assert.ok((luminance(surface) + 0.05) / (luminance(INK) + 0.05) >= 4.5, surface);
   }
   assert.ok((luminance(PAPER) + 0.05) / (luminance("#534282") + 0.05) >= 3);
+});
+
+test("a hundred New Zealand stops and three unpinned places occupy a map spread and one directory spread", () => {
+  const places = Array.from({ length: 100 }, (_, index) => ({
+    name: "New Zealand stop " + (index + 1), photos: 1,
+    latitude: (index < 40 ? -38 : -45) + index / 10000,
+    longitude: (index < 40 ? 176 : 168) + index / 10000,
+  }));
+  const destinations = ["The neck", "Te Anau lodge", "Moturiki Island"].map((name) => ({ name, photos: 1 }));
+  const scene = layoutBook("New Zealand", 1, [{ ...memory, places, destinations }], true, false, undefined, undefined,
+    { cover: true, closing: true, size: "28x21" });
+  const maps = scene.pages.filter(({ label }) => label === "Memory map");
+  assert.deepEqual(maps.map(({ side }) => side), ["left", "right"]);
+  assert.equal(maps[1].pathOffsetX, -scene.width);
+  assert.equal(maps[0].paths![0].path, maps[1].paths![0].path);
+  assert.deepEqual(maps.flatMap(({ text }) => text).filter(({ text }) => /^\d+$/.test(text)).map(({ text }) => Number(text)).sort((a,b) => a-b),
+    places.map((_, index) => index + 1));
+  const directory = scene.pages.filter(({ label }) => label === "Places in this book");
+  assert.deepEqual(directory.map(({ side }) => side), ["left", "right"]);
+  const texts = directory.flatMap(({ text }) => text.map(({ text }) => text));
+  for (const { name } of [...places, ...destinations]) assert.ok(texts.includes(name), name);
+  assert.equal(directory.flatMap(({ dots }) => dots ?? []).length, 100);
+});
+
+test("ordinary single-photo pages fill the trim while explicit fit and printed notes preserve their layout", () => {
+  const portrait = { ...photos[1], score: 45, width: 1200, height: 1800 };
+  const [page] = layoutMemory({ ...memory, photos: [portrait] }, 2);
+  assert.deepEqual([page.frames[0].x, page.frames[0].y, page.frames[0].w, page.frames[0].h], [0, 0, 720, 576]);
+  assert.ok(page.overlays?.length);
+  const [fit] = layoutMemory({ ...memory, photos: [portrait], photoFit: "fit" }, 2);
+  assert.equal(fit.frames[0].crop.h, portrait.height);
+  assert.equal(fit.frames[0].crop.w, portrait.width);
+  const [noted] = layoutMemory({ ...memory, photos: [{ ...portrait, note: "By the lake" }] }, 2);
+  assert.ok(noted.frames[0].y > 0);
+  assert.ok(noted.text.some(({ text }) => text === "By the lake"));
 });

@@ -72,11 +72,14 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
     const { picker, accounts } = ready.google;
     function choose(token: string, expiresIn: number) {
     const view = new picker.DocsView().setIncludeFolders(true).setMode(picker.DocsViewMode.LIST);
-    new picker.PickerBuilder().setAppId(config.appId).setDeveloperKey(config.apiKey).setOAuthToken(token)
+    const dialog = new picker.PickerBuilder().setAppId(config.appId).setDeveloperKey(config.apiKey).setOAuthToken(token)
       .setOrigin(location.origin).enableFeature(picker.Feature.MULTISELECT_ENABLED).setMaxItems(20).addView(view)
       .setCallback(({ action, docs }) => {
         if (action === picker.Action.CANCEL) { setBusy(false); return; }
-        if (action === picker.Action.ERROR) return fail();
+        if (action === picker.Action.ERROR) {
+          dialog.setVisible(false);
+          return fail();
+        }
         if (action !== picker.Action.PICKED || !docs?.length) return;
         void fetch("/api/imports/drive", { method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ project, token, expiresIn: Number(expiresIn), selection: crypto.randomUUID(),
@@ -87,7 +90,8 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
             close?.();
             router.push("/reports?batch=" + data.batch);
           }).catch((error) => { setIssue(error.message || "Could not start the Drive transfer."); setBusy(false); });
-      }).build().setVisible(true);
+      }).build();
+    dialog.setVisible(true);
     }
     if (ticket) {
       const query = new URLSearchParams({ ticket, project });

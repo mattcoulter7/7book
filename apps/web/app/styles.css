@@ -229,9 +229,11 @@ details > summary { width: fit-content; }
 .print-nav { justify-content: flex-start; min-width: 0; }
 .print-nav button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 @media (max-width: 560px) {
-  .print-nav > .photo-actions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; flex: 1 1 100%; min-width: 0; max-width: 100%; }
-  .print-nav > .photo-actions > button { padding-inline: 9px; }
-  .print-nav > .photo-actions > span { text-align: center; }
+  .print-nav > .photo-actions:first-child { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; flex: 1 1 100%; min-width: 0; max-width: 100%; }
+  .print-nav > .photo-actions:first-child > button { padding-inline: 9px; }
+  .print-nav > .photo-actions:first-child > span { text-align: center; }
+  .print-nav > .photo-actions[aria-label] { flex: 1 1 100%; min-width: 0; max-width: 100%; }
+  .print-nav > .photo-actions[aria-label] > a { max-width: 100%; overflow-wrap: anywhere; }
 }
 .print-spread { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: #e9e1de; padding: 12px; border-radius: 12px; }
 .print-spread.single { grid-template-columns: minmax(0, 660px); justify-content: center; }

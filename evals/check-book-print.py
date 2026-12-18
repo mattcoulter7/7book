@@ -62,3 +62,26 @@ if "SEVEN_TEST_PANORAMA" in os.environ:
             assert max(abs(l - r) for l, r in zip(b.getpixel((b.width - 1, y)), (226, 88, 49))) <= 5
             assert max(abs(l - r) for l, r in zip(a.getpixel((a.width - 1, y)), b.getpixel((0, y)))) <= 5
     print("verified panorama colours at the page edges and across the facing seam")
+
+if "SEVEN_TEST_MAP" in os.environ:
+    left = int(os.environ["SEVEN_TEST_MAP"])
+    with Image.open(folder / f"page-{left}.png") as a, Image.open(folder / f"page-{left + 1}.png") as b:
+        for image in [a, b]:
+            for x, y in [(0, 0), (image.width - 1, 0), (0, image.height - 1), (image.width - 1, image.height - 1)]:
+                assert min(max(abs(l - r) for l, r in zip(image.getpixel((x, y)), color))
+                           for color in [(169, 224, 230), (240, 234, 222)]) <= 5
+        matches = 0
+        for fraction in [.1, .25, .5, .75, .9]:
+            y = int(a.height * fraction)
+            if max(abs(l - r) for l, r in zip(a.getpixel((a.width - 1, y)), b.getpixel((0, y)))) <= 5:
+                matches += 1
+        assert matches >= 4
+    print("verified full-bleed map colours across the facing seam and trim")
+
+if "SEVEN_TEST_FULL_PAGE" in os.environ:
+    number = int(os.environ["SEVEN_TEST_FULL_PAGE"])
+    with Image.open(folder / f"page-{number}.png") as photo:
+        for y in [0, photo.height // 2, photo.height - 1]:
+            assert max(abs(l - r) for l, r in zip(photo.getpixel((0, y)), (23, 79, 178))) <= 5
+            assert max(abs(l - r) for l, r in zip(photo.getpixel((photo.width - 1, y)), (226, 88, 49))) <= 5
+    print("verified ordinary single-photo print reaches the entire trim")

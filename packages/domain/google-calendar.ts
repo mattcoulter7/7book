@@ -2,12 +2,14 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { z } from "zod";
 import { BookError } from "@7book/contracts";
 import { pool, type Tx } from "@7book/db";
+import { googleOAuthClient } from "./google-oauth";
 
 const scope = "https://www.googleapis.com/auth/calendar.readonly";
 const hash = (text: string) => createHash("sha256").update(text).digest("base64url");
 const key = () => Buffer.from(process.env.GOOGLE_CALENDAR_ENCRYPTION_KEY ?? "", "base64");
 const callback = () => new URL("/api/calendar/google/callback", process.env.APP_ORIGIN).href;
-const sharedProject = () => process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1";
+const sharedProject = () => process.env.GOOGLE_CALENDAR_SHARED_PROJECT === "1" ||
+  Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 
 async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise<T>) {
   const client = await pool.connect();
@@ -22,7 +24,7 @@ async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise
 }
 
 export function googleCalendarEnabled() {
-  return Boolean(process.env.GOOGLE_CALENDAR_CLIENT_ID && process.env.GOOGLE_CALENDAR_CLIENT_SECRET && key().length === 32 &&
+  return Boolean(googleOAuthClient("CALENDAR").clientId && googleOAuthClient("CALENDAR").clientSecret && key().length === 32 &&
     /^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/u.test(process.env.APP_ORIGIN ?? ""));
 }
 
@@ -52,7 +54,7 @@ export async function startGoogleCalendar(owner: string) {
     VALUES ($1,$2,$3,now()+interval '10 minutes') ON CONFLICT(owner) DO UPDATE SET
     state_hash=excluded.state_hash,verifier=excluded.verifier,expires_at=excluded.expires_at,exchanging=false`, [owner, hash(state), verifier]));
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.search = new URLSearchParams({ client_id: process.env.GOOGLE_CALENDAR_CLIENT_ID!, redirect_uri: callback(), response_type: "code",
+  url.search = new URLSearchParams({ client_id: googleOAuthClient("CALENDAR").clientId!, redirect_uri: callback(), response_type: "code",
     scope, state, code_challenge: hash(verifier), code_challenge_method: "S256", access_type: "offline", prompt: "consent select_account" }).toString();
   return url.href;
 }
@@ -68,7 +70,7 @@ async function googleFetch(url: string | URL, init?: RequestInit) {
 
 async function exchange(parameters: Record<string, string>, signal?: AbortSignal) {
   const result = await googleFetch("https://oauth2.googleapis.com/token", { method: "POST", signal, body: new URLSearchParams({
-    client_id: process.env.GOOGLE_CALENDAR_CLIENT_ID!, client_secret: process.env.GOOGLE_CALENDAR_CLIENT_SECRET!, ...parameters,
+    client_id: googleOAuthClient("CALENDAR").clientId!, client_secret: googleOAuthClient("CALENDAR").clientSecret!, ...parameters,
   }) });
   if (!result.ok) throw new CalendarError(result.status);
   return z.object({ access_token: z.string().min(1).max(8192), refresh_token: z.string().min(1).max(8192).optional(),

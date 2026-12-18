@@ -11,6 +11,7 @@ import { pool, transaction } from "@7book/db";
 import { storagePath } from "@7book/storage";
 import { hosted, takeHostedUsage } from "./credits";
 import { approvedPolicy } from "./hosted-policy";
+import { googleOAuthClient } from "./google-oauth";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "./photo-ingestion";
 
 export const driveSelectionLimit = 20;
@@ -20,15 +21,20 @@ function encryptionKey() {
   const calendarKey = Buffer.from(process.env.GOOGLE_CALENDAR_ENCRYPTION_KEY ?? "", "base64");
   return calendarKey.length === 32 ? createHmac("sha256", calendarKey).update("7book:drive-picker:v1").digest() : Buffer.alloc(0);
 }
-const driveSecret = () => process.env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() || process.env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim();
+const driveSecret = () => googleOAuthClient("DRIVE").clientSecret;
 const driveScope = "https://www.googleapis.com/auth/drive.file";
 const driveCallback = () => new URL("/api/drive/google/callback", process.env.APP_ORIGIN).href;
 const stateDigest = (value: string) => createHash("sha256").update(value).digest("base64url");
 
 export function googleDriveConfig() {
-  const clientId = process.env.GOOGLE_DRIVE_CLIENT_ID?.trim() || process.env.GOOGLE_CALENDAR_CLIENT_ID?.trim();
-  const apiKey = process.env.GOOGLE_DRIVE_PICKER_KEY?.trim() || process.env.GOOGLE_MAPS_BROWSER_KEY?.trim();
-  const appId = process.env.GOOGLE_DRIVE_PROJECT_NUMBER?.trim() || /^(\d+)-/u.exec(clientId ?? "")?.[1];
+  const { clientId } = googleOAuthClient("DRIVE");
+  const shared = Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
+  const mapsKey = process.env.GOOGLE_MAPS_BROWSER_KEY?.trim();
+  const pickerKey = process.env.GOOGLE_DRIVE_PICKER_KEY?.trim();
+  const projectNumber = /^(\d+)-/u.exec(clientId ?? "")?.[1];
+  const apiKey = shared ? mapsKey || pickerKey : pickerKey || mapsKey;
+  const appId = shared ? projectNumber || process.env.GOOGLE_DRIVE_PROJECT_NUMBER?.trim()
+    : process.env.GOOGLE_DRIVE_PROJECT_NUMBER?.trim() || projectNumber;
   return clientId && apiKey && appId && /^\d+$/u.test(appId) && encryptionKey().length === 32 &&
     (!hosted || process.env.GOOGLE_DRIVE_APPROVED === "1" && approvedPolicy("privacy")) ? { clientId, apiKey, appId, redirect: Boolean(driveSecret() && process.env.APP_ORIGIN) } : null;
 }

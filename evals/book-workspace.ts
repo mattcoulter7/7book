@@ -59,11 +59,11 @@ async function main() {
   assert.ok(data);
   const { scene } = data;
   const map = scene.pages.find(({ label }) => label === "Memory map");
-  const directory = scene.pages.find(({ label }) => label === "Places in this book");
+  const directory = scene.pages.filter(({ label }) => label === "Places in this book");
   const collage = scene.pages.find(({ memory, frames }) => memory === memories[0] && frames.length > 1);
-  assert.ok(map && directory && collage);
+  assert.ok(map && directory.length === 2 && collage);
   for (const name of ["St Kilda Foreshore", "1000 Steps", "Southbank Promenade"]) {
-    assert.ok(directory.text.some(({ text }) => text === name));
+    assert.ok(directory.some((page) => page.text.some(({ text }) => text === name)));
   }
   assert.equal(collage.label, "St Kilda Foreshore");
   const caption = collage.text.map(({ text }) => text).join(" ");
@@ -86,7 +86,8 @@ async function main() {
         const page = await context.newPage();
         page.setDefaultTimeout(45_000);
         await page.goto(bookUrl(map.number), { waitUntil: "domcontentloaded" });
-        await page.getByRole("img", { name: /Places in this book/ }).waitFor();
+        await page.getByRole("img", { name: /Memory map/ }).first().waitFor();
+        assert.equal(await page.getByRole("img", { name: /Memory map/ }).count(), 2);
         const [a, b] = await page.locator(".book-leaf").all();
         assert.ok(Math.abs((await a.boundingBox())!.height - (await b.boundingBox())!.height) < 1);
         if (engine === "chromium") await capture(page, `map-${width}`);

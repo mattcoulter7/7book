@@ -12,6 +12,7 @@ import { storagePath } from "@7book/storage";
 import { hosted, takeHostedUsage, termsVersion } from "./credits";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "./photo-ingestion";
 import { approvedPolicy } from "./hosted-policy";
+import { googleOAuthClient } from "./google-oauth";
 import { cancelActivity } from "./cancel-activity";
 
 const api = "https://photospicker.googleapis.com/v1";
@@ -21,7 +22,7 @@ const key = () => Buffer.from(process.env.GOOGLE_PICKER_ENCRYPTION_KEY ?? "", "b
 const sha = (value: string) => createHash("sha256").update(value).digest("base64url");
 export const googlePickerEnabled = hosted && process.env.GOOGLE_PICKER_APPROVED === "1"
   && process.env.AI_PRIVACY_MODE !== "external" && Boolean(termsVersion && approvedPolicy("privacy")) && key().length === 32
-  && Boolean(process.env.GOOGLE_PICKER_CLIENT_ID && process.env.GOOGLE_PICKER_CLIENT_SECRET && process.env.APP_ORIGIN?.startsWith("https://"));
+  && Boolean(googleOAuthClient("PICKER").clientId && googleOAuthClient("PICKER").clientSecret && process.env.APP_ORIGIN?.startsWith("https://"));
 
 function seal(token: string, id: string) {
   const nonce = randomBytes(12);
@@ -61,7 +62,7 @@ export async function startGooglePicker(owner: string, project: string) {
     if (!rowCount) throw new BookError("IMPORT_ALREADY_OPEN", "Finish your open selection before starting another one.", 409);
   });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  Object.entries({ client_id: process.env.GOOGLE_PICKER_CLIENT_ID!, response_type: "code", redirect_uri: callback(),
+  Object.entries({ client_id: googleOAuthClient("PICKER").clientId!, response_type: "code", redirect_uri: callback(),
     scope, state, code_challenge: sha(verifier), code_challenge_method: "S256", access_type: "online", prompt: "select_account" })
     .forEach(([name, value]) => url.searchParams.set(name, value));
   return url.href;
@@ -79,7 +80,7 @@ export async function connectGooglePicker(owner: string, code: string | null, st
   try {
     if (!code) throw new PickerError(403);
     const response = await provider("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({
-      client_id: process.env.GOOGLE_PICKER_CLIENT_ID!, client_secret: process.env.GOOGLE_PICKER_CLIENT_SECRET!,
+      client_id: googleOAuthClient("PICKER").clientId!, client_secret: googleOAuthClient("PICKER").clientSecret!,
       code, grant_type: "authorization_code", redirect_uri: callback(), code_verifier: entry.verifier,
     }) });
     const token = z.object({ access_token: z.string().max(8000), expires_in: z.number().positive(), scope: z.string() }).parse(await response.json());

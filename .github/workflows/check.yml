@@ -87,6 +87,7 @@ jobs:
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
           node --import tsx evals/book-workspace.ts
+          node --import tsx evals/drive-and-book-spreads.ts
           node --import tsx evals/processing-review.ts
           node --import tsx evals/geoapify.ts
           node --import tsx evals/background-photo-review.ts
@@ -136,6 +137,7 @@ jobs:
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png
             .local/workspace-evidence/
+            .local/drive-spreads-evidence/
             .local/processing-review-evidence/
             .local/trips-places-evidence/
             .local/place-conflict-evidence/

@@ -6,10 +6,12 @@ export function PrintPage({ page, source, fallback, id, dimensions = { width: WI
   page: Page; source: (asset: string) => string; fallback?: (asset: string) => string; id?: string; dimensions?: BookDimensions; fillSheet?: boolean;
 }) {
   return <svg id={id} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
-    preserveAspectRatio={fillSheet ? "none" : undefined} role="img" aria-label={"Page " + page.number + " · " + page.label}>
+    preserveAspectRatio={fillSheet ? "none" : undefined} overflow="hidden" role="img" aria-label={"Page " + page.number + " · " + page.label}>
     <rect width={dimensions.width} height={dimensions.height} fill={page.background} />
     {page.rectangles.map((rect, index) => <rect key={index} x={rect.x} y={rect.y} width={rect.w} height={rect.h} fill={rect.fill} />)}
-    {page.paths?.map((shape, index) => <path key={index} d={shape.path} fill={shape.fill} stroke={shape.stroke} />)}
+    <g transform={page.pathOffsetX ? `translate(${page.pathOffsetX} 0)` : undefined}>
+      {page.paths?.map((shape, index) => <path key={index} d={shape.path} fill={shape.fill} stroke={shape.stroke} />)}
+    </g>
     {page.dots?.map((dot, index) => <circle key={index} cx={dot.x} cy={dot.y} r={dot.r} fill={dot.color} />)}
     {page.frames.map((frame) => <svg key={frame.asset} x={frame.x} y={frame.y} width={frame.w} height={frame.h}
       viewBox={[frame.crop.x, frame.crop.y, frame.crop.w, frame.crop.h].join(" ")} overflow="hidden" preserveAspectRatio="none">
