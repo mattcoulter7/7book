@@ -50,6 +50,8 @@ async function main() {
   assert.ok(scan?.current && scan.expected && Math.abs(scan.expected / scan.current - 2)<.0001);
 
   const photoBatch = groups.find(group => group.files === 2)!;
+  await pool.query("UPDATE google_drive_item SET state='done',transferred_bytes=bytes WHERE import IN (SELECT id FROM google_drive_import WHERE batch=$1)",[photoBatch.id]);
+  await pool.query("UPDATE google_drive_import SET state='done',token=NULL WHERE batch=$1",[photoBatch.id]);
   const { rows: [approval] } = await pool.query(`INSERT INTO import_approval(batch,quote,review_key,approved_at)
     VALUES($1,$2,'fixture',now()-interval '1 minute') RETURNING id`, [photoBatch.id,{toProcess:2,cost:.04,rate:{currency:"AUD"}}]);
   await pool.query("UPDATE asset SET assessment_approval=$1 WHERE id=ANY($2::uuid[])",[approval.id,fixture.assets.slice(4,6)]);

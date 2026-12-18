@@ -181,6 +181,7 @@ async function main() {
         assert.ok(await page.locator("[data-memory-card]").count() >= 3);
         if (width === 390) await page.getByRole("button", { name: "Clear memory search" }).tap();
         else await memorySearch.press("Escape");
+        await page.waitForFunction(() => (document.querySelector<HTMLInputElement>('input[aria-label="Search memories and trips"]')?.value ?? null) === "");
         const index = page.getByRole("slider", { name: "Jump to a trip or memory" });
         await index.press("End");
         const last = await index.inputValue();

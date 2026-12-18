@@ -383,7 +383,7 @@ export function PhotoReview({ project, library, initial, focus, printOnly = fals
         {map && <div className="review-place-pin">
           <a href={map} target="_blank" rel="noreferrer">{option?.cameraDistanceMeters === undefined ? "Check pin on Google Maps" : "View suggested place on Google Maps"}</a>
         </div>}
-        {option?.cameraDistanceMeters !== undefined && <small>{Math.round(option.cameraDistanceMeters)} m from the {lookup?.referencePin ? "reference" : "camera"} pin</small>}
+        {option?.cameraDistanceMeters !== undefined && <small>About {option.source ? Math.round(option.cameraDistanceMeters) : Math.round(option.cameraDistanceMeters / 10) * 10} m from the {lookup?.referencePin ? "reference" : "camera"} pin</small>}
         {!review.geoapifyMode && !lookup && savedId && !place?.value.placeLabel && !label && <button type="button" className="quiet" disabled={lookingUp}
           onClick={() => void lookupGooglePlace()}>Show saved place</button>}
         {lookup && !matched && (card.lookupKey ? <small role="status">Finding places in the background…</small>

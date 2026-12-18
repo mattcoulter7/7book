@@ -29,7 +29,7 @@ export function UploadBatchProgress({ progress, pending = 0, detail = false }: {
   return <div className="upload-progress">
     {progress.files.length > 0 && transfer && <div>
       <div className="upload-progress-line"><strong>{started ? "Transferring from Google Drive" : "Waiting to transfer"}</strong>
-        <small>{progress.files.filter((file) => file.state === "done").length} of {progress.files.length} files</small></div>
+        <small>{progress.files.filter((file) => file.state === "done").length} of {progress.files.length} {progress.files.length === 1 ? "file" : "files"}</small></div>
       {totalBytes !== null && <progress aria-label="Drive transfer progress" value={Math.min(totalBytes, received)} max={totalBytes || 1} />}
       {totalBytes !== null && <small>{humanBytes(received)} of {humanBytes(totalBytes)}{transferEta ? " · " + transferEta : ""}</small>}
     </div>}
