@@ -219,10 +219,12 @@ type CorrectPhotos = Extract<z.infer<typeof galleryAction>, { op: "correct" }>;
 async function lockPhotoCorrections(tx: Tx, owner: string, assets: string[], project: string | null) {
   if (project) await lockProject(tx, owner, project);
   const { rows } = project
-    ? await tx.query<{ asset: string; value: Correction }>(`SELECT pa.asset,pa.overrides AS value FROM project_asset pa
+    ? await tx.query<{ asset: string; value: Correction; inherited_identity?: string | null }>(`SELECT pa.asset,pa.overrides AS value,
+        md.corrections->>'placeIdentity' AS inherited_identity FROM project_asset pa
         JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.state='ready' AND a.deleted_at IS NULL
+        LEFT JOIN asset_metadata md ON md.asset=a.id
         WHERE pa.project=$3 AND pa.owner=$1 AND pa.included AND pa.asset=ANY($2::uuid[]) ORDER BY pa.asset FOR UPDATE OF pa`, [owner, assets, project])
-    : await tx.query<{ asset: string; value: Correction }>(`SELECT a.id AS asset,md.corrections AS value FROM asset a JOIN asset_metadata md ON md.asset=a.id
+    : await tx.query<{ asset: string; value: Correction; inherited_identity?: string | null }>(`SELECT a.id AS asset,md.corrections AS value FROM asset a JOIN asset_metadata md ON md.asset=a.id
         WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.state='ready' AND a.deleted_at IS NULL ORDER BY a.id FOR UPDATE OF a,md`, [owner, assets]);
   if (rows.length !== assets.length) throw new BookError("PHOTO_UNAVAILABLE", "Some photos are still being prepared or were removed.", 409);
   return rows;
@@ -271,11 +273,11 @@ export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, 
   const { day, dateRange, capture, ...place } = data.fields;
   const placeFields = Object.keys(place).length ? { ...place, placeEvidence: evidence || data.fromReference ? "reference" : "confirmed" } : {};
   const applied = day || dateRange || capture ? { ...placeFields, capture: capture ?? null, day: day ?? null, dateRange: dateRange ?? null } : placeFields;
-  const photos = current.map(({ asset, value }) => {
+  const photos = current.map(({ asset, value, inherited_identity }) => {
     const after: Correction = { ...value, ...applied };
     if (Object.keys(place).length) {
       if (!place.placeDetails) delete after.placeDetails;
-      after.placeIdentity = null;
+      if (value.placeIdentity || inherited_identity) after.placeIdentity = null;
       if (suggestion?.automatic) after.automaticPlaceSource = suggestion.type;
       else delete after.automaticPlaceSource;
     }
