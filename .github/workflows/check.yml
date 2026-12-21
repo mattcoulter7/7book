@@ -232,8 +232,9 @@ jobs:
           (
             export DATABASE_URL="${DATABASE_URL%/*}/seven_latest_upgrade_restore"
             psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 --file="$current_dump" > .local/latest-only-upgrade/restore.log
+            mkdir -p .local/latest-only-upgrade/seven_latest_upgrade_restore
+            cp .local/latest-only-upgrade/seven_latest_upgrade/{baseline,after}.json .local/latest-only-upgrade/seven_latest_upgrade_restore/
             node --import tsx evals/latest-only-upgrade.ts --after | tee -a .local/latest-only-upgrade/restore.log
-            cp .local/latest-only-upgrade/after.json .local/latest-only-upgrade/restored-after.json
           )
           rm "$current_dump"
           createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_latest_upgrade seven_latest_upgrade_browser
