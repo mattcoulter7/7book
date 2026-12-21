@@ -124,7 +124,6 @@ jobs:
         if: always()
         with:
           name: wave31-browser-evidence
-          include-hidden-files: true
           path: |
             .local/wave31-evidence/
             .local/ux-hardening/evidence/
