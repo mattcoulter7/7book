@@ -102,8 +102,15 @@ async function main() {
     assert.deepEqual([savedVenue.mode, savedVenue.google_place_id, savedVenue.label, savedVenue.latitude, savedVenue.longitude], ["manual", "fixture-nimbo", null, null, null]);
     assert.equal(savedVenue.local_day, cafe.local_day);
     assert.notEqual(savedVenue.place_id, cafe.place_id);
+    // Finish the photo-viewer journey before reloading the map. Reloading its
+    // deep link legitimately resolves the venue for the viewer as well.
+    await viewer.getByRole("button", {name:"Close photo",exact:true}).tap();
+    await viewer.waitFor({state:"hidden"});
+    await page.waitForURL(url=>!url.searchParams.has("photo"));
+    const reloadedGallery=galleryReady();
     await page.reload();
-    if (await viewer.isVisible()) await viewer.getByRole("button", {name:"Close photo",exact:true}).tap();
+    await reloadedGallery;
+    assert.equal(await viewer.count(),0);
     const mapTools=page.locator("details.gallery-extra-tools");
     if (!(await mapTools.evaluate((details:HTMLDetailsElement)=>details.open))) await mapTools.locator("summary").tap();
     await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
