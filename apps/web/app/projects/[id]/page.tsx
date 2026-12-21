@@ -165,7 +165,7 @@ export default async function ProjectPage({ params, searchParams }: {
     </section>;
   return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
     {!proofHeader && projectHeader}
-    <WorkspaceRefresh enabled={v2 || view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} project={v2 ? project.id : undefined} revision={project.revision} />
+    <WorkspaceRefresh enabled={v2 || view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} project={v2 ? project.id : undefined} revision={project.revision} exporting={exporting} />
     {query.memoryMissing === "1" && <p role="status">This visit has changed. Here are the current memories in this book.</p>}
     {!v2 && <VenueReview project={project.id} revision={project.revision} />}
     {view === "photos" && photos && (project.conversion_draft ? galleryView : <BookPhotos project={project.id} initial={photos} accountContext={v2 && accountContextEnabled()} modern={modern} prototype={prototype&&modern} external={process.env.AI_PRIVACY_MODE === "external"} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()}>
