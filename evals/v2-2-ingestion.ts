@@ -116,7 +116,14 @@ async function run() {
     assert.equal(await review.count(), 0, "The ordinary high-quality fixture should export without a review step");
     await page.getByRole("button", { name: "Export book", exact: true }).click();
     const downloadLink = page.getByRole("link", { name: "Download PDF", exact: true });
-    await downloadLink.waitFor({ timeout: 180_000 });
+    try {
+      await downloadLink.waitFor({ timeout: 180_000 });
+    } catch (error) {
+      await page.screenshot({ path: `${evidence}/download-failure.png`, fullPage: true });
+      const snapshot = await readBook(owner, project);
+      console.error("Export did not become visible", snapshot?.exports.map(({id,state,issue})=>({id,state,issue})));
+      throw error;
+    }
     await page.screenshot({ path: `${evidence}/download.png`, fullPage: true });
     const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
     await download.saveAs(`${evidence}/initial.pdf`);

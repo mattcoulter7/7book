@@ -121,7 +121,7 @@ async function main() {
       await page.goto(`/projects/${conversion.draft}?view=book&page=2`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       await page.getByText("Conversion preview", { exact: true }).waitFor();
       await page.getByText("Review and activate this conversion before exporting.", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "Share", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Manage access", exact: true }).count(), 0);
       assert.equal(await page.getByRole("link", { name: "Add photos", exact: true }).count(), 0);
       await page.locator(".book-spread svg image").first().waitFor();
       await page.evaluate(async () => {

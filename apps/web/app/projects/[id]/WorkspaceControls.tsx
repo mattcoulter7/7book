@@ -4,8 +4,8 @@ import { useWorkspaceRefresh } from "./workspace-client";
 import { useEffect } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 
-export function WorkspaceRefresh({ enabled, project, revision }: { enabled: boolean; project?: string; revision?: number }) {
-  useWorkspaceRefresh(enabled, project, revision);
+export function WorkspaceRefresh({ enabled, project, revision, exporting }: { enabled: boolean; project?: string; revision?: number; exporting?: boolean }) {
+  useWorkspaceRefresh(enabled, project, revision, exporting);
   useEffect(() => { if (project) void fetch(`/api/projects/${project}/opened`, { method: "POST" }).catch(() => {}); }, [project]);
   const path = usePathname();
   const search = useSearchParams();

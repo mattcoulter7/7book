@@ -36,7 +36,7 @@ export function useWorkspace(project: string) {
   return { busy, error, mutate };
 }
 
-export function useWorkspaceRefresh(enabled: boolean, project?: string, revision?: number) {
+export function useWorkspaceRefresh(enabled: boolean, project?: string, revision?: number, exporting = false) {
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
@@ -46,7 +46,7 @@ export function useWorkspaceRefresh(enabled: boolean, project?: string, revision
       const interval = window.setInterval(() => { if (!document.hidden) router.refresh(); }, 4500);
       return () => window.clearInterval(interval);
     }
-    let stopped = false, busy = false, leaving = false, activeAt = 0, lastExporting: boolean | undefined;
+    let stopped = false, busy = false, leaving = false, activeAt = 0, lastExporting = exporting;
     const touch = () => { activeAt = performance.now(); };
     const hide = () => { leaving = true; };
     const show = () => { leaving = false; };
@@ -86,5 +86,5 @@ export function useWorkspaceRefresh(enabled: boolean, project?: string, revision
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [enabled, router, project, revision, pathname, search]);
+  }, [enabled, router, project, revision, pathname, search, exporting]);
 }
