@@ -127,7 +127,7 @@ async function main() {
     await suggestions.getByRole("option", { name: "Person Zoë Reed", exact: true }).click();
     await page.getByText("1 matching photo", { exact: true }).waitFor();
     assert.deepEqual(await page.locator("[data-gallery-photo]").evaluateAll((items) => items.map((item) => item.getAttribute("data-gallery-photo"))), [coffee]);
-    await page.getByText(/1 selected.*1 hidden by filters/).waitFor();
+    await page.getByText("1 selected · 1 hidden or outside the loaded photos", { exact: true }).waitFor();
     await geometry(page);
     await page.screenshot({ path: `${evidence}/photo-search-facets-1440.png` });
     for (const [width, height] of [[320, 800], [768, 1024], [1024, 768], [1920, 1080]]) {
