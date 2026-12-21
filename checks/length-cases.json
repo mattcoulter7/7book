@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "description": "Small abstract menus for testing page reachability. Each visit has allowed page counts for a left or right start. The menu is finite. A renderer must prove real recipes separately.",
+  "cases": [
+    {
+      "id": "bayside",
+      "cover": true, "map": 0, "directory": 0, "closing": false,
+      "visits": [{"L":[1,2,3],"R":[1,2,3]}, {"L":[1],"R":[1]}, {"L":[1,2],"R":[1,2]}, {"L":[1],"R":[1]}],
+      "expectedInside": [4,5,6,7], "expectedExported": [5,6,7,8],
+      "targets": {"3":[4], "4":[4], "5":[5], "7":[7], "8":[7]}
+    },
+    {
+      "id": "bayside-no-cover",
+      "cover": false, "map": 0, "directory": 0, "closing": false,
+      "visits": [{"L":[1,2,3],"R":[1,2,3]}, {"L":[1],"R":[1]}, {"L":[1,2],"R":[1,2]}, {"L":[1],"R":[1]}],
+      "expectedInside": [4,5,6,7], "expectedExported": [4,5,6,7],
+      "targets": {"5":[5]}
+    },
+    {
+      "id": "bayside-with-map",
+      "cover": true, "map": 2, "directory": 2, "closing": true,
+      "visits": [{"L":[1,2,3],"R":[1,2,3]}, {"L":[1],"R":[1]}, {"L":[1,2],"R":[1,2]}, {"L":[1],"R":[1]}],
+      "expectedInside": [9,10,11,12], "expectedExported": [10,11,12,13],
+      "targets": {"8":[9],"10":[10]}
+    },
+    {
+      "id": "longer-directory",
+      "cover": false, "map": 2, "directory": 4, "closing": true,
+      "visits": [{"L":[1],"R":[1]}, {"L":[1],"R":[1]}],
+      "expectedInside": [9], "expectedExported": [9],
+      "targets": {"5":[9],"9":[9],"30":[9]}
+    },
+    {
+      "id": "left-spread-right-single",
+      "cover": true, "map": 0, "directory": 0, "closing": false,
+      "visits": [{"L":[1,2],"R":[1,2]}, {"L":[1,2],"R":[1]}],
+      "expectedInside": [2,3,4], "expectedExported": [3,4,5],
+      "targets": {"2":[2],"4":[4]}
+    },
+    {
+      "id": "non-contiguous-menu",
+      "cover": true, "map": 0, "directory": 0, "closing": false,
+      "visits": [{"L":[1,2],"R":[1,2]}, {"L":[2],"R":[1]}],
+      "expectedInside": [2,4], "expectedExported": [3,5],
+      "targets": {"1":[2],"3":[2,4],"4":[4],"5":[4]}
+    },
+    {
+      "id": "right-start-excludes-spread",
+      "cover": false, "map": 0, "directory": 0, "closing": false,
+      "visits": [{"L":[1],"R":[1]}, {"L":[1,2],"R":[1]}],
+      "expectedInside": [2], "expectedExported": [2],
+      "targets": {"3":[2]}
+    },
+    {
+      "id": "keep-the-only-completing-prefix",
+      "cover": true, "map": 2, "directory": 2, "closing": false,
+      "visits": [{"L":[1,2],"R":[1,2]}, {"L":[2],"R":[]}],
+      "expectedInside": [8], "expectedExported": [9],
+      "targets": {"7":[8],"8":[8]}
+    },
+    {
+      "id": "no-legal-visit-layout",
+      "cover": true, "map": 0, "directory": 0, "closing": true,
+      "visits": [{"L":[1],"R":[1]}, {"L":[2],"R":[]}],
+      "expectedInside": [], "expectedExported": [],
+      "targets": {"3":[]}
+    },
+    {
+      "id": "cover-and-map-alone",
+      "cover": true, "map": 2, "directory": 2, "closing": true,
+      "visits": [],
+      "expectedInside": [], "expectedExported": [],
+      "targets": {"5":[]}
+    }
+  ]
+}
