@@ -44,6 +44,7 @@ jobs:
       BETTER_AUTH_SECRET: 7book-wave31-ephemeral-ci-browser-fixture
       STORAGE_ROOT: ${{ github.workspace }}/.local/wave31-blobs
       WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
+      SEVEN_V23_UX: '0'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +125,7 @@ jobs:
         if: always()
         with:
           name: wave31-browser-evidence
+          include-hidden-files: true
           path: |
             .local/wave31-evidence/
             .local/ux-hardening/evidence/
@@ -144,4 +146,214 @@ jobs:
             .local/trips-places-evidence/
             .local/place-conflict-evidence/
           include-hidden-files: true
+          retention-days: 7
+  v2-place-day:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      db:
+        image: pgvector/pgvector:0.8.1-pg16-bookworm
+        env:
+          POSTGRES_DB: seven_v2_test
+          POSTGRES_PASSWORD: seven-v2-fixture
+        ports:
+          - 55439:5432
+        options: --health-cmd "pg_isready -U postgres -d seven_v2_test" --health-interval 5s --health-timeout 5s --health-retries 12
+      kafka:
+        image: apache/kafka:4.1.1
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:59092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+        ports:
+          - 59092:9092
+    env:
+      DATABASE_URL: postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_test
+      KAFKA_BROKERS: 127.0.0.1:59092
+      KAFKA_GROUP_ID: seven-v2-ci
+      APP_ORIGIN: http://127.0.0.1:5300
+      BETTER_AUTH_SECRET: seven-v2-ephemeral-ci-fixture-secret
+      STORAGE_ROOT: ${{ github.workspace }}/.local/v2-isolated-blobs
+      IMAGE_SERVICE_URL: http://127.0.0.1:58000
+      SEVEN_DEPLOYMENT_MODE: self-hosted
+      SEVEN_V2_AUTOMATIC: '1'
+      SEVEN_V2_PLACE_RULES: gps-sign,variant,bracket,calendar-sign
+      SEVEN_V2_PUBLIC_LOOKUP: '0'
+      SEVEN_V2_SPATIAL_LOOKUP: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl postgresql-client
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
+      - run: python -c "import duckdb; duckdb.connect().execute('INSTALL spatial')"
+      - run: python -m evals.v2-spatial
+      - run: npm run migrate
+      - run: node --import tsx evals/v2-batch.ts
+      - run: node --import tsx evals/v2-conversion.ts
+      - run: node --import tsx evals/v2-resolution.ts
+      - run: node --import tsx evals/v2-scale.ts
+      - run: node --import tsx evals/v2-legacy-baseline.ts
+      - run: node --import tsx evals/v2-rollout.ts
+      - run: node --import tsx evals/v2-1-context.ts
+      - run: node --import tsx evals/v2-2-receipts.ts
+      - run: node --import tsx evals/v2-3-context.ts
+      - run: node --import tsx evals/v2-3-propagation.ts
+      - run: node --import tsx evals/v2-3-grants.ts
+      - run: node --import tsx evals/v2-3-attribution.ts
+      - run: node --import tsx evals/v2-3-reexport.ts
+      - run: node --import tsx evals/v2-3-recovery.ts
+      - run: node --import tsx evals/v2-3-scale.ts
+      - run: node --import tsx evals/v2-3-race.ts
+      - run: |
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v2_test seven_v21_cutover
+          DATABASE_URL="${DATABASE_URL%/*}/seven_v21_cutover" node --import tsx evals/v2-1-cutover.ts
+      - run: |
+          createdb --maintenance-db="$DATABASE_URL" seven_v2_e2e
+          export DATABASE_URL=postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_e2e
+          npm run migrate
+          mkdir -p .local/wave31-axe .local/v2-isolated-blobs
+          npm pack axe-core@4.10.3 --pack-destination .local --silent
+          tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
+          npx playwright install --with-deps chromium firefox webkit
+          npm run build
+          python -m evals.v2-1-assets .local/v21-index
+          export PLACE_INDEX_DIRECTORY="$PWD/.local/v21-index"
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 > .local/v2-image.log 2>&1 &
+          image_pid=$!
+          npm run renderer > .local/v2-renderer.log 2>&1 &
+          SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0 SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
+          node --import tsx evals/v2-batch.ts --render
+          node --import tsx evals/v2-conversion.ts --render
+          node --import tsx apps/worker/main.ts > .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-ingest.ts
+          node --import tsx evals/v2-ingest.ts --zip
+          node --import tsx evals/v2-2-ingestion.ts
+          node --import tsx evals/v2-2-downloads.ts
+          # The interaction matrix uses a stable board revision; the worker
+          # convergence and stale-commit cases run in the ingestion/resolver tests.
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          node --import tsx evals/v2-browser.ts
+          node --import tsx evals/v2-2-navigation.ts
+          node --import tsx evals/v2-2-editing.ts
+          node --import tsx evals/v2-2-panorama.ts
+          node --import tsx evals/v2-2-account.ts
+          node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-browser-actions.ts
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          node --import tsx evals/v2-vision.ts
+          node --import tsx evals/v2-browser-scale.ts
+          node --import tsx evals/v2-2-selection-days.ts
+          test -s .local/v2-browser-evidence/active-cross-day-drag.png
+          test -s .local/v2-browser-evidence/cross-day-drag.zip
+          export SEVEN_V21_CONTEXT=1 SEVEN_V21_CONTEXT_AUTOMATIC=1 SEVEN_V21_CALENDAR_FILE_ONLY=1
+          export SEVEN_V2_SPATIAL_LOOKUP=1 SEVEN_V2_PLACE_RULES=gps-sign,variant,bracket,context-sign
+          export LITELLM_URL=http://127.0.0.1:9 LITELLM_KEY=
+          node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-1-ingest.ts
+          node --import tsx evals/v2-1-browser.ts
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          test -s .local/v21-browser-evidence/results.json
+          test -s .local/v21-browser-evidence/upload-in-flight.png
+          test -s .local/v21-browser-evidence/removal-confirm.png
+          node --import tsx evals/v2-2-export-recovery.ts --prepare
+          kill "$image_pid"
+          wait "$image_pid" || true
+          node --import tsx evals/v2-2-export-recovery.ts --fail
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 >> .local/v2-image.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          node --import tsx evals/v2-2-export-recovery.ts --retry
+          SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0 SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 npm run start -- --hostname 127.0.0.1 --port 5301 > .local/v22-rollback-web.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5301/ > /dev/null
+          SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 node --import tsx evals/v2-2-rollback.ts
+          # Keep the historical browser contracts above and exercise the current
+          # shell and ingestion on separately authorised fixture accounts.
+          export SEVEN_V23_UX=1 SEVEN_V23_CONTEXT=1
+          APP_ORIGIN=http://127.0.0.1:5302 node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5302 > .local/v23-web.log 2>&1 &
+          v23_web=$!
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5302/ > /dev/null
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-shell.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-surfaces.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-gallery-layout.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-browser.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-2-navigation.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-edit-comparison.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-receipt-history.ts
+          kill "$v23_web"
+          wait "$v23_web" || true
+          createdb --maintenance-db="$DATABASE_URL" seven_v23_e2e
+          export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_e2e"
+          export APP_ORIGIN=http://127.0.0.1:5303 KAFKA_GROUP_ID=seven-v23-ci
+          npm run migrate
+          node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5303 >> .local/v23-web.log 2>&1 &
+          v23_web=$!
+          node --import tsx apps/worker/main.ts > .local/v23-worker.log 2>&1 &
+          v23_worker=$!
+          node --import tsx apps/renderer/main.ts > .local/v23-renderer.log 2>&1 &
+          v23_renderer=$!
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5303/ > /dev/null
+          node --import tsx evals/v2-3-ingestion.ts
+          node --import tsx evals/v2-3-mixed.ts
+          node --import tsx evals/v2-3-removal-browser.ts
+          node --import tsx evals/v2-3-report-links.ts
+          node --import tsx evals/v2-3-shared-proof.ts
+          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-2-ingestion.ts
+          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-3-reuse.ts
+          node --import tsx evals/v2-3-download-focus.ts
+          kill "$v23_worker"
+          wait "$v23_worker" || true
+          node --import tsx evals/v2-3-worker-recovery.ts
+          kill "$v23_web" "$v23_renderer"
+          wait "$v23_web" "$v23_renderer" || true
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v23_e2e seven_v23_rollback_template
+          export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_rollback_template"
+          node --import tsx scripts/v2-3-context.ts pause
+          node --import tsx evals/v2-3-rollback.ts
+          node --import tsx scripts/v2-3-context.ts resume
+          node --import tsx evals/v2-3-rollback-receipt.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-place-day-evidence
+          include-hidden-files: true
+          path: |
+            .local/v2-browser-evidence/
+            .local/v21-browser-evidence/
+            .local/v22-navigation-evidence/
+            .local/v22-edit-evidence/
+            .local/v22-panorama-evidence/panorama-crop.png
+            .local/v22-account-evidence/
+            .local/v22-day-selection-evidence/
+            .local/v22-rollback-evidence/
+            .local/v23-ui-evidence/
+            .local/v23-ingestion-evidence/
+            .local/v23-mixed-evidence/
+            .local/v23-photo-only-parity/*.png
+            .local/v23-photo-only-parity/*.pdf
+            .local/v22-ingestion-evidence/*.png
+            .local/v22-ingestion-evidence/downloads/results.json
+            .local/v2-spatial-evidence/
+            .local/v2-isolated-blobs/exports/
+            .local/v2-*.log
           retention-days: 7

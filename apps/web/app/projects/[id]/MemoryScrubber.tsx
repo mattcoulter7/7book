@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 
 type Stop = { anchor: string; label: string; trip?: string; year?: string };
 
-export function MemoryScrubber({ stops, jump }: { stops: Stop[]; jump: (stop: Stop) => void }) {
+export function MemoryScrubber({ stops, jump, placeDays = false }: { stops: Stop[]; jump: (stop: Stop) => void; placeDays?: boolean }) {
   const [active, setActive] = useState(0);
+  const scrubber=useRef<HTMLDivElement>(null);
   const landing = useRef<number | "moving">(undefined);
   const settle = useRef(0);
   useEffect(() => {
@@ -16,8 +17,7 @@ export function MemoryScrubber({ stops, jump }: { stops: Stop[]; jump: (stop: St
         if (landing.current === "moving" || landing.current === window.scrollY) return;
         landing.current = undefined;
         let next = 0;
-        const header = document.querySelector<HTMLElement>(".project-head");
-        const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight + 17 : 20;
+        const top=(scrubber.current?Number.parseFloat(getComputedStyle(scrubber.current).top)||15:15)+5;
         for (const [index, stop] of stops.entries()) {
           const node = document.getElementById(stop.anchor);
           if (node?.getClientRects().length && node.getBoundingClientRect().top <= top) next = index;
@@ -40,18 +40,25 @@ export function MemoryScrubber({ stops, jump }: { stops: Stop[]; jump: (stop: St
   if (stops.length < 2 || !current) return null;
   const year = stops.find(({ year }) => year)?.year;
   const last = stops.findLast(({ year }) => year)?.year;
-  return <div className="memory-scrubber">
+  function select(index: number) {
+    setActive(index);
+    landing.current = "moving";
+    jump(stops[index]);
+    cancelAnimationFrame(settle.current);
+    settle.current = requestAnimationFrame(() => { landing.current = window.scrollY; });
+  }
+  return <div className="memory-scrubber" ref={scrubber}>
     <span aria-hidden="true">{year}</span>
+    <div className="memory-scrubber-track">
     <input type="range" min={0} max={stops.length - 1} value={Math.min(active, stops.length - 1)}
-      aria-label="Jump to a trip or memory" aria-valuetext={current.label}
-      onChange={(event) => {
-        const index = event.currentTarget.valueAsNumber;
-        setActive(index);
-        landing.current = "moving";
-        jump(stops[index]);
-        cancelAnimationFrame(settle.current);
-        settle.current = requestAnimationFrame(() => { landing.current = window.scrollY; });
+      aria-label={placeDays ? "Jump to a memory" : "Jump to a trip or memory"} aria-orientation="vertical" aria-valuetext={current.label}
+      onChange={(event) => select(event.currentTarget.valueAsNumber)}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        select(Math.max(0, Math.min(stops.length - 1, active + (event.key === "ArrowDown" ? 1 : -1))));
       }} />
+    </div>
     <span aria-hidden="true">{last && last !== year ? last : ""}</span>
     <output aria-hidden="true">{current.label}</output>
   </div>;

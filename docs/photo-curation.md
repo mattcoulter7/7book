@@ -2,7 +2,13 @@
 
 7book compares photographs in the context of their memory. The goal is a two-page spread with up to seven distinct images that are worth looking at and tell the story together. A playful expression, unexpected angle or meaningful detail can merit a place even with a lower individual photo rating.
 
-## Trips and moments
+## Place-day books
+
+In v2, selected batches enter a book with their existing effective places. One canonical place on one reliable local capture day becomes one memory. Time gaps, visual similarity, GPS and Calendar provide evidence about the place. A same-day return competes with the earlier photos for diverse picks. Photos without a supported place or day stay in Photos until a later decision. Every eligible place-day gets an interior photo by default, including a single-photo stop. A memory can fill one or more pages.
+
+The v2 placement command retains the original camera metadata and preserves explicit book or library corrections, clears, photo choices and Undo. The current 1–7 target and distinct-shot selection continue to govern automatic picks. Use the evidence-source release gates in the v2 implementation plan before enabling new automatic rules.
+
+## Legacy v1 trips and moments
 
 A trip groups related moments over several days. Each moment can contribute up to seven photos to the book. Capture dates and time gaps establish the timeline. Nearby coordinates, visual embeddings and shared subject tags can connect photos of the same activity. Photos with ambiguous dates or weak evidence can stay in Unsorted for review. A trip title uses the broader locality. A moment uses the confirmed place or a verified venue when available, and keeps a name entered by the owner or editor.
 

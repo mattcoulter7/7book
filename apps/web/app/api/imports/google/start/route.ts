@@ -8,7 +8,8 @@ export async function POST(request: Request) {
   if (!user?.onboarded) return new Response(null, { status: 401 });
   const form = await request.formData();
   const project = id.safeParse(form.get("project"));
-  if (!project.success || form.get("consent") !== "selected-photos") return new Response(null, { status: 400 });
-  try { return Response.redirect(await startGooglePicker(user.id, project.data), 303); }
+  const intent = id.optional().safeParse(form.get("bookIntent") ?? undefined);
+  if (!project.success || !intent.success || form.get("consent") !== "selected-photos") return new Response(null, { status: 400 });
+  try { return Response.redirect(await startGooglePicker(user.id, project.data, intent.data), 303); }
   catch { return Response.redirect(new URL("/imports/google?status=unavailable", origin), 303); }
 }

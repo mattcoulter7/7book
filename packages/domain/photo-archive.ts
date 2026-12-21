@@ -6,7 +6,8 @@ import { pipeline } from "node:stream/promises";
 import { crc32 } from "node:zlib";
 import { openPromise, type Entry } from "yauzl";
 import { BookError } from "@7book/contracts";
-import { hasPhotoExtension, maxPhotoBytes } from "@7book/contracts/photos";
+import { maxPhotoBytes } from "@7book/contracts/photos";
+import { classifyTakeoutEntry, isTakeoutPath, isTakeoutProductPath, maxContextBytes, maxSmallContextBytes, type ContextProduct } from "@7book/contracts/takeout";
 
 const maxExpanded = 20 * 1024 ** 3;
 const maxEntries = 10_000;
@@ -25,23 +26,28 @@ function safePackagePath(entry: Entry) {
   return { name, segments };
 }
 
-function supportedEntry(entry: Entry, name: string, segments: string[]) {
-  const basename = segments.at(-1)!;
-  const sidecar = /\.(json|xmp)$/iu.test(basename) && entry.uncompressedSize <= 200_000;
-  const supported = !name.endsWith("/") && entry.uncompressedSize > 0 && entry.uncompressedSize <= maxPhotoBytes && [0, 8].includes(entry.compressionMethod)
+function supportedEntry(entry: Entry, name: string, segments: string[], takeout: boolean, includeContext: boolean) {
+  const classification = classifyTakeoutEntry(name, takeout);
+  const sidecar = classification.kind === "sidecar";
+  const context = classification.kind === "context" ? classification.product : undefined;
+  const limit = context === "timeline" ? maxContextBytes : context ? maxSmallContextBytes : sidecar ? 200_000 : maxPhotoBytes;
+  const supported = !name.endsWith("/") && entry.uncompressedSize > 0 && entry.uncompressedSize <= limit && [0, 8].includes(entry.compressionMethod)
     && !(entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > entry.compressedSize * 250)
-    && !segments.some((part) => part === "__MACOSX" || part.startsWith(".")) && (sidecar || hasPhotoExtension(basename));
-  return { sidecar, supported };
+    && !segments.some((part) => part === "__MACOSX" || part.startsWith(".")) && (sidecar || classification.kind === "photo" || Boolean(context && includeContext));
+  return { sidecar, supported, context };
 }
 
 export async function scanPhotoArchive(path: string, onFile: (input: {
   relative: string; name: string; bytes: number; sidecar: boolean; extract: (destination: string) => Promise<void>;
-  digest: () => Promise<string>;
-}) => Promise<void>, signal: AbortSignal, onCatalog?: (photos: number) => Promise<void>) {
+  digest: () => Promise<string>; context?: ContextProduct;
+}) => Promise<void>, signal: AbortSignal, onCatalog?: (photos: number, products: ContextProduct[]) => Promise<void>, includeContext = false, archiveName?: string) {
   const options = { autoClose: false, lazyEntries: true, strictFileNames: true, validateEntrySizes: true };
   // Inspect the entire directory before extracting entries. Network, disk and queue work happens in the second pass.
   const validated = await openPromise(path, options).catch(() => { throw new InvalidPhotoArchive(); });
   let photoCount = 0;
+  let takeout = false;
+  const catalog: { entry: Entry; name: string; segments: string[] }[] = [];
+  const detected = new Set<ContextProduct>();
   try {
     if (validated.entryCount > maxEntries) throw new InvalidPhotoArchive();
     let expanded = 0;
@@ -50,19 +56,24 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       for await (const entry of validated.eachEntry()) {
         signal.throwIfAborted();
         const { name, segments } = safePackagePath(entry);
-        const { supported, sidecar } = supportedEntry(entry, name, segments);
-        if (supported && !sidecar) photoCount++;
+        takeout ||= isTakeoutPath(name) || Boolean(archiveName && /^takeout[-_]/iu.test(archiveName) && isTakeoutProductPath(name));
+        catalog.push({ entry, name, segments });
         const key = name.replace(/\/$/u, "");
         expanded += entry.uncompressedSize;
         if (seen.has(key) || expanded > maxExpanded) throw new InvalidPhotoArchive();
         seen.add(key);
+      }
+      for (const { entry, name, segments } of catalog) {
+        const { supported, sidecar, context } = supportedEntry(entry, name, segments, takeout, includeContext);
+        if (context) detected.add(context);
+        if (supported && !sidecar && !context) photoCount++;
       }
     } catch (error) {
       if (signal.aborted) throw error;
       throw new InvalidPhotoArchive();
     }
   } finally { validated.close(); }
-  await onCatalog?.(photoCount);
+  await onCatalog?.(photoCount, [...detected].sort());
 
   const zip = await openPromise(path, options);
   let skipped = 0;
@@ -71,7 +82,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       signal.throwIfAborted();
       const { name: relative, segments } = safePackagePath(entry);
       const name = segments.at(-1)!;
-      const { sidecar, supported } = supportedEntry(entry, relative, segments);
+      const { sidecar, supported, context } = supportedEntry(entry, relative, segments, takeout, includeContext);
       if (relative.endsWith("/")) continue;
       if (!supported) {
         skipped++;
@@ -93,7 +104,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
           throw new InvalidPhotoArchive();
         }
       }
-      await onFile({ relative, name, bytes: entry.uncompressedSize, sidecar, extract: async (destination) => {
+      await onFile({ relative, name, bytes: entry.uncompressedSize, sidecar, context, extract: async (destination) => {
         try {
           await readEntry(() => createWriteStream(destination, { flags: "wx", mode: 0o600 }));
         } catch (error) {
@@ -107,5 +118,5 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       } });
     }
   } finally { zip.close(); }
-  return { skipped };
+  return { skipped, products: [...detected].sort(), photos: photoCount };
 }

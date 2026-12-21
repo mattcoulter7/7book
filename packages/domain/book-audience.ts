@@ -26,6 +26,8 @@ export async function audienceCoverPhotos(tx: Tx, owner: string, project: string
     LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score FROM asset_analysis
       WHERE asset=a.id AND input_checksum=d.checksum AND result?'score' ORDER BY created_at DESC LIMIT 1) rating ON true
     WHERE pa.project=$2 AND pa.owner=$1 AND pa.included AND NOT a.original_missing AND NOT coalesce(ma.excluded,false)
+      AND (NOT EXISTS(SELECT 1 FROM project WHERE id=$2 AND pipeline_version=2) OR EXISTS(
+        SELECT 1 FROM memory m WHERE m.id=ma.memory AND m.included))
       AND a.width>0 AND a.height>0
       AND NOT EXISTS (SELECT 1 FROM unnest($3::text[]) AS wanted(key) WHERE NOT (
         left(wanted.key,7)='person:' AND substr(wanted.key,8)=ANY(md.people_keys)

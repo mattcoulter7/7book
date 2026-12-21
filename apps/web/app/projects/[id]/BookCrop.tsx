@@ -1,22 +1,22 @@
 "use client";
 
 import { useRef, type CSSProperties, type PointerEvent } from "react";
-import type { SceneFrame } from "@7book/book/types";
+import type { Rect, SceneFrame } from "@7book/book/types";
 import type { BookDimensions } from "@7book/book/formats";
 
 export type CropPoint = { x: number; y: number };
-export const cropPoint = (frame: SceneFrame) => ({
-  x: (frame.crop.x + frame.crop.w / 2) / frame.width,
-  y: (frame.crop.y + frame.crop.h / 2) / frame.height,
+export const cropPoint = (frame: SceneFrame, region = frame.crop) => ({
+  x: (region.x + region.w / 2) / frame.width,
+  y: (region.y + region.h / 2) / frame.height,
 });
 
-export function BookCrop({ frame, dimensions, point, busy, preview, save }: {
-  frame: SceneFrame; dimensions: BookDimensions; point: CropPoint; busy: boolean;
+export function BookCrop({ frame, region = frame.crop, dimensions, point, busy, preview, save }: {
+  frame: SceneFrame; region?: Rect; dimensions: BookDimensions; point: CropPoint; busy: boolean;
   preview: (point?: CropPoint) => void; save: (next: CropPoint, before: CropPoint) => void;
 }) {
   const drag = useRef<{ id: number; x: number; y: number; dx: number; dy: number; start: CropPoint }>(null);
-  const width = frame.crop.w / frame.width;
-  const height = frame.crop.h / frame.height;
+  const width = region.w / frame.width;
+  const height = region.h / frame.height;
   const horizontal = width < .999;
   const vertical = height < .999;
   const clamp = (value: number, size: number) => Math.max(size / 2, Math.min(1 - size / 2, value));
@@ -39,7 +39,8 @@ export function BookCrop({ frame, dimensions, point, busy, preview, save }: {
       if (busy) return;
       const box = event.currentTarget.getBoundingClientRect();
       event.currentTarget.setPointerCapture(event.pointerId);
-      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: width / box.width, dy: height / box.height, start: point };
+      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        dx: frame.crop.w / frame.width / box.width, dy: frame.crop.h / frame.height / box.height, start: point };
     }}
     onPointerMove={(event) => { if (drag.current?.id === event.pointerId) preview(moved(event, drag.current)); }}
     onPointerUp={(event) => {

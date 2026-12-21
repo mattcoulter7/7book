@@ -29,7 +29,7 @@ async function reconcile() {
     lease_until=NULL,lease_token=NULL,dispatched_at=NULL,available_at=now()+
       CASE WHEN attempt>=max_attempts THEN least(21600,900*power(2,least(5,attempt-max_attempts))) * interval '1 second'
       ELSE interval '15 seconds' END
-    WHERE kind IN ('complete','prepare','group','vision','embedding','story','suggest','orientation') AND state='running'
+    WHERE kind IN ('complete','prepare','group','vision','embedding','story','suggest','orientation','resolve_places','context_import') AND state='running'
       AND (lease_until IS NULL OR lease_until<=now())`);
   await pool.query(`UPDATE processing_task SET state='pending',available_at=now(),dispatched_at=NULL
     WHERE state='blocked' AND available_at<=now()`);

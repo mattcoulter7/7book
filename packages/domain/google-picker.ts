@@ -11,6 +11,7 @@ import { pool, transaction } from "@7book/db";
 import { storagePath } from "@7book/storage";
 import { hosted, takeHostedUsage, termsVersion } from "./credits";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "./photo-ingestion";
+import { registerBookIntent } from "./projects";
 import { approvedPolicy } from "./hosted-policy";
 import { googleOAuthClient } from "./google-oauth";
 import { cancelActivity } from "./cancel-activity";
@@ -48,17 +49,18 @@ async function provider(url: string, init: RequestInit = {}, token?: string) {
   return response;
 }
 
-export async function startGooglePicker(owner: string, project: string) {
+export async function startGooglePicker(owner: string, project: string, bookIntent?: string) {
   if (!googlePickerEnabled) throw new BookError("IMPORT_UNAVAILABLE", "Google Photos import is currently unavailable.", 503);
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
   await transaction(async (tx) => {
+    if (bookIntent) await registerBookIntent(tx, owner, project, bookIntent);
     await takeHostedUsage(tx, owner, "google_picker", 5);
-    const { rowCount } = await tx.query(`INSERT INTO google_photo_import(owner,project,state,claim,verifier,terms_version,expires_at)
-      SELECT owner,id,'authorization',$3,$4,$5,now()+interval '10 minutes' FROM project
-      WHERE owner=$1 AND id=$2 AND archived_at IS NULL
+    const { rowCount } = await tx.query(`INSERT INTO google_photo_import(owner,project,state,claim,verifier,terms_version,expires_at,book_intent)
+      SELECT owner,id,'authorization',$3,$4,$5,now()+interval '10 minutes',$6 FROM project
+      WHERE owner=$1 AND id=$2 AND archived_at IS NULL AND NOT conversion_draft
       ON CONFLICT(owner) WHERE state IN ('authorization','connecting','picking','importing') DO NOTHING`,
-    [owner, project, sha(state), verifier, termsVersion]);
+    [owner, project, sha(state), verifier, termsVersion, bookIntent ?? null]);
     if (!rowCount) throw new BookError("IMPORT_ALREADY_OPEN", "Finish your open selection before starting another one.", 409);
   });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -110,7 +112,7 @@ const pageShape = z.object({
   }) })).max(100).optional(),
   nextPageToken: z.string().max(8192).optional(),
 });
-type Ticket = { id: string; owner: string; project: string; state: string; token: string; picker_session: string;
+type Ticket = { id: string; owner: string; project: string; state: string; token: string; picker_session: string; book_intent: string | null;
   poll_seconds: number; cursor: string | null; lease: string; attempts: number };
 type Media = NonNullable<z.infer<typeof pageShape>["mediaItems"]>[number];
 
@@ -147,7 +149,7 @@ async function importSelected(ticket: Ticket, media: Media, token: string) {
     await mkdir(dirname(target), { recursive: true });
     await pipeline(input, meter, createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
     if (!bytes) throw new PickerError(422);
-    await registerPhotoUpload({ owner: ticket.owner, project: ticket.project, batch: ticket.id, upload: item.upload, name, bytes, review: true });
+    await registerPhotoUpload({ owner: ticket.owner, project: ticket.project, batch: ticket.id, upload: item.upload, name, bytes, review: true, bookIntent: ticket.book_intent ?? undefined });
     await rename(temp, target);
     await expeditePhotoUpload(item.upload);
     await pool.query("UPDATE google_photo_import_item SET state='queued' WHERE upload=$1", [item.upload]);
@@ -200,11 +202,12 @@ export async function processGooglePicker() {
 }
 
 export async function readGoogleImport(owner: string, id: string) {
-  const { rows: [ticket] } = await pool.query<{ project: string; state: string; picker_uri: string | null; queued: number; skipped: number }>(
-    `SELECT g.project,g.state,g.picker_uri,
+  const { rows: [ticket] } = await pool.query<{ project: string; library: boolean; book_intent: string | null; draft: string | null; state: string; picker_uri: string | null; queued: number; skipped: number }>(
+    `SELECT g.project,p.library_import AS library,g.book_intent,i.project AS draft,g.state,g.picker_uri,
       (SELECT count(*)::int FROM google_photo_import_item WHERE import=g.id AND state='queued') AS queued,
       (SELECT count(*)::int FROM google_photo_import_item WHERE import=g.id AND state='skipped') AS skipped
-      FROM google_photo_import g WHERE g.owner=$1 AND g.id=$2`, [owner, id]);
+      FROM google_photo_import g JOIN project p ON p.id=g.project AND p.owner=g.owner
+      LEFT JOIN book_import_intent i ON i.owner=g.owner AND i.request_key=g.book_intent WHERE g.owner=$1 AND g.id=$2`, [owner, id]);
   return ticket ?? null;
 }
 

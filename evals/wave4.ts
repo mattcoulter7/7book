@@ -153,7 +153,7 @@ async function archiveFiles() {
   assert.deepEqual(await scanPhotoArchive(good, async (file) => {
     assert.match(file.relative, /^(AA|BB)\/example\.jpg$/u);
     await file.extract(extracted + file.relative.slice(0, 2));
-  }, AbortSignal.timeout(10_000)), { skipped: 1 });
+  }, AbortSignal.timeout(10_000)), { skipped: 1, products: [], photos: 2 });
   assert.deepEqual(await readFile(extracted + "AA"), photo);
   const corrupt = directory + "/unsafe.zip";
   const bytes = await readFile(good);

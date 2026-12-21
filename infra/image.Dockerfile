@@ -8,4 +8,5 @@ RUN pip install --no-cache-dir torch==2.9.1 --index-url https://download.pytorch
 COPY services/image services/image
 COPY models.lock.json .
 USER seven
+RUN python -c "import duckdb; db=duckdb.connect(); db.execute('INSTALL spatial'); db.execute('INSTALL httpfs')"
 CMD ["uvicorn","services.image.main:app","--host","0.0.0.0","--port","8000","--limit-concurrency","8"]

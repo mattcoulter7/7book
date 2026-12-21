@@ -3,7 +3,7 @@ import lookupTimezone from "@photostructure/tz-lookup";
 export type Place = { latitude: number; longitude: number };
 export type RawMetadata = Record<string, unknown>;
 type DateCandidate = { source: string; day: string; wall: string | null; instant: string | null; offset: string | null; zone?: string };
-type PlaceCandidate = Place & { source: string };
+type PlaceCandidate = Place & { source: string; provenance?: "camera" | "takeout-exif" | "takeout-location" };
 
 export function point(latitude: unknown, longitude: unknown, explicit = false): Place | null {
   if (typeof latitude !== "number" || typeof longitude !== "number" || !Number.isFinite(latitude) || !Number.isFinite(longitude)
@@ -93,16 +93,35 @@ export function normalizeMetadata(raw: RawMetadata, overrides: RawMetadata = {})
   const urls = google.map((data) => googlePhotoUrl(data.url)).filter((url): url is string => Boolean(url));
   const variantKeys = [...new Set([...urls, ...google.flatMap((data) => typeof data.variantKey === "string" ? [data.variantKey] : [])])];
   const placeSources: PlaceCandidate[] = [];
-  const addPlace = (value: Place | null, source: string) => {
-    if (value && !placeSources.some((other) => other.source === source && other.latitude === value.latitude && other.longitude === value.longitude)) {
-      placeSources.push({ ...value, source });
+  const addPlace = (value: Place | null, source: string, provenance?: PlaceCandidate["provenance"]) => {
+    if (value && !placeSources.some((other) => (provenance || other.source === source) && other.latitude === value.latitude && other.longitude === value.longitude)) {
+      placeSources.push({ ...value, source, ...(provenance ? { provenance } : {}) });
     }
   };
-  addPlace(point(raw["Composite:GPSLatitude"], raw["Composite:GPSLongitude"]), "Camera GPS");
-  for (const source of sourceList) addPlace(point(source.latitude, source.longitude), String(source.source));
+  addPlace(point(raw["Composite:GPSLatitude"], raw["Composite:GPSLongitude"]), "Camera GPS", "camera");
+  for (const source of sourceList) {
+    if (source.source === "Google Photos" && (source.geoDataExif || source.geoData)) {
+      const original = record(source.geoDataExif), location = record(source.geoData);
+      addPlace(point(original.latitude, original.longitude), "Google Photos", "takeout-exif");
+      addPlace(point(location.latitude, location.longitude), "Google Photos", "takeout-location");
+    } else addPlace(point(source.latitude, source.longitude), String(source.source));
+  }
   const chosenPlace = "latitude" in corrections || "longitude" in corrections
     ? point(corrections.latitude, corrections.longitude, true) : placeSources[0] ?? null;
-  const placeConflict = !("latitude" in corrections) && Boolean(chosenPlace && placeSources.some((candidate) =>
+  // The primary coordinate from each legacy sidecar remains its original
+  // EXIF field when present. Keep separately supplied edited pins visible as
+  // observations without turning a weaker alternative into a new GPS veto.
+  const primaryPlaces = [
+    point(raw["Composite:GPSLatitude"], raw["Composite:GPSLongitude"]),
+    ...sourceList.map((source) => {
+      if (source.source === "Google Photos" && (source.geoDataExif || source.geoData)) {
+        const original = record(source.geoDataExif), location = record(source.geoData);
+        return point(original.latitude, original.longitude) ?? point(location.latitude, location.longitude);
+      }
+      return point(source.latitude, source.longitude);
+    }),
+  ].filter((candidate): candidate is Place => Boolean(candidate));
+  const placeConflict = !("latitude" in corrections) && Boolean(chosenPlace && primaryPlaces.some((candidate) =>
     Math.abs(candidate.latitude - chosenPlace.latitude) > .025 || Math.abs(candidate.longitude - chosenPlace.longitude) > .025));
   const sidecarTimes = new Map<string, DateCandidate>();
   for (const data of sourceList) {

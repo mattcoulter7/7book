@@ -5,8 +5,10 @@ import { chromium } from "playwright";
 import { authenticate, origin, seed } from "./wave31-fixture";
 import { pool, transaction } from "@7book/db";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
-import { connectGoogleCalendar, disconnectGoogleCalendar } from "@7book/domain/google-calendar";
+import { calendarEventsForDay, connectGoogleCalendar, disconnectGoogleCalendar, startGoogleCalendar } from "@7book/domain/google-calendar";
 import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
+import { createProject } from "@7book/domain/projects";
+import { editLibrary } from "@7book/domain/library";
 
 const cafe = "Fixture Garden Cafe";
 const evidence = ".local/v050-evidence";
@@ -28,7 +30,7 @@ async function main() {
         VALUES ($1,$2,$3,$4,$5,0)`, [asset, rubric, editorialVersion, checksum, { score: 75, venueText: cafe }]);
     }
   });
-  let exchanges = 0, revoked = 0, comparisons = 0;
+  let exchanges = 0, revoked = 0, comparisons = 0, eventQueries = 0;
   let disconnectDuringLookup = false;
   const originalFetch = globalThis.fetch;
   process.env.MAP_REVERSE_GEOCODER_URL = "http://calendar-fixture.test/reverse";
@@ -45,6 +47,7 @@ async function main() {
     if (url.origin === "https://www.googleapis.com") {
       if (url.pathname === "/calendar/v3/users/me/calendarList") return Response.json({ items: [{ id: "work-calendar" }] });
       assert.equal(url.pathname, "/calendar/v3/calendars/work-calendar/events");
+      eventQueries++;
       assert.equal(url.searchParams.get("singleEvents"), "true");
       assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture-access");
       if (disconnectDuringLookup) await disconnectGoogleCalendar(owner);
@@ -124,6 +127,31 @@ async function main() {
       await page.getByText(/Removing the Google app there can affect other services/).waitFor();
     }
     console.log("Calendar consent, owner-bound state, encrypted credentials, timed venue matching, review and disconnect passed.");
+    // A photo reused in a new place-day book still needs to serve the legacy
+    // book's review. Both workers must reuse its authorised Calendar day fetch.
+    disconnectDuringLookup = false;
+    await pool.query("UPDATE asset_metadata SET raw=$2 WHERE asset=$1", [photos[0], {
+      "ExifIFD:DateTimeOriginal": "2025:06:01 12:00:00", "ExifIFD:OffsetTimeOriginal": "+10:00",
+    }]);
+    await pool.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
+      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
+    const placeDayBook = await createProject(owner, { title: "Shared Calendar asset" });
+    await editLibrary(owner, placeDayBook, { op: "attach", assets: [photos[0]] });
+    assert.equal((await pool.query("SELECT 1 FROM place_resolution_input WHERE asset=$1", [photos[0]])).rowCount, 1);
+    const newState = new URL(await startGoogleCalendar(owner)).searchParams.get("state")!;
+    assert.equal(await connectGoogleCalendar(owner, "fixture-code-2", newState), true);
+    const { rows: [sharedConnection] } = await pool.query("SELECT owner,id AS connection,refresh_secret FROM google_calendar_connection WHERE owner=$1", [owner]);
+    const beforeLookup = eventQueries;
+    const [firstDay, secondDay] = await Promise.all([calendarEventsForDay(sharedConnection, "2025-06-01"), calendarEventsForDay(sharedConnection, "2025-06-01")]);
+    assert.deepEqual(firstDay, secondDay);
+    assert.equal(eventQueries, beforeLookup + 1);
+    await processGoogleCalendarPlaces();
+    assert.equal(eventQueries, beforeLookup + 1);
+    assert.deepEqual((await pool.query("SELECT state,name FROM google_calendar_photo_place WHERE asset=$1", [photos[0]])).rows, [{ state: "matched", name: cafe }]);
+    disconnectDuringLookup = true;
+    assert.deepEqual(await calendarEventsForDay(sharedConnection, "2025-06-02"), []);
+    assert.equal((await pool.query("SELECT 1 FROM google_calendar_photo_place WHERE owner=$1", [owner])).rowCount, 0);
+    console.log("Shared v1/v2 Calendar event lookup, legacy result, and in-flight disconnect passed.");
   } finally { await browser.close(); globalThis.fetch = originalFetch; }
 }
 

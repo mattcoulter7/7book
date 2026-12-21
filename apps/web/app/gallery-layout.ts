@@ -3,9 +3,9 @@ import type { GalleryPhoto } from "@7book/domain/account-gallery";
 export type GalleryGrouping = "date" | "upload" | "matches" | "book" | "memory" | "place" | "all";
 
 export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date",
-  books: { id: string; title: string }[] = [], bookFilter?: string) {
-  const gap = 6;
-  const target = width < 480 ? 102 : 132;
+  books: { id: string; title: string }[] = [], bookFilter?: string, prototype=false) {
+  const gap = prototype?10:6;
+  const target = prototype?width<480?Math.round((width-gap)/2*.85):190:width < 480 ? 102 : 132;
   const ratio = (photo: GalleryPhoto) => photo.width && photo.height
     ? Math.min(2.1, Math.max(.7, photo.width / photo.height)) : 4 / 3;
 
@@ -15,7 +15,7 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
     const memberships = grouping === "book" ? photo.projects.filter((id) => !bookFilter || bookFilter === id)
       .map((id) => ({ id, title: bookNames.get(id) ?? "Photo book" }))
       : grouping === "memory" ? (photo.memories ?? []).filter(({ project }) => !bookFilter || bookFilter === project)
-      : grouping === "place" && photo.placeGroup ? [{ id: photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
+      : grouping === "place" && photo.placeGroup ? [{ id: photo.placeId ?? photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
     if (memberships.length) return memberships.map(({ id, title }) => { labels.set(id, title); return id; });
     return [grouping === "matches" || grouping === "all" ? grouping : grouping === "date" ? photo.day ?? "unknown"
       : grouping === "upload" ? photo.upload?.id ?? "unknown-upload" : "unassigned"];
@@ -30,7 +30,7 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
   return groups.map(([key, items]) => {
     const ideal = items.map((photo) => ({ photo, width: Math.min(width, Math.round(ratio(photo) * target)) }));
     const natural = ideal.reduce((sum, item) => sum + item.width + gap, -gap);
-    const groupWidth = Math.min(width, Math.max(194, natural));
+    const groupWidth = prototype?width:Math.min(width, Math.max(194, natural));
     const rows: { height: number; tiles: typeof ideal }[] = [];
     let tiles: typeof ideal = [];
     let used = 0;

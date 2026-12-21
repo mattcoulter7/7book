@@ -1,10 +1,10 @@
 import { pool, type Tx } from "@7book/db";
 
-export type IngestionTask = { id: string; kind: "complete" | "prepare" | "group" | "vision" | "embedding" | "story" | "suggest" | "export" | "orientation";
+export type IngestionTask = { id: string; kind: "complete" | "prepare" | "group" | "vision" | "embedding" | "story" | "suggest" | "export" | "orientation" | "resolve_places" | "context_import";
   attempt: number; max_attempts: number; input_key: string; lease_token: string; payload: unknown };
 
 export function recoversAutomatically(kind: IngestionTask["kind"]) {
-  return kind === "complete" || kind === "prepare" || kind === "group" || kind === "vision" || kind === "embedding";
+  return kind === "complete" || kind === "prepare" || kind === "group" || kind === "vision" || kind === "embedding" || kind === "resolve_places" || kind === "context_import";
 }
 
 export function recoveryDelay(attempt: number, limit: number) {

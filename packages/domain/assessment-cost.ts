@@ -43,7 +43,10 @@ export async function loadAssessmentPrice(owner: string, tx: Tx | typeof pool = 
   if (hosted) return null;
   const { rows: [row] } = await tx.query<AssessmentPrice>(`SELECT currency,input_rate::float8 AS "inputRate",
     output_rate::float8 AS "outputRate" FROM assessment_price WHERE owner=$1 AND model=$2`, [owner, assessmentModel]);
-  return row ?? await loadProxyRate();
+  if (row) return row;
+  const { rows: [operator] } = await tx.query<AssessmentPrice>(`SELECT price.currency,price.input_rate::float8 AS "inputRate",price.output_rate::float8 AS "outputRate"
+    FROM assessment_price price JOIN app_profile p ON p.id=price.owner AND p.is_owner AND p.enabled WHERE price.model=$1`, [assessmentModel]);
+  return operator ?? await loadProxyRate();
 }
 
 export async function saveAssessmentPrice(owner: string, price: AssessmentPrice) {

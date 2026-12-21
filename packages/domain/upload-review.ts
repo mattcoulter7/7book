@@ -6,6 +6,7 @@ import { assessmentModel, estimateAssessmentCost, estimateAssessmentTokens, load
 import { lock } from "@7book/ai";
 import { queueAnalysis } from "./analysis-queue";
 import { admitPhotoAnalysis } from "./hosted-processing";
+import { schedulePlaceEvidence } from "./place-work";
 
 export type BatchProgress = {
   files: { name: string; bytes: number | null; transferred: number; state: string; started: string | null }[];
@@ -78,40 +79,59 @@ export async function readBatchProgress(owner: string, batches: string[]) {
   return result;
 }
 
-export async function readUploadReviews(owner: string, offset = 0, limit = 100) {
-  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; failed: number }>(`
-    SELECT b.id,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
+export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string) {
+  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
+    SELECT b.id,b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
       (SELECT a.quote->'fileNames'->>0 FROM import_approval a WHERE a.batch=b.id ORDER BY a.approved_at LIMIT 1),'Photo upload') AS name,b.created_at,
       count(u.id) FILTER (WHERE u.state='staged')::int + (SELECT count(*)::int FROM asset a JOIN import_approval p ON p.id=a.assessment_approval
         WHERE p.batch=b.id AND a.awaiting_assessment_approval AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL) AS pending,
-      (count(u.id) FILTER (WHERE u.state='transferring' AND u.approval IS NULL)::int
+      b.expected_files AS "expectedFiles",b.registered_files AS "registeredFiles",b.received_files AS "receivedFiles",
+      greatest(0,coalesce(b.expected_files,0)-b.received_files-count(u.id) FILTER (WHERE u.counted_device_file AND NOT u.received_device_file AND u.state='transferring' AND u.approval IS NULL)::int) AS "missingFiles",
+      count(u.id) FILTER (WHERE u.state='transferring' AND u.approval IS NULL)::int AS "activeFiles",
+      (greatest(0,coalesce(b.expected_files,0)-b.received_files-count(u.id) FILTER (WHERE u.counted_device_file AND NOT u.received_device_file AND u.state='transferring' AND u.approval IS NULL)::int) + count(u.id) FILTER (WHERE u.state='transferring' AND u.approval IS NULL)::int
         + (SELECT count(*)::int FROM google_drive_import d WHERE d.batch=b.id AND d.state='importing')) AS preparing,
-      (count(u.id) FILTER (WHERE u.state='excluded' AND u.photo_hashes=ARRAY[]::text[])::int
+      (count(u.id) FILTER (WHERE u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))::int
         + (SELECT count(*)::int FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
           WHERE d.batch=b.id AND (i.state='failed' OR d.state='failed' AND i.state='pending')
           AND NOT EXISTS (SELECT 1 FROM upload_session s WHERE s.id=i.upload AND s.photo_hashes=ARRAY[]::text[]))) AS failed,
       EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) AS approved
     FROM import_batch b LEFT JOIN upload_session u ON u.batch=b.id AND u.review_required
+    LEFT JOIN book_import_intent i ON i.owner=b.owner AND i.request_key=b.book_intent
     WHERE b.owner=$1 AND b.canceled_at IS NULL AND EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.archived_at IS NULL)
-    GROUP BY b.id
-    HAVING count(u.id) FILTER (WHERE u.state IN ('staged','transferring') OR u.state='excluded' AND u.photo_hashes=ARRAY[]::text[])>0 OR EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) OR EXISTS (SELECT 1 FROM google_drive_import WHERE batch=b.id)
-    ORDER BY pending DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit]);
+    AND ($4::uuid IS NULL OR b.project=$4 OR i.project=$4 OR EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$4 AND s.owner=$1 AND s.batch=b.id))
+    AND ($5::timestamptz IS NULL OR b.created_at>=$5) AND ($6::timestamptz IS NULL OR b.created_at<$6)
+    AND ($8::uuid IS NULL OR b.book_intent=$8)
+    AND (NOT $7 OR b.expected_files>b.received_files
+      OR EXISTS(SELECT 1 FROM upload_session f WHERE f.batch=b.id AND f.state IN ('staged','transferring'))
+      OR EXISTS(SELECT 1 FROM google_drive_import d WHERE d.batch=b.id AND d.state='importing')
+      OR EXISTS(SELECT 1 FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=b.owner
+        WHERE n.batch=b.id AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND
+          (a.state='queued' OR a.awaiting_assessment_approval OR EXISTS(SELECT 1 FROM processing_task t
+            WHERE t.kind IN ('vision','embedding','orientation') AND t.payload->>'asset'=a.id::text AND t.state IN ('pending','running','blocked','credit')))))
+    GROUP BY b.id,i.project,i.issue
+    HAVING b.book_intent IS NOT NULL OR b.expected_files>b.received_files OR count(u.id) FILTER (WHERE u.state IN ('staged','transferring') OR u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))>0 OR EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) OR EXISTS (SELECT 1 FROM google_drive_import WHERE batch=b.id)
+    ORDER BY pending DESC,preparing DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit, project ?? null, range?.first ?? null, range?.last ?? null, activeOnly, intent ?? null]);
   const progress = await readBatchProgress(owner, rows.map(({ id }) => id));
   return rows.map((row) => ({ ...row, progress: progress.get(row.id) }));
 }
 
 async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
-  const { rows: [entry] } = await tx.query<{ name: string[]; created_at: Date; importing: boolean; preparing: boolean; canceled: boolean; failed: number }>(`
+  const { rows: [entry] } = await tx.query<{ name: string[]; created_at: Date; importing: boolean; preparing: boolean; canceled: boolean; failed: number; awaitingFiles: boolean; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; activeFiles: number }>(`
     SELECT b.archive_names AS name,b.created_at,b.canceled_at IS NOT NULL AS canceled,
       (EXISTS (SELECT 1 FROM google_drive_import d WHERE d.batch=b.id AND d.state='importing')) AS importing,
-      ((SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.state='excluded' AND u.photo_hashes=ARRAY[]::text[])
+      ((SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))
         + (SELECT count(*)::int FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
           WHERE d.batch=b.id AND (i.state='failed' OR d.state='failed' AND i.state='pending')
           AND NOT EXISTS (SELECT 1 FROM upload_session s WHERE s.id=i.upload AND s.photo_hashes=ARRAY[]::text[]))) AS failed,
       (EXISTS (SELECT 1 FROM upload_session u WHERE u.batch=b.id AND u.review_required
           AND u.approval IS NULL AND u.state='transferring')
         OR EXISTS (SELECT 1 FROM google_drive_import d WHERE d.batch=b.id AND d.state='importing')
-        OR EXISTS (SELECT 1 FROM google_photo_import g WHERE g.id::text=b.client_key AND g.owner=b.owner AND g.state='importing')) AS preparing
+        OR EXISTS (SELECT 1 FROM google_photo_import g WHERE g.id::text=b.client_key AND g.owner=b.owner AND g.state='importing')) AS preparing,
+      b.expected_files AS "expectedFiles",
+      b.registered_files AS "registeredFiles",b.received_files AS "receivedFiles",
+      (SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.review_required AND u.approval IS NULL AND u.state='transferring') AS "activeFiles",
+      (b.expected_files IS NOT NULL AND (b.expected_files>b.received_files
+       OR EXISTS(SELECT 1 FROM upload_session u WHERE u.batch=b.id AND u.review_required AND u.approval IS NULL AND u.state='transferring'))) AS "awaitingFiles"
     FROM import_batch b JOIN project p ON p.id=b.project
     WHERE b.id=$1 AND b.owner=$2 AND p.archived_at IS NULL`, [batch, owner]);
   if (!entry) throw new BookError("UPLOAD_NOT_FOUND", "Upload not found.", 404);
@@ -123,7 +143,7 @@ async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
     JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$3
     WHERE b.batch=$1 AND a.owner=$2 AND a.awaiting_assessment_approval AND a.deleted_at IS NULL
       AND a.processing_canceled_at IS NULL ORDER BY a.id`, [batch, owner, lock.preprocessingVersion]);
-  if (entry.canceled || entry.importing || !staged.length && !paused.length) return { entry, quote: null, key: null, staged: [], paused: [] };
+  if (entry.canceled || entry.importing || entry.awaitingFiles || !staged.length && !paused.length) return { entry, quote: null, key: null, staged: [], paused: [] };
   const hashes = staged.flatMap((transfer) => transfer.photo_hashes);
   const distinct = [...new Set(hashes)].sort();
   // Losing an exact match to cancellation or permanent deletion can make processing necessary.
@@ -154,6 +174,27 @@ export async function readUploadReview(owner: string, batch: string) {
   return { entry, quote, key, history, progress };
 }
 
+export async function readProjectUploadReceipts(owner: string, project: string, intent?: string) {
+  const rows = await readUploadReviews(owner, 0, intent ? 100 : 25, project, undefined, false, intent);
+  return Promise.all(rows.map(async (row) => {
+    const review = row.pending ? await readUploadReview(owner, row.id) : null;
+    return { ...row, quote: review?.quote ?? null, key: review?.key ?? null };
+  }));
+}
+
+export async function finishPartialUpload(owner: string, batch: string) {
+  return transaction(async (tx) => {
+    const locked = await tx.query<{ received_files: number }>(`SELECT received_files FROM import_batch WHERE id=$1 AND owner=$2 AND canceled_at IS NULL AND expected_files IS NOT NULL FOR NO KEY UPDATE`, [batch, owner]);
+    if (!locked.rowCount) throw new BookError("UPLOAD_NOT_FOUND", "Upload not found.", 404);
+    const { rows: [count] } = await tx.query<{ active: number }>(`SELECT count(*) FILTER(WHERE state='transferring' AND approval IS NULL)::int AS active FROM upload_session WHERE batch=$1 AND owner=$2 AND review_required`, [batch, owner]);
+    const files = locked.rows[0].received_files;
+    if (count.active) throw new BookError("UPLOAD_CHANGED", "Wait for the current transfers to finish.", 409);
+    if (!files) throw new BookError("UPLOAD_CHANGED", "No files were received. Choose files again.", 409);
+    await tx.query("UPDATE import_batch SET expected_files=$2 WHERE id=$1", [batch, files]);
+    return { ok: true };
+  });
+}
+
 export async function approveUploadReview(owner: string, batch: string, expected: string) {
   return transaction(async (tx) => {
     const locked = await tx.query(`SELECT 1 FROM import_batch WHERE id=$1 AND owner=$2 AND canceled_at IS NULL FOR NO KEY UPDATE`,
@@ -176,6 +217,7 @@ export async function approveUploadReview(owner: string, batch: string, expected
         WHERE id=$1 AND owner=$2 AND awaiting_assessment_approval AND deleted_at IS NULL AND processing_canceled_at IS NULL`,
       [photo.id, owner, approval.id]);
       if (!changed.rowCount) continue;
+      await schedulePlaceEvidence(tx, owner, [photo.id]);
       if (hosted) await admitPhotoAnalysis(tx, owner, photo.id, photo.checksum, true);
       else await queueAnalysis(tx, photo.id, photo.checksum, "vision", true);
     }
@@ -192,6 +234,7 @@ export async function discardAwaitingUpload(owner: string, batch: string, expect
       WHERE batch=$1 AND owner=$2 AND id=ANY($3::uuid[]) AND state='staged'`, [batch, owner, staged.map(({ id }) => id)]);
     await tx.query(`UPDATE asset SET awaiting_assessment_approval=false,processing_canceled_at=now()
       WHERE owner=$1 AND id=ANY($2::uuid[]) AND awaiting_assessment_approval`, [owner, paused.map(({ id }) => id)]);
+    await schedulePlaceEvidence(tx, owner, paused.map(({ id }) => id));
   });
 }
 

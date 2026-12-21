@@ -6,6 +6,8 @@ import { captureTime, collectTrips, momentFit, splitMoments, tripFit, type Group
 import { pool, transaction, type Tx } from "@7book/db";
 import { venueIdentity, compareVenues } from "@7book/clustering/venue";
 import { bookVenueRelations, queueVenueReconciliation } from "./memory-venues";
+import { syncPlaceDayMemories } from "./place-day";
+import { BookError } from "@7book/contracts";
 
 export type PhotoBook = { id: string; timezone: string; timezone_confirmed: boolean };
 export type PhotoMetadata = { asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown>; currentMemory?: string | null };
@@ -16,6 +18,11 @@ type MemoryRow = { id: string; title: string; start_date: string | null; trip: s
 export async function queueGrouping(tx: Tx, project: string, photos: string | readonly string[]) {
   const assets = typeof photos === "string" ? [photos] : photos;
   if (!assets.length) return;
+  const { rows: [book] } = await tx.query<{ pipeline_version: number; archived_at: Date | null }>("SELECT pipeline_version,archived_at FROM project WHERE id=$1", [project]);
+  if (book?.pipeline_version === 2) {
+    if (!book.archived_at) await syncPlaceDayMemories(tx, project, assets);
+    return;
+  }
   await tx.query(`INSERT INTO processing_task(kind,input_key,payload)
     SELECT 'group',$1::text || ':' || id,jsonb_build_object('project',$1::text,'asset',id)
     FROM asset WHERE id=ANY($2::uuid[]) AND processing_canceled_at IS NULL AND deleted_at IS NULL
@@ -123,6 +130,7 @@ async function insertMembers(tx: Tx, project: string, memory: string, photos: Mo
 }
 
 export async function groupPhoto(tx: Tx, book: PhotoBook, incoming: PhotoMetadata) {
+  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [book.id])).rowCount) return false;
   const rows = await groupingRows(tx, book.id, false);
   const incomingRow = rows.find((row) => row.asset === incoming.asset);
   if (!incomingRow || incomingRow.held) return false;
@@ -199,6 +207,8 @@ const membershipKey = (photos: MomentPhoto[]) => photos.map((photo) => photo.id)
 const earliest = (moment: Moment) => moment.photos.reduce((first, photo) => Math.min(first, captureTime(photo) || Infinity), Infinity);
 
 export async function planRegroup(tx: Tx, project: string) {
+  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [project])).rowCount)
+    throw new BookError("BOOK_VERSION", "Memories follow the photos’ places and dates.", 409);
   const rows = await groupingRows(tx, project, true);
   const photos = new Map(rows.map((row) => [row.asset, asPhoto(row)]));
   const existing = await currentMoments(tx, project, rows, photos);
@@ -233,6 +243,8 @@ export async function planRegroup(tx: Tx, project: string) {
 type RegroupChanges = Pick<Awaited<ReturnType<typeof planRegroup>>, "retired" | "trips" | "review">;
 
 export async function applyRegroup(tx: Tx, project: string, plan: RegroupChanges) {
+  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [project])).rowCount)
+    throw new BookError("BOOK_VERSION", "Memories follow the photos’ places and dates.", 409);
   // Retired memories contain automatic picks only. Manual selections, notes and crops
   // keep their existing memory IDs and photo assignments.
   if (plan.retired.length) await tx.query("DELETE FROM memory WHERE project=$1 AND id=ANY($2::uuid[])", [project, plan.retired]);
@@ -259,7 +271,7 @@ export async function applyRegroup(tx: Tx, project: string, plan: RegroupChanges
 
 // Retire only legacy tag groups. Ordinary memories and manually reviewed groups keep their assignments.
 export async function retireTagMemories() {
-  const books = await pool.query<{ id: string }>(`SELECT id FROM project WHERE retire_tag_memories_at<=now() AND archived_at IS NULL
+  const books = await pool.query<{ id: string }>(`SELECT id FROM project WHERE pipeline_version=1 AND retire_tag_memories_at<=now() AND archived_at IS NULL
     ORDER BY retire_tag_memories_at,id LIMIT 4`);
   for (const { id } of books.rows) await transaction(async (tx) => {
     const book = await tx.query("SELECT 1 FROM project WHERE id=$1 AND retire_tag_memories_at<=now() AND archived_at IS NULL FOR UPDATE", [id]);

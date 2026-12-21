@@ -88,10 +88,10 @@ async function main() {
     const post = (tab: Page, data: unknown) => tab.request.post(origin + endpoint, { headers: { origin }, data });
     const readMemory = async (tab: Page) => (await tab.request.get(origin + endpoint + `?memory=${memory}`)).json();
     await page.goto(origin + memoryPath);
-    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByRole("combobox", { name: "Find someone" }).fill(email);
     await page.getByRole("option", { name: "Garden editor", exact: true }).click();
-    await page.getByRole("button", { name: "Share book" }).click();
+    await page.getByRole("button", { name: "Invite to book" }).click();
     await page.getByText("Access updated.", { exact: true }).waitFor();
     await editor.goto(origin + memoryPath);
     await editor.getByText("Shared with you · Can view").waitFor();
@@ -181,7 +181,7 @@ async function main() {
     assert.equal((await readMemory(editor)).memory.location, restaurant);
     await editor.getByRole("heading", { name: "Our garden day", exact: true }).waitFor();
     await page.reload();
-    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
     await page.getByText("Access updated.").waitFor();
     assert.equal((await post(editor, op((await readMemory(page)).memory.revision, "Old editor draft"))).status(), 404);

@@ -2,16 +2,16 @@
 
 import { MapPin, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { PhotoPersonOption, SearchArea, SearchFacet } from "@7book/contracts/photo-search";
+import type { PhotoPersonOption, SearchArea, SearchFacet, PhotoSearch as PhotoSearchQuery } from "@7book/contracts/photo-search";
 import type { readAccountGallery } from "@7book/domain/account-gallery";
 import type { readReceivedPhotos } from "@7book/domain/photo-access";
-import { mapConfiguration, placePoint } from "./google-place-map";
+import { mapConfiguration } from "./google-place-map";
 import { PlacePicker } from "./PlacePicker";
 import type { PhotoMapTarget } from "./PhotoMap";
 import "./photo-search.css";
 
 export type PhotoMatches = { ids: string[]; visual: boolean; gallery?: Awaited<ReturnType<typeof readAccountGallery>>;
-  received?: Awaited<ReturnType<typeof readReceivedPhotos>> };
+  received?: Awaited<ReturnType<typeof readReceivedPhotos>>; query?: PhotoSearchQuery };
 const names = { tag: "Tag", person: "Person", place: "Place", date: "Date" } as const;
 
 function keepSearchFocusVisible(target: HTMLElement) {
@@ -23,11 +23,13 @@ function keepSearchFocusVisible(target: HTMLElement) {
   }
 }
 
-export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange }: {
+export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange, restore,placeholder }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
   visibleCount?: number; compact?: boolean; sharedLibrary?: boolean;
+  placeholder?:string;
   initialDay?: string; onBrowse?: (target: PhotoMapTarget) => void;
   onChange: (matches: PhotoMatches | null) => void;
+  restore?: PhotoSearchQuery;
 }) {
   const [text, setText] = useState("");
   const [description, setDescription] = useState<string>();
@@ -36,7 +38,6 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const [showMap, setShowMap] = useState(false);
   const [independent, setIndependent] = useState(false);
   useEffect(() => { if (onBrowse && !shared) void mapConfiguration().then(({ placeProvider }) => setIndependent(placeProvider === "geoapify")).catch(() => {}); }, [Boolean(onBrowse), shared]);
-  const [worldwide, setWorldwide] = useState<import("./google-place-map").GooglePlace[]>([]);
   const [suggestions, setSuggestions] = useState<SearchFacet[]>([]);
   const [people, setPeople] = useState<PhotoPersonOption[]>([]);
   const [hasMe, setHasMe] = useState(false);
@@ -56,6 +57,13 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
   const active = Boolean(text.trim() || facets.length || area || me);
   const publish = useRef(onChange);
   publish.current = onChange;
+  useEffect(() => {
+    if (!restore) return;
+    setText(restore.text); setDescription(restore.visual ? restore.text : undefined); setFacets(restore.facets);
+    setPeopleMode(restore.peopleMode ?? "include"); setMe(Boolean(restore.me));
+    setArea(restore.area ? { label: "Selected area", value: restore.area } : undefined);
+  }, [restore]);
+  useEffect(() => { if (initialDay) setFacets((current) => [...current.filter(({ kind }) => kind !== "date"), { kind: "date", label: initialDay }]); }, [initialDay]);
 
   useEffect(() => {
     const reveal = () => {
@@ -87,9 +95,9 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     setPending(true);
     const timer = window.setTimeout(async () => {
       try {
+        const query = { project, memory, reuse, ready, details: active && details, text: description ?? text, visual: Boolean(description), facets, peopleMode, me, sharedLibrary, area: area?.value };
         const response = await fetch("/api/photo-search", { method: "POST", signal: abort.signal,
-          headers: { "content-type": "application/json" }, body: JSON.stringify({ project, memory, reuse, ready,
-            details: active && details, text: description ?? text, visual: Boolean(description), facets, peopleMode, me, sharedLibrary, area: area?.value }),
+          headers: { "content-type": "application/json" }, body: JSON.stringify(query),
         });
         const result = await response.json();
         if (abort.signal.aborted) return;
@@ -99,7 +107,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
         if (typeof result.hasMe === "boolean") setHasMe(result.hasMe);
         setLimited(result.limited);
         if (active) {
-          publish.current({ ids: result.ids, visual: Boolean(description), gallery: result.gallery, received: result.received });
+          publish.current({ ids: result.ids, visual: Boolean(description), gallery: result.gallery, received: result.received, query });
         }
       } catch (error) {
         if (!abort.signal.aborted) setFeedback(error instanceof Error && error.message.startsWith("Visual search")
@@ -109,33 +117,13 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [active, activity, area, description, details, facets, me, memory, peopleMode, project, ready, reuse, sharedLibrary, text, version]);
 
-  useEffect(() => {
-    setWorldwide([]);
-    const query = text.trim();
-    if (!onBrowse || shared || description || query.length < 3 || !showSuggestions || pending ||
-      suggestions.some(({ kind, label }) => kind === "place" && label.toLowerCase() === query.toLowerCase())) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void import("./google-place-map").then(async ({ mapConfiguration, searchWorldwidePlaces }) => {
-        const { placeProvider } = await mapConfiguration();
-        if (active && placeProvider !== "geoapify") {
-          const matches = await searchWorldwidePlaces(null, query);
-          if (active) setWorldwide(matches.slice(0, 3));
-        }
-      }).catch(() => {});
-    }, 350);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [Boolean(onBrowse), shared, description, text, suggestions, pending, showSuggestions]);
-
   function clear() {
     setText(""); setFacets([]); setArea(undefined); setDescription(undefined); setSuggestions([]); setShowMap(false);
     setPeopleMode("include"); setMe(false); setShowSuggestions(true); publish.current(null);
   }
 
   const pickedPeople = facets.filter(({ kind }) => kind === "person");
-  const suggestionsToShow: SearchFacet[] = [...suggestions.filter(({ kind }) => kind !== "person" || text.trim()),
-    ...[...new Set(worldwide.map(({ name }) => name))].filter((name) => !suggestions.some(({ kind, label }) => kind === "place" && label === name))
-      .map((label) => ({ kind: "place" as const, label }))];
+  const suggestionsToShow = suggestions.filter(({ kind }) => kind !== "person" || text.trim());
   const expanded = Boolean(showSuggestions && text.trim() && suggestionsToShow.length && !showMap && facets.length < 12);
   const listId = panel + "-suggestions";
   const selected = activeSuggestion < suggestionsToShow.length ? activeSuggestion : -1;
@@ -153,13 +141,6 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
 
   function add(facet: SearchFacet) {
     setActiveSuggestion(-1);
-    if (facet.kind === "place" && onBrowse) {
-      const result = worldwide.find(({ name }) => name === facet.label);
-      onBrowse(result ? { name: result.name, point: placePoint(result.location) }
-        : { name: facet.label });
-      setText(""); setArea(undefined); setDescription(undefined); setSuggestions([]);
-      return;
-    }
     if (facets.length >= 12) return;
     setFacets([...facets, facet]); setText(""); setDescription(undefined); setSuggestions([]);
     input.current?.focus({ preventScroll: true });
@@ -192,7 +173,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
           <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded}
             aria-controls={expanded ? listId : undefined} aria-activedescendant={expanded && selected >= 0 ? `${listId}-${selected}` : undefined}
             autoComplete="off" aria-label="Search photos" maxLength={160} value={text}
-            placeholder={shared ? "People or tags" : "People, tags, places…"}
+            placeholder={placeholder??(shared ? "People or tags" : "People, tags, places…")}
             onChange={(event) => { setText(event.target.value); setDescription(undefined); setSuggestions([]); setShowSuggestions(true); setActiveSuggestion(-1); }}
             onKeyDown={(event) => {
               if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestionsToShow.length && !showMap && facets.length < 12) {
@@ -208,15 +189,15 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
                 }
                 const exact = suggestionsToShow.find(({ kind, label }) => kind === "place" &&
                   label.toLocaleLowerCase() === text.trim().toLocaleLowerCase());
-                if (exact && onBrowse) add(exact);
+                if (exact) add(exact);
                 setShowSuggestions(false);
               }
             }} onFocus={() => setShowSuggestions(true)} />
           {expanded && <ul id={listId} role="listbox" className="photo-search-suggestions" aria-label="Search suggestions">
-            {suggestionsToShow.map((facet, index) => <li role="presentation" key={`${facet.kind}:${facet.personKey ?? facet.label}`}>
+            {suggestionsToShow.map((facet, index) => <li role="presentation" key={`${facet.kind}:${facet.personKey ?? facet.placeId ?? facet.label}`}>
               <button type="button" tabIndex={-1} id={`${listId}-${index}`} role="option" aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()} onClick={() => add(facet)}>
-                <small>{names[facet.kind]}</small> {facet.label}{facet.kind === "place" && worldwide.some(({ name }) => name === facet.label) && <small>Google Maps</small>}
+                <small>{names[facet.kind]}</small> {facet.label}
               </button>
             </li>)}
           </ul>}
@@ -256,7 +237,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
           {me && <button type="button" className="quiet" aria-label="Remove Me filter" onClick={() => {
             setMe(false); input.current?.focus({ preventScroll: true });
           }}>Me<X size={14} aria-hidden="true" /></button>}
-          {facets.map((facet) => <button type="button" className="quiet" key={`${facet.kind}:${facet.personKey ?? facet.label}`}
+          {facets.map((facet) => <button type="button" className="quiet" key={`${facet.kind}:${facet.personKey ?? facet.placeId ?? facet.label}`}
             aria-label={`Remove ${names[facet.kind].toLowerCase()} ${facet.label}`} onClick={() => {
               setFacets(facets.filter((value) => value !== facet)); input.current?.focus({ preventScroll: true });
             }}>{facet.label}<X size={14} aria-hidden="true" /></button>)}

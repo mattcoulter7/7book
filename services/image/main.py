@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -34,6 +35,29 @@ FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "HEIF
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 encoder_lock = Lock()
 text_encoding_slot = BoundedSemaphore(1)
+place_lookup_slots = BoundedSemaphore(2)
+place_lookup_pool = ProcessPoolExecutor(max_workers=2)
+
+
+class PlaceLookup(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    name: str | None = Field(default=None, max_length=100)
+    address: str | None = Field(default=None, max_length=250)
+    radius: float = Field(default=75, ge=10, le=200)
+
+
+@app.post("/place-lookup")
+def place_lookup(request: PlaceLookup):
+    if not place_lookup_slots.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Place lookup busy")
+    try:
+        from .place_index import lookup_places
+        return place_lookup_pool.submit(lookup_places, request.latitude, request.longitude, None, request.name, request.address, request.radius).result(timeout=8)
+    except (TimeoutError, OSError, ImportError) as error:
+        raise HTTPException(status_code=503, detail="Regional places unavailable") from error
+    finally:
+        place_lookup_slots.release()
 
 
 class CropRectangle(BaseModel):
@@ -136,6 +160,7 @@ def extract_metadata(path, image):
     gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
     raw = {}
     for name, tag in (("DateTimeOriginal", 36867), ("OffsetTimeOriginal", 36881), ("SubSecTimeOriginal", 37521),
+                      ("BodySerialNumber", 42033),
                       ("CreateDate", 36868), ("OffsetTimeDigitized", 36882)):
         value = tags.get(tag, exif.get(tag))
         if value is not None:

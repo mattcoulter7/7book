@@ -16,6 +16,7 @@ export type Story = {
   places?: { latitude: number; longitude: number; name: string | null; photos: number }[];
   destinations?: { name: string | null; photos: number; googlePlaceId?: string | null }[];
   googlePlaceId?: string | null;
+  placeAttribution?: string;
 };
 export type SceneText = { x: number; y: number; size: number; text: string; font: "title" | "body"; color?: string; bounds?: Rect; mapDetail?: boolean };
 export type SceneFrame = Rect & { asset: string; crop: Rect; width: number; height: number; ppi: number; alt: string };

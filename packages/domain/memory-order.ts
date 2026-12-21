@@ -5,6 +5,7 @@ import type { Tx } from "@7book/db";
 import { bookVenueRelations } from "./memory-venues";
 import { venueIdentity, venuePairKey } from "@7book/clustering/venue";
 import { sharedCountry } from "@7book/book/country-region";
+import { effectivePhotoPlacement } from "./place-day";
 
 export const memoryOrder = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("date") }),
@@ -21,6 +22,7 @@ export type MemoryPosition = {
   place_regions?: string[];
   google_place_id?: string | null;
   place_identity?: string | null;
+  place_id?: string | null;
 };
 type Evidence = ReturnType<typeof normalizeMetadata>;
 export type PlaceEvidence = Evidence & { calendarPlace?: { name: string; point: Place | null; regions: string[] } };
@@ -81,7 +83,8 @@ export function placeEvidence(photo: PlaceEvidence) {
 }
 
 export async function memoryEvidence(tx: Tx, project: string, memory?: string, trip?: string, independent = false, excludingAsset?: string) {
-  const { rows } = await tx.query<{ memory: string; raw: RawMetadata | null; overrides: RawMetadata }>(`SELECT ma.memory,md.raw,pa.overrides
+  const { rows: [book] } = await tx.query<{ owner: string; pipeline_version: number }>("SELECT owner,pipeline_version FROM project WHERE id=$1", [project]);
+  const { rows } = await tx.query<{ asset: string; memory: string; raw: RawMetadata | null; overrides: RawMetadata }>(`SELECT ma.asset,ma.memory,md.raw,pa.overrides
     FROM memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
     JOIN memory assigned ON assigned.id=ma.memory
     JOIN asset a ON a.id=ma.asset AND a.owner=pa.owner AND a.deleted_at IS NULL AND a.state='ready'
@@ -89,6 +92,18 @@ export async function memoryEvidence(tx: Tx, project: string, memory?: string, t
     WHERE ma.project=$1 AND NOT ma.excluded AND ($2::uuid IS NULL OR ma.memory=$2)
       AND ($3::uuid IS NULL OR assigned.trip=$3) AND ma.asset IS DISTINCT FROM $4::uuid
     ORDER BY ma.asset`, [project, memory ?? null, trip ?? null, excludingAsset ?? null]);
+  if (book?.pipeline_version === 2) {
+    const effective = new Map((await effectivePhotoPlacement(tx, book.owner, project, rows.map(({ asset }) => asset))).map((row) => [row.asset, row]));
+    return Map.groupBy(rows.flatMap(({ asset, memory, raw }) => {
+      const placement = effective.get(asset);
+      if (!placement || independent && placement.mode !== "manual") return [];
+      const meta = normalizeMetadata({ ...raw, "7book:Corrections": {} });
+      const venue = placement.latitude != null && placement.longitude != null ? { latitude: placement.latitude, longitude: placement.longitude } : null;
+      return [{ ...meta, memory, localDate: placement.local_day, localDateTime: placement.local_time, instant: placement.instant,
+        dateConflict: false, placeConflict: false, label: placement.label, placeIdentity: placement.place_id, googlePlaceId: placement.google_place_id,
+        place: venue, venuePoint: venue, calendarPlace: undefined } satisfies PlaceEvidence & { memory: string }];
+    }), (row) => row.memory);
+  }
   const grouped = Map.groupBy(rows.filter(({ raw, overrides }) => !independent || independentLocation(raw ?? {}, overrides)).map(({ memory, raw, overrides }): PlaceEvidence & { memory: string } =>
     ({ memory, ...normalizeMetadata(raw ?? {}, overrides) })), (row) => row.memory);
   if (independent) return grouped;
@@ -173,6 +188,15 @@ export function primaryTripRegion(evidence: PlaceEvidence[], representative: { r
 }
 
 export function summarizeMemory(memory: MemoryPosition, evidence: PlaceEvidence[]) {
+  if (memory.place_id) {
+    const place = point(memory.latitude, memory.longitude, true);
+    const day = memory.start_date;
+    const time = evidence.flatMap((photo) => photo.localDate === day && photo.localDateTime ? [photo.localDateTime] : []).sort()[0] ?? null;
+    const googlePlaceId = memory.google_place_id ?? null;
+    return { day, end: day, time, place, googlePlaceId, venuePoint: place, inferred: false, location: memory.location, nearbyLocation: null,
+      places: place ? [{ ...place, name: memory.location || null, photos: evidence.length, regions: memory.place_regions ?? [] }] : [],
+      destinations: [{ name: memory.location || null, googlePlaceId, photos: evidence.length }] };
+  }
   const dates = evidence.filter(({ localDate, dateConflict }) => localDate && !dateConflict);
   const observedDays = dates.flatMap(({ localDate }) => localDate ?? []).sort();
   const day = memory.date_confirmed ? memory.start_date ?? memory.end_date : observedDays[0] ?? memory.start_date ?? memory.end_date;
@@ -220,7 +244,7 @@ export function orderMemories<T extends MemoryPosition>(memories: T[], evidence:
     }
     const byPosition = a.memory.position - b.memory.position;
     return (order.kind === "manual" ? byPosition || nullable(a.memory.start_date, b.memory.start_date)
-      : nullable(a.day, b.day) || nullable(a.time, b.time) || byPosition) || a.memory.id.localeCompare(b.memory.id);
+      : nullable(a.day, b.day) || nullable(a.time, b.time) || (a.memory.place_id && b.memory.place_id ? 0 : byPosition)) || a.memory.id.localeCompare(b.memory.id);
   });
   const trips = Map.groupBy(ordered.filter(({ memory }) => memory.trip), ({ memory }) => memory.trip!);
   const details = new Map([...trips].map(([id, summaries]) => {

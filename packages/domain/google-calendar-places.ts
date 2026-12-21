@@ -5,19 +5,22 @@ import { distanceKm } from "@7book/clustering";
 import { pool } from "@7book/db";
 import { readBlob } from "@7book/storage";
 import { calendarCandidates, calendarWindow, corroborateCalendarPlace, expectedScene, sameVenue } from "./calendar-place-evidence";
-import { calendarEvents, googleCalendarEnabled, type CalendarConnection } from "./google-calendar";
+import { calendarEvents, calendarEventsForDay, googleCalendarEnabled, calendarRetired, type CalendarConnection } from "./google-calendar";
 import { hosted } from "./credits";
 import { searchPhotoPlaces } from "./photo-place";
 import { personalPlaceRadiusMeters } from "./personal-places";
 
-type Ticket = CalendarConnection & { asset: string; lease: string; raw: RawMetadata; image: string; sign: string | null };
+type Ticket = CalendarConnection & { asset: string; lease: string; raw: RawMetadata; image: string; sign: string | null; shared: boolean };
 type Outcome = { state: "matched" | "suggested"; name: string; point: Place | null; regions: string[]; source?: "personal" | "geoapify" } | null;
 
 async function activeTicket(ticket: Ticket) {
+  if (await calendarRetired()) return false;
   const result = await pool.query(`SELECT 1 FROM google_calendar_photo_place work
     JOIN google_calendar_connection c ON c.id=work.connection AND NOT c.needs_reconnect
     JOIN asset a ON a.id=work.asset AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
-    WHERE work.asset=$1 AND work.lease=$2 AND NOT EXISTS(
+    WHERE work.asset=$1 AND work.lease=$2 AND (NOT EXISTS(SELECT 1 FROM place_resolution_input i WHERE i.asset=work.asset)
+      OR EXISTS(SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project WHERE pa.asset=work.asset AND pa.included
+        AND p.pipeline_version=1 AND NOT p.library_import AND p.archived_at IS NULL)) AND NOT EXISTS(
       SELECT 1 FROM account_data_request WHERE owner=work.owner AND kind='close' AND state='requested')`, [ticket.asset, ticket.lease]);
   return Boolean(result.rowCount);
 }
@@ -25,7 +28,7 @@ async function activeTicket(ticket: Ticket) {
 async function claim() {
   const { rows: [ticket] } = await pool.query<Ticket>(`WITH candidate AS (
     SELECT a.id AS asset,c.owner,c.id AS connection,c.refresh_secret,m.raw,d.storage_key AS image,
-      vision.result->>'venueText' AS sign
+      vision.result->>'venueText' AS sign,EXISTS(SELECT 1 FROM place_resolution_input i WHERE i.asset=a.id) AS shared
     FROM google_calendar_connection c JOIN app_profile actor ON actor.id=c.owner AND actor.enabled AND actor.onboarded
     JOIN asset a ON a.owner=c.owner AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND a.state='ready'
     JOIN asset_metadata m ON m.asset=a.id
@@ -34,6 +37,9 @@ async function claim() {
     LEFT JOIN LATERAL (SELECT result FROM asset_analysis WHERE asset=a.id AND input_checksum=d.checksum AND result ? 'venueText'
       ORDER BY created_at DESC LIMIT 1) vision ON true
     WHERE NOT c.needs_reconnect AND (prior.asset IS NULL OR prior.state='checking' AND prior.checked_at<now()-interval '5 minutes')
+    AND (NOT EXISTS(SELECT 1 FROM place_resolution_input i WHERE i.asset=a.id)
+      OR EXISTS(SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project WHERE pa.asset=a.id AND pa.included
+        AND p.pipeline_version=1 AND NOT p.library_import AND p.archived_at IS NULL))
     AND NOT EXISTS (SELECT 1 FROM account_data_request r WHERE r.owner=c.owner AND r.kind='close' AND r.state='requested')
     ORDER BY a.created_at DESC,a.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED
   ), reserved AS (
@@ -63,7 +69,9 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
   const window = calendarWindow(photo);
   if (!window) return null;
   if (!await activeTicket(ticket)) return null;
-  const events = calendarCandidates(await calendarEvents(ticket, window.from, window.to, signal, () => activeTicket(ticket)), window, photo.localDateTime);
+  const found = ticket.shared && photo.localDate ? await calendarEventsForDay(ticket, photo.localDate, signal)
+    : await calendarEvents(ticket, window.from, window.to, signal, () => activeTicket(ticket));
+  const events = calendarCandidates(found, window, photo.localDateTime);
   const signed = events.find((event) => ticket.sign && sameVenue(event.location.split(",")[0], ticket.sign));
   const inside = events.filter((event) => event.inside);
   const chosen = signed ?? (inside.length === 1 ? inside[0] : events.length === 1 ? events[0] : undefined);
@@ -97,7 +105,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
 }
 
 export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
-  if (!googleCalendarEnabled() || signal?.aborted) return;
+  if (!googleCalendarEnabled() || signal?.aborted || await calendarRetired()) return;
   const ticket = await claim();
   if (!ticket) return;
   const revoked = new AbortController();
@@ -109,11 +117,17 @@ export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
   try { result = await matchCalendarPhoto(ticket, combined); }
   catch (error) { if (combined.aborted) return; throw error; }
   finally { clearInterval(watch); }
-  if (combined.aborted) return;
+  if (combined.aborted || await calendarRetired()) return;
   await pool.query(`UPDATE google_calendar_photo_place SET lease=NULL,checked_at=now(),
       state=$4,name=$5,latitude=$6,longitude=$7,regions=$8,lookup_source=$10
-      WHERE asset=$1 AND connection=$2 AND lease=$3 AND NOT EXISTS(
-        SELECT 1 FROM account_data_request WHERE owner=$9 AND kind='close' AND state='requested')`,
+      WHERE asset=$1 AND connection=$2 AND lease=$3 AND EXISTS(
+        SELECT 1 FROM google_calendar_connection WHERE id=$2 AND owner=$9 AND NOT needs_reconnect)
+      AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key='v21_calendar_file_only' AND value='true'::jsonb)
+      AND EXISTS(SELECT 1 FROM asset WHERE id=$1 AND owner=$9 AND deleted_at IS NULL AND processing_canceled_at IS NULL)
+      AND (NOT EXISTS(SELECT 1 FROM place_resolution_input i WHERE i.asset=$1)
+        OR EXISTS(SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project WHERE pa.asset=$1 AND pa.included
+          AND p.pipeline_version=1 AND NOT p.library_import AND p.archived_at IS NULL))
+      AND NOT EXISTS(SELECT 1 FROM account_data_request WHERE owner=$9 AND kind='close' AND state='requested')`,
     [ticket.asset, ticket.connection, ticket.lease, result?.state ?? "none", result?.name ?? null,
       result?.point?.latitude ?? null, result?.point?.longitude ?? null, JSON.stringify(result?.regions ?? []), ticket.owner, result?.source ?? null]);
 }

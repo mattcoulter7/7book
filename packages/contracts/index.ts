@@ -24,7 +24,8 @@ export const timezone = z.string().max(100).transform((value, ctx) => {
     return z.NEVER;
   }
 });
-export const projectInput = z.object({ title: bounded(100).refine(Boolean), requestKey: id.optional() });
+export const bookTitle = bounded(100).refine(Boolean, "Choose a book title.").refine((value) => Array.from(value).length <= 200, "Choose a shorter book title.");
+export const projectInput = z.object({ title: bookTitle, requestKey: id.optional() });
 export const profileInput = z.object({ displayName: bounded(80).refine(Boolean) });
 export const memoryInput = z.object({
   revision,
@@ -32,6 +33,7 @@ export const memoryInput = z.object({
   description: bounded(600).optional(),
   location: bounded(100).optional(),
   googlePlaceId: z.string().min(1).max(512).nullable().optional(),
+  canonicalPlaceId: id.optional(),
   placeDetails: savedPlace.optional(),
   locationConfirmed: z.boolean().optional(),
   applyPlaceToPhotos: z.boolean().optional(),

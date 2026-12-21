@@ -57,13 +57,22 @@
   font-size: .65rem;
   font-weight: 700;
 }
+.memory-scrubber-track {
+  position: relative;
+  container-type: size;
+  width: 28px;
+  height: 100%;
+}
 .memory-scrubber input {
-  writing-mode: vertical-lr;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(90deg);
   direction: ltr;
   accent-color: var(--ink);
   cursor: ns-resize;
-  width: 28px;
-  height: 100%;
+  width: 100cqh;
+  height: 28px;
   margin: 0;
   padding: 0;
 }

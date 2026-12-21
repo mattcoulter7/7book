@@ -6,6 +6,7 @@ export const photoAccept = ".jpg,.jpeg,.png,.webp,.heic,.heif";
 export const uploadLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 export const photoPageSize = 24;
 export const galleryPhotoLimit = 20_000;
+export const galleryPageSize = 600;
 export const photoFilters = ["all", "processing", "unassigned", "ready", "failed"] as const;
 export type PhotoFilter = typeof photoFilters[number];
 
@@ -15,6 +16,7 @@ export function hasPhotoExtension(name: string) {
 }
 
 export type BookPhotos = {
+  context?: import("./takeout").ContextOverview;
   total: number;
   ready: number;
   queued: number;

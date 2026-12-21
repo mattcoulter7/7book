@@ -163,12 +163,12 @@ try {
   const victimPhoto = `${origin}/api${projectPath}/shared-photo/${fixture.assets[525]}`;
   assert.equal((await guest.request.get(sharedPhoto)).status(), 404);
   await page.goto(origin + projectPath);
-  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await page.getByRole("button", { name: "Manage access", exact: true }).click();
   await page.getByRole("combobox", { name: "Find someone" }).fill("unknown@example.test");
   await page.getByText(/No unique match/).waitFor();
   await page.getByRole("combobox", { name: "Find someone" }).fill(email.toUpperCase());
   await page.getByRole("option", { name: "Fixture viewer", exact: true }).click();
-  await page.getByRole("button", { name: "Share book" }).click();
+  await page.getByRole("button", { name: "Invite to book" }).click();
   await page.getByText("Access updated.", { exact: true }).waitFor();
   await page.screenshot({ path: `${evidence}/share-desktop.png` });
   assert.equal((await guest.request.get(sharedPhoto)).status(), 200);

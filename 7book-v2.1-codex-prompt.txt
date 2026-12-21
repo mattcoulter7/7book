@@ -1,0 +1,15 @@
+Implement 7book v2.1 as an incremental upgrade to the current v2 checkout.
+
+Read 7book-v2.1-implementation-plan.md in full. Follow the repository's applicable AGENTS.md and UX standards. Inspect the actual checkout, pending changes, existing v2 plan and docs/7book-v2-progress.md if available. Treat v2.1 as the specification for the Takeout changes only. Preserve unrelated work, current migrations, prior progress and existing user data.
+
+If you are already carrying out the original v2 task, continue it from its current checkpoint. Skip further development of live Google Calendar sync. V2.1 supersedes that requirement with local ICS imports. Preserve an existing connection until the replacement is verified for cutover. If you are starting a separate v2.1 task, work only on the incremental scope below. Do not restart v2, repeat its migration or replace its progress file.
+
+Create or resume docs/7book-v2.1-progress.md. Track work items 21-01 through 21-07, including each exit test, implementation locations, commands, results, open dependencies and next action. Identify work already present and validate it before extending it. If a required v2 interface is still in progress, continue independent v2.1 work. Use the existing placement command, resolver, worker, place-day membership and book interfaces. Avoid parallel implementations. Do not have two sessions edit the same files concurrently.
+
+Implement the full v2.1 plan in dependency order. Start with a photo-only v2 baseline. Support mixed and context-only Google Takeout imports, direct Timeline files, exported Calendar events, reservations and the specified map/list sources. Enforce consent and source isolation. Join ambiguous fragments before ranking places. Deduplicate related observations. Reassess affected photos on source changes without overriding manual decisions. Preserve the current UX, sharing permissions, approved processing and frozen exports.
+
+Prove the market and branch example with each clue individually and in combination. Test both import orders, cancelled bookings, wrong devices, stale workers, context removal, photo-only parity and live Calendar retirement without breaking Drive or Photos access. Run the actual repository checks, browser tests and a representative ingestion through export. Fix failures and rerun checks. Keep unsupported export shapes and unmeasured accuracy explicit.
+
+Proceed beyond planning and each intermediate milestone. If interrupted, record the current state and exact next step, then resume from the first unverified dependency. Never weaken tests or mark blocked steps complete. Use isolated and authorised data. Rehearse migration, rollback and cutover without deploying to production, revoking live credentials or incurring unapproved charges.
+
+Before finishing, audit the final diff against the seven v2.1 work items. Report what was reused, what changed, verification evidence, remaining dependencies and any pending live rollout separately. Begin implementation now.

@@ -6,12 +6,15 @@ import type { SearchArea, SearchBoundary } from "@7book/contracts/photo-search";
 import type { SavedPlace } from "@7book/contracts/saved-place";
 import { placePoint as resultPoint, searchWorldwidePlaces, type GooglePlace, type openGooglePlaceMap } from "./google-place-map";
 
-type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; fromReference?: boolean; resolvePin?: Point; placeDetails?: SavedPlace };
+type PlaceValue = { placeLabel: string; latitude?: number; longitude?: number; googlePlaceId?: string | null; canonicalPlaceId?: string; fromReference?: boolean; resolvePin?: Point; placeDetails?: SavedPlace };
 type Point = { latitude: number; longitude: number };
 type MapHandle = Awaited<ReturnType<typeof openGooglePlaceMap>>;
+type DirectoryPlace = { source: "directory"; canonicalPlaceId: string; name: string; point: Point | null; address?: string; distanceMeters?: number };
+type PickerResult = GooglePlace | DirectoryPlace;
 
-export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea, focusSearch, initialQuery }: {
+export function PlacePicker({ initial, centre, savedVenue, purpose, save, useArea, focusSearch, initialQuery, canonical }: {
   initialQuery?: string; initial?: PlaceValue; centre?: Point; focusSearch?: boolean; savedVenue?: { point: Point | null; label: string };
+  canonical?: boolean;
 } & ({ purpose?: "distance"; save: (value: PlaceValue) => void; useArea?: never }
   | { purpose: "area"; useArea: (label: string, area: SearchArea) => void; save?: never })) {
   const [chosen, setChosen] = useState<Point | null>(savedVenue?.point ?? existingPoint(initial));
@@ -20,9 +23,10 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const [placeDetails, setPlaceDetails] = useState(initial?.placeDetails);
   const [address, setAddress] = useState("");
   const [placeId, setPlaceId] = useState(initial?.googlePlaceId ?? null);
+  const [canonicalId, setCanonicalId] = useState(initial?.canonicalPlaceId);
   const [credit, setCredit] = useState<GooglePlace["attributions"]>([]);
   const [query, setQuery] = useState(initialQuery ?? "");
-  const [results, setResults] = useState<GooglePlace[]>([]);
+  const [results, setResults] = useState<PickerResult[]>([]);
   const [highlight, setHighlight] = useState(-1);
   const [issue, setIssue] = useState("");
   const [searchStatus, setSearchStatus] = useState("");
@@ -43,6 +47,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   const list = useId();
 
   async function namePin(position: Point) {
+    setCanonicalId(undefined);
     const request = ++coordinates.current;
     setLookingUp(true);
     // Keep provider labels in the map session. Persist an independently resolved
@@ -118,7 +123,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   useEffect(() => { if (ready) map.current?.mark(chosen); }, [chosen, ready]);
   useEffect(() => { if ((ready || independent) && focusSearch) searchInput.current?.focus({ preventScroll: true }); }, [ready, independent, focusSearch]);
 
-  function select(item: GooglePlace) {
+  function select(item: PickerResult) {
     fromReference.current = false;
     ++search.current;
     ++coordinates.current;
@@ -126,6 +131,21 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
     setResults([]);
     setHighlight(-1);
     setSearchStatus("");
+    if (item.source === "directory") {
+      setCanonicalId(item.canonicalPlaceId);
+      setPlaceId(null);
+      setLabel(item.name);
+      setAddress(item.name + " · Your places");
+      setPlaceDetails(undefined);
+      setChosen(item.point);
+      setPlacePoint(item.point);
+      setBoundary(undefined);
+      setCredit([]);
+      setQuery("");
+      map.current?.mark(item.point);
+      return;
+    }
+    setCanonicalId(undefined);
     setAddress([item.name, item.source === "personal" ? "Your places" : item.source === "geoapify" ? "Geoapify" : null, item.distanceMeters !== undefined ? `${Math.round(item.distanceMeters)} m from pin` : null, item.address].filter(Boolean).join(" · "));
     setPlaceId(item.id ?? null);
     setPlaceDetails(undefined);
@@ -163,13 +183,20 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }
 
   async function find(chooseFirst = false) {
-    if (query.trim().length < 2 || !map.current && !independent) return;
+    if (query.trim().length < 2 || !map.current && !independent && !canonical) return;
     if (chooseFirst) window.clearTimeout(searchTimer.current);
     const request = ++search.current;
     setSearchStatus("Finding places…");
     try {
       const near = purpose === "area" ? undefined : chosen ?? (existingPoint(initial) ? start.current ?? undefined : undefined);
-      const found = map.current ? await map.current.find(query.trim(), near) : await searchWorldwidePlaces(null, query.trim(), near);
+      const [publicMatches, directory] = await Promise.all([
+        (map.current ? map.current.find(query.trim(), near) : independent ? searchWorldwidePlaces(null, query.trim(), near) : Promise.resolve([])).catch(() => []),
+        canonical ? fetch("/api/library?" + new URLSearchParams({ directory: "1", q: query.trim() }), { cache: "no-store" })
+          .then((response) => response.ok ? response.json() : { places: [] }).catch(() => ({ places: [] })) : Promise.resolve({ places: [] }),
+      ]);
+      const saved: DirectoryPlace[] = directory.places.filter((place: { id: string }) => /^[0-9a-f-]{36}$/iu.test(place.id))
+        .map((place: { id: string; name: string; point: Point | null }) => ({ source: "directory", canonicalPlaceId: place.id, name: place.name, point: place.point }));
+      const found: PickerResult[] = [...saved, ...publicMatches.filter((match) => !saved.some((place) => place.name === match.name && match.source === "personal"))];
       if (request !== search.current) return;
       if (chooseFirst && found.length) select(found[0]);
       else {
@@ -183,19 +210,19 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
   }
 
   useEffect(() => {
-    if ((!ready && !independent) || query.trim().length < 3) return;
+    if ((!ready && !independent && !canonical) || query.trim().length < 3) return;
     const timeout = window.setTimeout(() => void find(), 450);
     searchTimer.current = timeout;
     return () => window.clearTimeout(timeout);
-  }, [query, ready, independent]);
+  }, [query, ready, independent, canonical]);
 
   return <div className="place-picker">
-    <small>{independent ? "Geoapify receives place searches and coordinates used for lookups." : "Google Maps receives the places and map locations you look up here."}</small>
+    {(independent || ready) && <small>{independent ? "Geoapify receives place searches and coordinates used for lookups." : "Google Maps receives the places and map locations you look up here."}</small>}
     <div className="place-combobox">
       <label>Find a place<input ref={searchInput} type="search" role="combobox" aria-autocomplete="list"
         aria-expanded={!!results.length} aria-controls={results.length ? list : undefined}
         aria-activedescendant={highlight >= 0 && results.length ? list + "-" + highlight : undefined}
-        value={query} disabled={!ready && !independent} maxLength={120} placeholder="Venue, landmark or address"
+        value={query} disabled={!ready && !independent && !canonical} maxLength={120} placeholder="Venue, landmark or address"
         onChange={(event) => {
           search.current++; setQuery(event.target.value); setResults([]); setHighlight(-1); setSearchStatus("");
         }} onKeyDown={(event) => {
@@ -216,15 +243,19 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         <ul id={list} role="listbox" aria-label="Matching places">{results.map((item, index) =>
           <li key={item.name + "-" + index} id={list + "-" + index} role="option" aria-selected={index === highlight}
             onPointerDown={(event) => event.preventDefault()} onClick={() => select(item)}>
-            <strong>{item.name}</strong>{item.source && <small>{item.source === "personal" ? "Your places" : "Geoapify"}{item.distanceMeters !== undefined && ` · ${Math.round(item.distanceMeters)} m from pin`}</small>}{item.address && <small>{item.address}</small>}
+            <strong>{item.name}</strong>{item.source && <small>{item.source === "personal" || item.source === "directory" ? "Your places" : "Geoapify"}{item.distanceMeters !== undefined && ` · ${Math.round(item.distanceMeters)} m from pin`}</small>}{item.address && <small>{item.address}</small>}
           </li>)}</ul>
-        {independent ? results.some((item) => item.source === "geoapify") && <GeoapifyAttribution /> : <small translate="no">Google Maps</small>}
+        {results.some((item) => item.source === "geoapify") && <GeoapifyAttribution />}
+        {results.some((item) => !item.source) && <small translate="no">Google Maps</small>}
       </div>}
     </div>
     {searchStatus && <small role="status">{searchStatus}</small>}
-    <div ref={container} className="interactive-map" hidden={!!issue} aria-busy={!ready && !issue}
-      aria-label="Google Maps. Click to place a pin or search by name." />
-    {issue ? <p role="status">{purpose ? "The map is unavailable." : issue}</p> : <small>
+    <div className="place-map-container" hidden={!!issue}>
+      <div ref={container} className="interactive-map" aria-busy={!ready && !issue}
+        aria-label="Google Maps. Click to place a pin or search by name." />
+      {!ready && !issue && <p role="status" className="place-map-loading">Opening map…</p>}
+    </div>
+    {issue ? <p role="status">{purpose ? "The map is unavailable." : issue}</p> : ready && <small>
       <span translate="no">Google Maps</span> · <a href="/legal/privacy">Privacy</a> · <a href="/legal/terms">Terms</a>
     </small>}
     {lookingUp && <small role="status">Finding this place…</small>}
@@ -233,7 +264,7 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
       {providerURI?.startsWith("https://") ? <a href={providerURI} target="_blank" rel="noreferrer">{provider}</a> : provider}
     </small>)}
     {!purpose && (!address || !placeId && !label && !lookingUp) && <label>Place name<input value={label} maxLength={100}
-      onChange={(event) => setLabel(event.target.value)} placeholder="Name this place" /></label>}
+      onChange={(event) => { setCanonicalId(undefined); setLabel(event.target.value); }} placeholder="Name this place" /></label>}
     {purpose === "area" ? <div className="photo-actions">
       {placePoint && !boundary && <label>Distance in kilometres<input type="number" min={0.1} max={1000} step="any" value={radius}
         onChange={(event) => setRadius(event.target.valueAsNumber)} /></label>}
@@ -244,8 +275,8 @@ export function PlacePicker({ initial, centre, savedVenue, purpose, save, useAre
         if (area) useArea("Visible map", { ...area.center, radius: 5, boundary: { bounds: area.bounds } });
       }}>Search the visible map</button>}
     </div> : <div className="photo-actions">
-      <button type="button" disabled={lookingUp || (purpose ? !placePoint : !placePoint && !placeId && !label.trim())}
-        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, placeDetails, fromReference: fromReference.current,
+      <button type="button" disabled={lookingUp || (purpose ? !placePoint : canonical ? !canonicalId && !placeId && !label.trim() : !placePoint && !placeId && !label.trim())}
+        onClick={() => save({ placeLabel: label.trim(), ...placePoint, googlePlaceId: placeId, canonicalPlaceId: canonicalId, placeDetails, fromReference: fromReference.current,
           resolvePin: !purpose && initial && !initial.placeLabel && !initial.googlePlaceId && !initial.fromReference && chosen
             && initial.latitude === chosen.latitude && initial.longitude === chosen.longitude ? chosen : undefined })}>{purpose ? "Sort by distance" : "Use this place"}</button>
       {!purpose && (initial?.placeLabel || initial?.googlePlaceId || existingPoint(initial)) && <button type="button" className="quiet"

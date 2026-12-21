@@ -3,10 +3,12 @@ import { FileStore } from "@tus/file-store";
 import { Server } from "@tus/server";
 import { BookError, id } from "@7book/contracts";
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, uploadLifetimeMs } from "@7book/contracts/photos";
+import { standaloneContextProduct, maxContextBytes, maxSmallContextBytes, type ContextScope } from "@7book/contracts/takeout";
 import { pool } from "@7book/db";
 import { origin, requireAccount, requireOrigin } from "@7book/domain/auth";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "@7book/domain/photo-ingestion";
 import { storagePath } from "@7book/storage";
+import { expediteContextUpload, registerContextTransfer } from "@7book/domain/account-context-import";
 
 export const runtime = "nodejs";
 
@@ -33,16 +35,35 @@ function uploadServer() {
       const { owner, project } = requests.get(request)!;
       const batch = id.safeParse(upload.metadata?.batch);
       const name = upload.metadata?.name?.replace(/[/\\\p{Cc}]/gu, "").trim() ?? "";
-      if (!batch.success || !upload.size || !(hasPhotoExtension(name) || isPhotoArchive(name)) || Array.from(name).length > 255) {
+      if (project === "context") {
+        if (!batch.success || !upload.size) throw new BookError("CONTEXT_FILE", "Choose a place-details file.", 400);
+        await registerContextTransfer(owner, batch.data, upload.id, name, upload.size);
+        return { metadata: { name } };
+      }
+      // Uppy serialises every allowlisted missing metadata value as "undefined".
+      const scope = upload.metadata?.contextScope === "undefined" ? undefined : upload.metadata?.contextScope;
+      const targetValue = upload.metadata?.contextTarget === "undefined" ? undefined : upload.metadata?.contextTarget;
+      const target = targetValue ? id.safeParse(targetValue) : null;
+      const intentValue = upload.metadata?.bookIntent === "undefined" ? undefined : upload.metadata?.bookIntent;
+      const intent = intentValue ? id.parse(intentValue) : undefined;
+      const expectedValue = upload.metadata?.expectedFiles;
+      const expectedFiles = expectedValue && expectedValue !== "undefined" ? Number(expectedValue) : undefined;
+      if (expectedFiles !== undefined && (!Number.isInteger(expectedFiles) || expectedFiles < 1 || expectedFiles > 50000)) throw new BookError("INVALID_UPLOAD", "Choose a smaller group of files.", 400);
+      if (scope && !["book", "batch", "library"].includes(scope) || target && !target.success) throw new BookError("CONTEXT_SCOPE", "Choose where to use your context files.", 400);
+      const context = scope === "book" || scope === "batch" || scope === "library" ? { scope: scope as ContextScope, target: target?.success ? target.data : null, activity: upload.metadata?.contextActivity === "1" } : undefined;
+      const product = context && standaloneContextProduct(name);
+      if (!batch.success || !upload.size || !(hasPhotoExtension(name) || isPhotoArchive(name) || product) || Array.from(name).length > 255) {
         throw new BookError("INVALID_PHOTO", "Choose a photo file or ZIP archive.", 400);
       }
-      if (!isPhotoArchive(name) && upload.size > maxPhotoBytes) throw new BookError("PHOTO_TOO_LARGE", "Photos can be up to 100 MiB.", 413);
+      const limit = product ? product === "timeline" ? maxContextBytes : maxSmallContextBytes : maxPhotoBytes;
+      if (!isPhotoArchive(name) && upload.size > limit) throw new BookError("PHOTO_TOO_LARGE", product ? "This context file is too large." : "Photos can be up to 100 MiB.", 413);
       await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size,
-        relative: upload.metadata?.relativePath ?? undefined, device: true });
+        relative: upload.metadata?.relativePath ?? undefined, device: true, context, bookIntent: intent, expectedFiles });
       return { metadata: { name } };
     },
-    async onUploadFinish(_request, upload) {
-      await expeditePhotoUpload(upload.id).catch(() => console.warn("Photo completion will be reconciled by the worker"));
+    async onUploadFinish(request, upload) {
+      const expedite = requests.get(request)?.project === "context" ? expediteContextUpload : expeditePhotoUpload;
+      await expedite(upload.id).catch(() => console.warn("Transfer completion will be reconciled by the worker"));
       return {};
     },
     onResponseError(_request, error) {
@@ -65,12 +86,14 @@ async function handle(request: Request, { params }: Context) {
     const { project, upload = [] } = await params;
     const creation = request.method === "POST";
     const options = request.method === "OPTIONS";
-    if (!id.safeParse(project).success || upload.length > 1 || (creation && upload.length) ||
+    if ((project !== "context" && !id.safeParse(project).success) || upload.length > 1 || (creation && upload.length) ||
       ((upload.length || (!creation && !options)) && !id.safeParse(upload[0]).success)) {
       throw new BookError("TRANSFER_NOT_FOUND", "Transfer not found.", 404);
     }
     if (upload.length) {
-      const result = await pool.query(`SELECT 1 FROM upload_session WHERE id=$1 AND project=$2 AND owner=$3
+      const result = project === "context" ? await pool.query(`SELECT 1 FROM context_import_file f JOIN context_import_receipt r ON r.id=f.receipt AND r.owner=f.owner
+        WHERE f.id=$1 AND f.owner=$2 AND f.state='transferring' AND r.state='inspecting' AND NOT EXISTS(SELECT 1 FROM account_data_request d WHERE d.owner=f.owner AND d.kind='close' AND d.state='requested')`, [upload[0],user.id])
+        : await pool.query(`SELECT 1 FROM upload_session WHERE id=$1 AND project=$2 AND owner=$3
         AND (state IN ('transferring','uploaded') OR $4 AND state='staged')`, [upload[0], project, user.id, request.method === "HEAD"]);
       if (!result.rowCount) throw new BookError("TRANSFER_NOT_FOUND", "Transfer not found.", 404);
     }
