@@ -5,6 +5,7 @@ import { lockProject, touchBook } from "./memories";
 import { queueGrouping } from "./memory-grouping";
 import { cancelActivity } from "./cancel-activity";
 import { detachBookPhotos } from "./photo-removal";
+import { schedulePlaceEvidence, scheduleRestoredBookEvidence } from "./place-work";
 
 export async function readLibrary(owner: string, project: string, after?: string) {
   const { rows } = await pool.query<{ id: string; name: string }>(`SELECT a.id,a.name FROM asset a
@@ -36,7 +37,11 @@ export async function editLibrary(owner: string, project: string, data: z.infer<
       return;
     }
     const current = await lockProject(tx, owner, project);
+    if (current.conversion_draft && (data.op === "attach" || data.op === "remove")) {
+      throw new BookError("CONVERSION_REVIEW", "Review the existing photos before activating this conversion.", 409);
+    }
     if (data.op === "correctMetadata") {
+      if (current.pipeline_version === 2) throw new BookError("BOOK_VERSION", "Use the photo’s place or date to edit it.", 409);
       if (current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "Review the refreshed exceptions and try again.", 409);
       const updated = await tx.query(`UPDATE project_asset pa SET overrides=overrides || $3::jsonb
         WHERE project=$1 AND asset=$2 AND included
@@ -56,8 +61,13 @@ export async function editLibrary(owner: string, project: string, data: z.infer<
       const { rows: attached } = await tx.query<{ asset: string }>(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
         ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included RETURNING asset`, [project, owner, assets]);
       await queueGrouping(tx, project, attached.map(({ asset }) => asset));
-      if (attached.length) await touchBook(tx, project);
-      return { assets: attached.map(({ asset }) => asset), revision: current.revision + Number(Boolean(attached.length)) };
+        if (current.pipeline_version === 2) {
+          await schedulePlaceEvidence(tx, owner, attached.map(({ asset }) => asset));
+          await scheduleRestoredBookEvidence(tx, owner, project, attached.map(({ asset }) => asset));
+        }
+      const { rows: [saved] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1", [project]);
+      if (attached.length && saved.revision === current.revision) await touchBook(tx, project);
+      return { assets: attached.map(({ asset }) => asset), revision: saved.revision + Number(Boolean(attached.length) && saved.revision === current.revision) };
     } else {
       await detachBookPhotos(tx, [project], assets);
     }

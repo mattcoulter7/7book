@@ -11,6 +11,7 @@ import { rotationSuggestion } from "@7book/contracts/photo-edit";
 import { PhotoNote } from "./PhotoNote";
 import { PlacePicker } from "./PlacePicker";
 import { ImageEdit } from "./ImageEdit";
+import { savePhotoPlacement } from "./place-command-client";
 
 const formatDay = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const dateLabel = (day: string) => formatDay.format(new Date(day + "T12:00:00Z"));
@@ -23,10 +24,11 @@ function editValue(entry: Detail["history"][number]) {
   const value = entry.value;
   if (!value) return "";
   if (entry.kind === "date") {
-    const day = typeof value.day === "string" ? value.day : typeof value.capture === "string" ? value.capture.slice(0, 10) : null;
+    const day = typeof value.capture_day === "string" ? value.capture_day : typeof value.day === "string" ? value.day : typeof value.capture === "string" ? value.capture.slice(0, 10) : null;
     if (day && Number.isFinite(Date.parse(day))) return dateLabel(day);
   }
   if (entry.kind === "place") {
+    if (value.mode === "inherit") return "Automatic placement resumed";
     if (typeof value.placeLabel === "string" && value.placeLabel) return value.placeLabel;
     if (typeof value.googlePlaceId === "string") return "Saved venue";
     if (typeof value.latitude === "number" && typeof value.longitude === "number") return `${value.latitude.toFixed(4)}, ${value.longitude.toFixed(4)}`;
@@ -82,6 +84,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;
+  const v2 = Boolean(detail?.placement);
   const panel = openPanel?.asset === asset ? openPanel.type : null;
   const metadata = detail?.metadata;
   const rating = detail?.rating;
@@ -159,7 +162,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     return () => controller.abort();
   }, [asset, project, version, activity, collaborator]);
   useEffect(() => {
-    if (!reviewBooks || collaborator || reviewing || frameContent) return;
+    if (!reviewBooks || collaborator || reviewing || frameContent || v2) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ review: "1", count: "1", focus: asset });
     void (async () => {
@@ -173,7 +176,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       if (!abort.signal.aborted) setSuggestions(undefined);
     })().catch(() => {});
     return () => abort.abort();
-  }, [asset, reviewBooks, version, activity, detail?.visual_revision, collaborator, frameContent, reviewing]);
+  }, [asset, reviewBooks, version, activity, detail?.visual_revision, collaborator, frameContent, reviewing, v2]);
   useEffect(() => {
     setGooglePlace(undefined);
     const placeId = metadata?.googlePlaceId;
@@ -226,15 +229,41 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     setSaving(true);
     setIssue("");
     try {
-      const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference, resolvePin }) });
+      const result = v2 && detail?.placement ? await savePhotoPlacement(project, [asset], fields, {
+        [asset]: project ? detail.placement.book_revision : detail.placement.library_revision,
+      }) : await (async () => {
+        const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference, resolvePin }) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message);
+        return result;
+      })();
+      setVersion((value) => value + 1);
+      if (typeof result.change === "string") onCorrection?.(result.change);
+      window.dispatchEvent(new Event("7book-photo-activity"));
+      dismissPanel();
+    } catch (error) { setIssue(error instanceof Error ? error.message : "Could not save the photo details."); }
+    finally { pending.current = false; setSaving(false); }
+  }
+  async function resumePlace() {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setIssue("");
+    try {
+      const input = { op: "resumePlace", assets: [asset], request: crypto.randomUUID(),
+        versions: detail?.placement ? { [asset]: project ? detail.placement.book_revision : detail.placement.library_revision } : undefined };
+      const response = await fetch(project ? `/api/projects/${project}/workspace` : "/api/library", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(project ? { type: "placement", input } : input),
+      });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
       setVersion((value) => value + 1);
       if (typeof result.change === "string") onCorrection?.(result.change);
       window.dispatchEvent(new Event("7book-photo-activity"));
       dismissPanel();
-    } catch (error) { setIssue(error instanceof Error ? error.message : "Could not save the photo details."); }
+    } catch (error) { setIssue(error instanceof Error ? error.message : "Could not update the place."); }
     finally { pending.current = false; setSaving(false); }
   }
   async function undoHistory(entry: Detail["history"][number]) {
@@ -361,7 +390,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             onClick={() => navigate(close)}>Open memory</Link></p>}
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
-          {position && <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}
+          {position && (!detail.cameraPoint || position.latitude !== detail.cameraPoint.latitude || position.longitude !== detail.cameraPoint.longitude) &&
+            <p>{position.latitude.toFixed(4)}, {position.longitude.toFixed(4)}</p>}
+          {detail.cameraPoint && <p>Camera GPS · {detail.cameraPoint.latitude.toFixed(4)}, {detail.cameraPoint.longitude.toFixed(4)}</p>}
           {metadata?.people?.length ? <p>People · {metadata.people.join(", ")}</p> : null}
           {typeof rating?.peopleCount === "number" && <p>Estimated people in photo · {rating.peopleCount}</p>}
           {tags.length > 0 && <p>Tags · {tags.join(", ")}</p>}
@@ -428,7 +459,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             <p>{removal.book ? "Remove this photo from the book? It will stay in your photo library."
               : "Delete this photo from your library and all books? You can restore it to your library from Recently removed for 30 days."}</p>
             {removal.impact.books.map((book, index) => <p key={index}>{book.book}{book.cover && " · cover photo"}
-              {book.empty.length > 0 && " · empty memories will be deleted"}{book.memories.length > 0 && " · " + book.memories.join(", ")}</p>)}
+              {book.empty.length > 0 && ` · empty memories will be ${book.pipelineVersion === 2 ? "hidden" : "deleted"}`}{book.memories.length > 0 && " · " + book.memories.join(", ")}</p>)}
             <div className="photo-actions">
               <button className="quiet" type="button" ref={keepPhoto} disabled={saving} onClick={dismissRemoval}>Keep photo</button>
               <button type="button" disabled={saving} onClick={() => void removePhoto(removal.book, true)}>
@@ -448,10 +479,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         }}>
           <label>Capture date<input name="day" type="date" defaultValue={day ?? metadata?.dateRange?.start} required /></label>
           <label>Time at the photo’s location (optional)<input name="time" type="time" defaultValue={metadata?.localDateTime?.slice(11, 16)} /></label>
-          <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>
+          {!v2 && <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>}
           <button disabled={saving}>Save date</button>
         </form>}
         {panel === "place" && metadata && <fieldset disabled={saving}>
+          {v2 && <p className="field-help">{project ? "Place for this book" : "Default place in your library"}{detail?.placement?.mode === "automatic" ? " · Found automatically" : ""}</p>}
           {!manualPlaceOnly && calendar && <div className="photo-actions">
             <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
             {calendar.lookup_source && <small>{calendar.lookup_source === "personal" ? "Your places" : "Geoapify"}{calendar.distanceMeters !== null && ` · ${calendar.distanceMeters} m from the camera pin`}</small>}
@@ -459,15 +491,18 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
               latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
           </div>}
           {!manualPlaceOnly && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker savedVenue={venue} focusSearch={manualPlaceOnly}
+          <PlacePicker canonical={v2} savedVenue={venue} focusSearch={manualPlaceOnly}
             initial={!manualPlaceOnly && detail?.nearby ? { ...detail.nearby, fromReference: true }
-              : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, ...metadata?.place,
+              : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, canonicalPlaceId: detail?.placement?.place_id ?? undefined, ...metadata?.place,
                 placeDetails: metadata.venuePoint ? { ...metadata.venuePoint, regions: metadata.placeRegions } : undefined,
                 fromReference: metadata.placeEvidence === "reference" }}
-          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
+          save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null, canonicalPlaceId: value.canonicalPlaceId, placeDetails: value.placeDetails,
             ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
               : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
-                : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} /></fieldset>}
+                : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} />
+          {v2 && (detail?.placement?.mode === "manual" || detail?.placement?.mode === "clear") &&
+            <button type="button" className="quiet" onClick={() => void resumePlace()}>Resume automatic placement</button>}
+        </fieldset>}
       </aside>}
       {children}
     </div>

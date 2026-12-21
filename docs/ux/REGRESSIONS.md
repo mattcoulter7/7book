@@ -71,4 +71,11 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-056 | A manually named venue had to be entered again on every visit | Keep a searchable owner-scoped library of confirmed places from photos and memories. Match within 35 metres for coordinate lookup, show source and distance, and keep private results out of provider caches. Verify radius, owner isolation, fallback and gallery reload in `evals/upload-place-followup.ts`. |
 | UX-057 | Calendar place suggestions were visible in the place editor but had no photo-viewer badge | Use the same top-left suggestion action for active Calendar, nearby and rotation suggestions. Verify keyboard/touch access to the suggested place in `evals/upload-place-followup.ts`. |
 
+The manual acceptance, trip, split/regroup and review-queue portions of UX-034, UX-036, UX-040, UX-045, UX-048 and UX-057 remain regression checks for v1. In v2, independently supported automatic placement can be committed by an enabled rule, with visible scope, provenance and Undo. Apply the raw metadata, accessibility, uncertainty, non-propagation and persistence safeguards to both pipelines.
+
+| ID | Scenario | Required observable outcome |
+|---|---|---|
+| UX-058 | A cross-day place correction or drag creates a new place-day key | Preview the original capture day and resulting destination before release. Verify a same-day return joins, an unknown day stays in Photos, and Undo and reload preserve counts and copy. See `evals/v2-batch.ts` and `evals/v2-browser.ts`. |
+| UX-059 | A resolved place-day is absent from interior pages | Independently derive eligible place-day keys and verify actual photo frames, honour intentional omissions and block incomplete export. Preserve frozen exports. See `evals/v2-ingest.ts`. |
+
 For a new regression add: ID, observed route/state/viewport, reproduction, screenshot/test link, expected outcome, fix and owner. Tests should target user outcome rather than freeze incidental implementation details.

@@ -111,7 +111,15 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const router = useRouter();
   const [showAllScores, setShowAllScores] = useState(false);
   const editing = usePicks(project, initial);
-  const { selection, change } = editing;
+  const [conflictPicks, setConflictPicks] = useState<Picks>(() => ({
+    picks: initial.savedPlacePicks.map(({ asset, pinned }) => ({ asset, pinned })),
+    hero: initial.savedPlacePicks.find(({ was_hero }) => was_hero)?.asset ?? initial.savedPlacePicks[0]?.asset ?? null,
+  }));
+  const selection = memory.place_pick_conflict ? conflictPicks : editing.selection;
+  function change(picks: Pick[], preferred = selection.hero) {
+    if (!memory.place_pick_conflict) return editing.change(picks, preferred);
+    setConflictPicks({ picks, hero: picks.some(({ asset }) => asset === preferred) ? preferred : picks[0]?.asset ?? null });
+  }
   const [replacement, setReplacement] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(() => photos.some((photo) => photo.id === initialPhoto) ? initialPhoto! : null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -123,6 +131,9 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   const [notice, setNotice] = useState("");
   const [undo, setUndo] = useState<{ change: string } | { revision: number; included: boolean } | null>(null);
   const { busy, error, mutate } = useWorkspace(project);
+  const conflictSelectionValid = selection.picks.length > 0 && selection.picks.length <= memory.pick_count &&
+    selection.picks.every(({ asset }) => photos.some((photo) => photo.id === asset && !photo.excluded)) &&
+    new Set(selection.picks.map(({ asset }) => photos.find(({ id }) => id === asset)?.stack)).size === selection.picks.length;
   const hero = photos.find((photo) => photo.id === selection.hero);
   const heroImage = useRef<HTMLImageElement>(null);
   useEffect(() => playMemoryNavigation(project, "detail", () => heroImage.current), [project, memory.id]);
@@ -233,6 +244,13 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
       </div>
+      {memory.place_pick_conflict && <div className="photo-actions" role="status">
+        <span>{memory.place_pick_conflict} Your previous choices are still saved. Adjust the checks on the photos below.</span>
+        <button type="button" disabled={busy || !conflictSelectionValid} onClick={() => void mutate({ type: "memory", memory: memory.id,
+          input: { op: "resolvePlacePicks", fields: { revision: memory.revision, ...selection } } }, () => setNotice("Saved picks updated."))}>
+          Use these picks
+        </button>
+      </div>}
       {!!photos.length && <PhotoSearch project={project} memory={memory.id} ready shared={collaborator} version={memory.revision}
         visibleCount={matches ? candidates.length : undefined} onChange={setMatches} />}
       <div className="photo-view-tools">
@@ -387,7 +405,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>}
       {notice && <span className="sr-only" role="status">{notice}</span>}
     </PhotoLightbox>}
-    {!collaborator && <details className="memory-delete"><summary>Manage memory</summary>
+    {!collaborator && !memory.place_id && <details className="memory-delete"><summary>Manage memory</summary>
       {confirmDelete ? <div className="photo-actions" role="group" aria-label="Confirm memory deletion">
         <p>This removes the memory and its spread. Its photos will move to Unsorted.</p>
         <button type="button" disabled={busyEdit} onClick={() => edit({ op: "delete", revision: memory.revision }, "Memory deleted.",

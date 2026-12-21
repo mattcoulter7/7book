@@ -12,13 +12,14 @@ import { bookFormats, bookSize, isBookSize, type BookSize } from "../../packages
 import { fontHashes } from "../../packages/book/fonts";
 import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story } from "../../packages/book/types";
-import { lockProject, setBookPickTarget, touchBook } from "./memories";
+import { lockProject, setBookPickTarget, touchBook, refreshPlaceDayPicks } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { addBookMapArtwork } from "./book-map-artwork";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
+import { effectivePhotoPlacement, placeDayKey, auditPlaceDayMemories } from "./place-day";
 
-type Book = { id: string; owner: string; title: string; revision: number; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
+type Book = { id: string; owner: string; title: string; revision: number; pipeline_version: number; conversion_draft: boolean; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
   photo_fit: "fill" | "fit"; pick_count: number; size: BookSize;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number; audience: string[] };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null };
@@ -49,17 +50,17 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
 }
 
 async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb
-    FROM project p WHERE id=$1 AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND p.archived_at IS NULL
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,pipeline_version,conversion_draft,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb
+    FROM project p WHERE id=$1 AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
   book.size = bookSize(book.size);
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">
-    & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean }>(`SELECT
-    m.id,m.title,m.title_manual,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,latitude,longitude,location_confirmed,
-    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,CASE WHEN m.note_printable THEN m.context_note END AS note
-    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
+    & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean; place_source: string | null }>(`SELECT
+    m.id,m.title,m.title_manual,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,m.latitude,m.longitude,location_confirmed,
+    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,m.place_id,canonical.source AS place_source,CASE WHEN m.note_printable THEN m.context_note END AS note
+    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip LEFT JOIN place canonical ON canonical.id=m.place_id WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,
@@ -86,6 +87,8 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     chapter: memory.chapter_confirmed ? memory.chapter : tripName,
     accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
+    placeAttribution: memory.place_source === "osm" ? "© OpenStreetMap contributors" : memory.place_source === "overture" ? "Overture Maps Foundation"
+      : memory.place_source === "geoapify" ? "© Geoapify · © OpenStreetMap contributors" : undefined,
     coordinates: place, destinations, googlePlaceId, places: memory.location_confirmed && place
       ? [{ ...place, name: memory.location || null, photos: 0 }, ...places].reduce<typeof places>((all, item) => {
         const same = all.find((saved) => Math.abs(saved.latitude - item.latitude) < .0005 &&
@@ -123,6 +126,22 @@ export async function readSharedBook(viewer: string, project: string) {
 }
 
 export async function readBook(owner: string, project: string, coverOnly = false, editor = false) {
+  if (!editor && !coverOnly) await transaction(async (tx) => {
+    const { rows } = await tx.query<{ id: string }>(`SELECT m.id FROM memory m JOIN project p ON p.id=m.project
+      WHERE p.id=$1 AND p.owner=$2 AND p.pipeline_version=2 AND p.archived_at IS NULL AND m.included AND m.automatic_picks
+      AND EXISTS(SELECT 1 FROM memory_asset ma JOIN asset a ON a.id=ma.asset JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset
+        WHERE ma.memory=m.id AND NOT ma.excluded AND a.state='ready' AND NOT a.original_missing AND a.deleted_at IS NULL AND pa.included)
+      AND NOT EXISTS(SELECT 1 FROM selection_item s JOIN asset a ON a.id=s.asset WHERE s.memory=m.id AND a.state='ready'
+        AND NOT a.original_missing AND a.deleted_at IS NULL) ORDER BY m.id`, [project, owner]);
+    if (!rows.length) return;
+    const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+    if (!locked.rowCount) return;
+    for (const { id } of rows) {
+      const current = await tx.query("SELECT 1 FROM memory WHERE id=$1 AND automatic_picks AND included FOR UPDATE", [id]);
+      if (current.rowCount) await refreshPlaceDayPicks(tx, id);
+    }
+    await touchBook(tx, project);
+  });
   const result = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, owner, project, editor ? "edit" : null);
@@ -143,7 +162,7 @@ export async function readBook(owner: string, project: string, coverOnly = false
     return { ...data, ...preflight, pdfEstimate: estimateBookPdf(preflight.scene), exports, audienceOptions: await bookAudienceOptions(tx, owner, project) };
   });
   if (!result || coverOnly) return result;
-  const scene = await addBookMapArtwork(project, result.scene);
+  const scene = await addBookMapArtwork(project, result.scene, !result.book.conversion_draft);
   if (scene === result.scene) return result;
   return { ...result, scene, pdfEstimate: estimateBookPdf(scene),
     previewHash: result.previewHash ? createHash("sha256").update(JSON.stringify(scene)).digest("hex") : undefined };
@@ -162,19 +181,21 @@ export async function readReviewWarnings(owner: string, project: string) {
 async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loadBook>>>, cachedArtwork = false) {
   const { book, stories, invalidCover, photos } = data;
   const { rows: [pending] } = await tx.query<{ unresolved: number; preparing: number; transferring: number }>(`SELECT
-    count(*) FILTER (WHERE a.state='ready' AND ma.asset IS NULL AND a.processing_canceled_at IS NULL)::int AS unresolved,
+    count(*) FILTER (WHERE a.state='ready' AND ma.asset IS NULL AND ($2 OR a.processing_canceled_at IS NULL))::int AS unresolved,
     count(*) FILTER (WHERE a.state='queued')::int AS preparing,
-    (SELECT count(*)::int FROM upload_session WHERE project=$1 AND state='transferring' AND created_at>now()-interval '7 days') AS transferring
+    (SELECT count(*)::int FROM upload_session u WHERE (u.project=$1 OR $2 AND EXISTS(SELECT 1 FROM project_source_batch b WHERE b.project=$1 AND b.batch=u.batch))
+      AND u.state='transferring' AND u.created_at>now()-interval '7 days') AS transferring
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
-    WHERE pa.project=$1 AND pa.included`, [book.id]);
+    WHERE pa.project=$1 AND pa.included`, [book.id, book.pipeline_version === 2]);
   const issues: string[] = [];
   if (!stories.length) issues.push("This book has no included memories.");
   for (const story of stories) {
     if (!story.photos.length) issues.push(`“${story.title}” has no selected photos.`);
   }
-  if (pending.transferring) issues.push(`${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
-  if (pending.unresolved) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
+  if (pending.transferring) issues.push(book.pipeline_version === 2 ? "Finish or cancel the active photo transfers before exporting."
+    : `${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
+  if (pending.unresolved && book.pipeline_version === 1) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
   if (pending.preparing) issues.push(`Still being prepared · ${pending.preparing} ${pending.preparing === 1 ? "photo" : "photos"}`);
   if (book.map && !stories.some((story) => story.coordinates || story.places.length)) issues.push("The memory map has no locations.");
   if (invalidCover) issues.push("The saved cover photo is unavailable. This preview uses the automatic cover.");
@@ -186,7 +207,43 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     scene = await sceneForBook(data, false);
   }
   if (cachedArtwork) scene = await addBookMapArtwork(book.id, scene, false, tx);
-  return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene), blocked: scene.pages.length === 0,
+  let coverageBlocked = false;
+  if (book.pipeline_version === 2) {
+    coverageBlocked = Boolean(pending.transferring) || !scene.pages.some((page) => page.memory && page.frames.length);
+    const { rows: conflicts } = await tx.query<{ title: string; place_pick_conflict: string }>(`SELECT title,place_pick_conflict FROM memory
+      WHERE project=$1 AND included AND place_pick_conflict IS NOT NULL AND EXISTS(SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=memory.id)`, [book.id]);
+    for (const memory of conflicts) {
+      issues.push(`“${memory.title}” needs a pick review. ${memory.place_pick_conflict}`);
+      coverageBlocked = true;
+    }
+    const placements = await effectivePhotoPlacement(tx, book.owner, book.id);
+    const { rows: members } = await tx.query<{ asset: string; memory: string; excluded: boolean; included: boolean; original_missing: boolean; title: string; place_id: string; local_day: string }>(
+      `SELECT ma.asset,ma.memory,ma.excluded,m.included,m.title,m.place_id,m.local_day::text,a.original_missing
+      FROM memory_asset ma JOIN memory m ON m.id=ma.memory JOIN asset a ON a.id=ma.asset WHERE ma.project=$1`, [book.id]);
+    const expected = new Map(placements.filter((row) => row.eligible && row.place_id && row.local_day)
+      .map((row) => [row.asset, placeDayKey(row.place_id, row.local_day)]));
+    const eligible = members.filter((row) => expected.get(row.asset) === placeDayKey(row.place_id, row.local_day) && row.included && !row.excluded);
+    const byMemory = Map.groupBy(eligible, (row) => row.memory);
+    for (const [memory, photos] of byMemory) {
+      const printable = new Set(photos.filter((photo) => !photo.original_missing).map(({ asset }) => asset));
+      if (!printable.size || !scene.pages.some((page) => page.memory === memory && page.frames.some((frame) => printable.has(frame.asset)))) {
+        issues.push(`“${photos[0].title}” needs an available photo on its pages.`);
+        coverageBlocked = true;
+      }
+    }
+    for (const page of scene.pages.filter((page) => page.memory)) {
+      if (page.frames.some((frame) => !byMemory.get(page.memory!)?.some((photo) => photo.asset === frame.asset && !photo.original_missing))) {
+        coverageBlocked = true;
+        issues.push("A photo on these pages is unavailable or has changed place. Review its memory before exporting.");
+      }
+    }
+    if ((await auditPlaceDayMemories(tx, book.id)).length) {
+      issues.push("Some photos are still being added to their place and day. Refresh the book before exporting.");
+      coverageBlocked = true;
+    }
+  }
+  return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene),
+    omissions: book.pipeline_version === 2 ? pending.unresolved : 0, blocked: scene.pages.length === 0 || coverageBlocked,
     manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
 
@@ -241,6 +298,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       return;
     }
     const content = (await loadBook(tx, current.owner, project))!;
+    if (content.book.conversion_draft && data.op === "export") throw new BookError("CONVERSION_REVIEW", "Review and activate this conversion before exporting.", 409);
     if (data.op === "cover") {
       if (data.asset && !content.coverPhotos.some((photo) => photo.id === data.asset)) {
         throw new BookError("INVALID_COVER", "Choose a photo from the available cover photos.");
@@ -255,7 +313,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if ((content.cover?.id ?? null) !== data.expectedCover) throw new BookError("COVER_CHANGED", "The cover changed. Review the refreshed cover first.", 409);
     const { issues, warnings, manual, scene, blocked, previewHash } = await checkBook(tx, content, true);
     if (data.expectedPreview && data.expectedPreview !== previewHash) throw new BookError("PREVIEW_CHANGED", "The book preview changed. Review the refreshed pages before exporting.", 409);
-    if (blocked) throw new BookError("EXPORT_PREFLIGHT", "Include at least one page to export.", 409);
+    if (blocked) throw new BookError("EXPORT_PREFLIGHT", issues[0] ?? "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
     const sceneAssets = [...new Set(scene.pages.flatMap(({ frames }) => frames.map(({ asset }) => asset)))];

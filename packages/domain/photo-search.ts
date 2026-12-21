@@ -8,6 +8,8 @@ import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/c
 import { pool } from "@7book/db";
 import { readAccountGallery } from "./account-gallery";
 import { readReceivedPhotos } from "./photo-access";
+import { effectivePhotoPlacement, type EffectivePlacement } from "./place-day";
+import { v2Owner } from "./photo-placement";
 
 type SearchRow = {
   id: string | null; owner_access: boolean; name: string; note: string; width: number | null; height: number | null;
@@ -45,9 +47,15 @@ export function insidePhotoSearchArea(place: Place, area: SearchArea) {
     ringContains([longitude, latitude], shell) && !holes.some((hole) => ringContains([longitude, latitude], hole)));
 }
 
-function searchData(row: SearchRow) {
+function searchData(row: SearchRow, placement?: EffectivePlacement) {
   const raw = row.raw ?? {}, overrides = row.overrides ?? {};
   const meta = row.owner_access ? normalizeMetadata(raw, overrides) : null;
+  if (meta && placement) {
+    meta.localDate = placement.local_day;
+    meta.label = placement.label;
+    meta.place = point(placement.latitude, placement.longitude, true);
+    meta.placeConflict = false;
+  }
   const place = meta && !meta.placeConflict ? meta.place : null;
   const memoryPin = point(row.memory_latitude, row.memory_longitude, true);
   const memoryPlace = place && memoryPin && distanceKm(place, memoryPin) <= .2 ? row.memory_place : null;
@@ -125,6 +133,12 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
         AND ($2::uuid IS NULL OR $4=(pa.asset IS NULL)) AND ($3::uuid IS NULL OR ma.memory=$3)
     ) g ON true`, args);
   if (!rows.length) throw new BookError("PHOTO_SEARCH_SCOPE", "These photos are unavailable.", 404);
+  const scope = rows.find((row) => row.owner_access);
+  const v2 = scope && (input.project && !input.reuse
+    ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [input.project, scope.scope_owner])).rowCount)
+    : await v2Owner(pool, scope.scope_owner));
+  const effective = new Map(v2 && scope ? (await effectivePhotoPlacement(pool, scope.scope_owner,
+    input.reuse ? null : input.project ?? null, rows.flatMap((row) => row.owner_access && row.id ? [row.id] : []))).map((row) => [row.asset, row]) : []);
   const needle = key(text), terms = needle.split(/[\s,]+/u).filter(Boolean);
   const suggestions = new Map<string, SearchFacet & { count: number }>();
   const knownPeople = new Map<string, PhotoPersonOption>();
@@ -138,7 +152,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
     if (index > 0 && index % 256 === 0) await yieldSearch();
     if (signal.aborted) return { ids: [], suggestions: [] };
     if (!row.id) continue;
-    const photo = searchData(row);
+    const photo = searchData(row, effective.get(row.id));
     const linkedToMe = row.profiles.some(({ id }) => id === viewer);
     hasMe ||= linkedToMe;
     for (const person of photo.people) knownPeople.set(person.personKey, person);

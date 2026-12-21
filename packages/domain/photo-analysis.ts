@@ -11,6 +11,7 @@ import { admitPhotoAnalysis, beginHostedAnalysis, failHostedAnalysis, finishHost
 import { queueAnalysis } from "./analysis-queue";
 import { lockOriginal } from "./asset-lifecycle";
 import { queueGrouping } from "./memory-grouping";
+import { schedulePlaceEvidence } from "./place-work";
 import { assessmentModel, recordAssessment } from "./assessment-cost";
 
 export { queueAnalysis } from "./analysis-queue";
@@ -45,6 +46,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
     return transaction(async (tx) => {
       if (!await lockIngestionTask(tx, task)) return;
       await tx.query("UPDATE asset SET awaiting_assessment_approval=true WHERE id=$1 AND assessment_approval=$2", [asset, file.approval]);
+      await schedulePlaceEvidence(tx, file.owner, [asset]);
       await tx.query(`UPDATE processing_task SET state='canceled',finished_at=now(),lease_token=NULL,lease_until=NULL,
         error='Assessment needs approval' WHERE id=$1`, [task.id]);
     });
@@ -79,6 +81,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
       for (const book of books) await queueGrouping(tx, book.project, asset);
+      await schedulePlaceEvidence(tx, file.owner, [asset]);
       await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });
@@ -97,6 +100,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
         WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
       for (const book of books) await queueGrouping(tx, book.project, asset);
+      await schedulePlaceEvidence(tx, file.owner, [asset]);
       await tx.query(`UPDATE memory SET automatic_title_attempted=false WHERE automatic_picks AND NOT protected AND NOT title_manual
         AND title='Untitled memory' AND EXISTS (SELECT 1 FROM selection_item WHERE memory=memory.id AND asset=$1)
         AND NOT EXISTS (SELECT 1 FROM memory_story_draft WHERE memory=memory.id AND state='pending')`, [asset]);
@@ -112,7 +116,7 @@ export async function reassessPhotos(owner: string, assets: string[], project?: 
     SELECT 'vision',a.id::text||':'||$4||':'||d.checksum||':reassess',jsonb_build_object('asset',a.id,'checksum',d.checksum,'reassess',true),a.owner
     FROM asset a JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
     WHERE a.id=ANY($2::uuid[]) AND a.owner=$1 AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
-      AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL
+      AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND p.archived_at IS NULL AND NOT p.conversion_draft
         WHERE pa.project=$3 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
       AND EXISTS (SELECT 1 FROM asset_analysis aa WHERE aa.asset=a.id AND aa.result ? 'score')
       AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='vision' AND t.payload->>'asset'=a.id::text

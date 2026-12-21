@@ -46,7 +46,7 @@ export async function projectRecipients(owner: string, project: string) {
 
 export async function editSharing(owner: string, project: string, input: z.infer<typeof sharingAction>) {
   return transaction(async (tx) => {
-    const book = await tx.query("SELECT id FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import FOR UPDATE", [project, owner]);
+    const book = await tx.query("SELECT id FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import AND NOT conversion_draft FOR UPDATE", [project, owner]);
     if (!book.rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     if (input.op === "revoke") {
       await tx.query("DELETE FROM project_share WHERE project=$1 AND viewer=$2", [project, input.viewer]);
@@ -81,14 +81,14 @@ export async function editSharing(owner: string, project: string, input: z.infer
 export async function editableProjectOwner(tx: Pick<Tx, "query">, editor: string, project: string) {
   const { rows: [book] } = await tx.query<{ owner: string }>(`SELECT p.owner FROM project p
     JOIN app_profile a ON a.id=p.owner AND a.enabled JOIN project_share s ON s.project=p.id AND s.viewer=$2 AND s.role='edit'
-    WHERE p.id=$1 AND p.archived_at IS NULL AND NOT p.library_import`, [project, editor]);
+    WHERE p.id=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft`, [project, editor]);
   return book?.owner;
 }
 
 export async function sharedProjects(viewer: string) {
   return (await pool.query<{ id: string; title: string; role: ShareRole }>(`SELECT p.id,p.title,s.role FROM project_share s JOIN project p ON p.id=s.project
     JOIN app_profile author ON author.id=p.owner AND author.enabled
-    WHERE s.viewer=$1 AND p.archived_at IS NULL AND NOT p.library_import ORDER BY p.updated_at DESC,p.id`, [viewer])).rows;
+    WHERE s.viewer=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft ORDER BY p.updated_at DESC,p.id`, [viewer])).rows;
 }
 
 export async function sharedPhotos(viewer: string, project: string) {
@@ -96,7 +96,7 @@ export async function sharedPhotos(viewer: string, project: string) {
     JOIN app_profile author ON author.id=p.owner AND author.enabled
     JOIN project_asset pa ON pa.project=p.id AND pa.owner=p.owner AND pa.included
     JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready'
-    WHERE s.viewer=$1 AND p.id=$2 AND p.archived_at IS NULL AND NOT p.library_import
+    WHERE s.viewer=$1 AND p.id=$2 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft
     ORDER BY pa.imported_at,a.id`, [viewer, project])).rows;
 }
 
@@ -106,6 +106,6 @@ export async function sharedPhotoKey(viewer: string, project: string, asset: str
     JOIN project_asset pa ON pa.project=p.id AND pa.owner=p.owner AND pa.included
     JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready'
     JOIN asset_derivative d ON d.asset=a.id AND d.purpose='preview' AND d.preprocess_version=$4
-    WHERE s.viewer=$1 AND p.id=$2 AND a.id=$3 AND p.archived_at IS NULL AND NOT p.library_import`, [viewer, project, asset, lock.preprocessingVersion]);
+    WHERE s.viewer=$1 AND p.id=$2 AND a.id=$3 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft`, [viewer, project, asset, lock.preprocessingVersion]);
   return photo?.storage_key;
 }

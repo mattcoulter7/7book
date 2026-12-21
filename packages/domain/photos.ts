@@ -10,6 +10,8 @@ import { headBlob } from "@7book/storage";
 import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 import { usesGeoapify } from "./geoapify";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
+import { effectivePhotoPlacement } from "./place-day";
+import { v2Owner } from "./photo-placement";
 
 export async function readPhotoMap(owner: string, project?: string, memory?: string, context?: string) {
   const { rows } = await pool.query<{ id: string; raw: RawMetadata; overrides: RawMetadata | null }>(`SELECT a.id,md.raw,pa.overrides
@@ -22,7 +24,21 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
     ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, galleryPhotoLimit + 1, context ?? null]);
   const points: { id: string; latitude: number; longitude: number; label: string }[] = [];
   const venues: { id: string; placeId: string; label: string }[] = [];
+  const scope = project ?? context ?? null;
+  const v2 = scope ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [scope, owner])).rowCount)
+    : await v2Owner(pool, owner);
+  const effective = new Map(v2 ? (await effectivePhotoPlacement(pool, owner, scope, rows.slice(0, galleryPhotoLimit).map(({ id }) => id))).map((row) => [row.asset, row]) : []);
   for (const { id, raw, overrides } of rows.slice(0, galleryPhotoLimit)) {
+    if (v2) {
+      const placement = effective.get(id);
+      if (placement?.google_place_id && !usesGeoapify()) venues.push({ id, placeId: placement.google_place_id, label: placement.label ?? "" });
+      else if (placement?.latitude != null && placement.longitude != null) points.push({ id, latitude: placement.latitude, longitude: placement.longitude, label: placement.label ?? "" });
+      else {
+        const evidence = normalizeMetadata({ ...raw, "7book:Corrections": {} });
+        if (evidence.place && !evidence.placeConflict) points.push({ id, ...evidence.place, label: "" });
+      }
+      continue;
+    }
     const { place, venuePoint, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
     const pin = venuePoint ?? (!placeConflict ? place : null);
     if (googlePlaceId && !usesGeoapify()) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
@@ -33,6 +49,7 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
 
 export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
   if (!photos.length) return;
+  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [book.id])).rowCount) return;
   const input = photos.map(({ asset, raw, overrides }) => ({
     asset, reasons: interpret(raw, overrides).reasons,
   }));

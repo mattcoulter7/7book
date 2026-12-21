@@ -14,12 +14,14 @@ import { refreshMetadata, regroupAsset } from "./metadata";
 import { queueGrouping } from "./memory-grouping";
 import { queueVenueReconciliation } from "./memory-venues";
 import { trashLibraryPhotos, undoLibraryRemoval } from "./asset-lifecycle";
-import { photoRemovalImpact } from "./photo-removal";
+import { photoRemovalImpact, detachBookPhotos } from "./photo-removal";
 import { reassessPhotos } from "./photo-analysis";
 import { editorialVersion } from "@7book/ai/editorial";
 import { calendarApplies, memoryEvidence, nearbyCapture, summarizeMemory, type MemoryPosition } from "./memory-order";
 import { readUploadReviews } from "./upload-review";
 import { readPhotoProcessing } from "./processing-report";
+import { applyPlacement, newBookPipelineVersion, placementRequest, v2Owner } from "./photo-placement";
+import { effectivePhotoPlacement, reliableCapture } from "./place-day";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -40,7 +42,7 @@ export type GalleryPhoto = {
   state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
   width: number | null; height: number | null; place: string; stackSize: number; stack: string | null;
-  memories?: GalleryMemory[]; placeGroup?: string; missingPlaceName?: boolean; missingCoordinates?: boolean;
+  memories?: GalleryMemory[]; placeGroup?: string; missingPlaceName?: boolean; missingCoordinates?: boolean; placementRevision?: string | null;
 };
 type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps" | "place"> & {
   total: number; revision: number | null;
@@ -105,13 +107,29 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     if (state === "canceled") return "canceled";
     return state === "failed" ? "failed" : "waiting";
   }
+  const v2 = project && !excludeAttached ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [project, owner])).rowCount)
+    : await v2Owner(pool, owner);
+  const effective = v2 ? new Map((await effectivePhotoPlacement(pool, owner, excludeAttached ? null : project ?? null, rows.filter((row) => row.id).map((row) => row.id)))
+    .map((row) => [row.asset, row])) : new Map();
   const result: GalleryPhoto[] = rows.filter((row) => row.id).map((row) => {
     const meta = normalizeMetadata(row.raw ?? {}, row.overrides ?? {});
+    const placement = effective.get(row.id);
+    if (placement) {
+      meta.localDate = placement.local_day;
+      meta.dateRange = null;
+      meta.dateConflict = !placement.local_day && meta.dateConflict && !placement.capture_corrected;
+      meta.label = placement.label;
+      meta.googlePlaceId = placement.google_place_id;
+      meta.placeIdentity = placement.place_id;
+      meta.place = placement.latitude != null && placement.longitude != null ? { latitude: placement.latitude, longitude: placement.longitude } : null;
+      meta.placeConflict = false;
+    }
     return { id: row.id, people: meta.people, peopleCount: row.peopleCount === null && !meta.people.length ? null
       : Math.max(row.peopleCount ?? 0, meta.people.length), upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
-      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: placement ? !placement.place_id : !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       memories: row.memories, placeGroup: meta.placeConflict ? undefined : meta.label || undefined,
+      placementRevision: placement ? project && !excludeAttached ? placement.book_revision : placement.library_revision : undefined,
       missingPlaceName: !meta.label && !meta.googlePlaceId, missingCoordinates: !meta.place,
       steps: [
         { label: "Making a preview", state: row.thumbnail ? "done" : row.canceled ? "canceled" : row.state === "failed" ? "failed" : "pending" },
@@ -122,7 +140,8 @@ export async function readAccountGallery(owner: string, project?: string, exclud
   });
   result.sort((a, b) => (b.day ?? "").localeCompare(a.day ?? "") || a.id.localeCompare(b.id));
   const total = rows[0].total ?? 0;
-  return { photos: result, total, revision: rows[0].revision, truncated: total > result.length,
+  return { photos: result, total, revision: rows[0].revision, pipelineVersion: v2 ? 2 : 1,
+    batchBooks: !project && await newBookPipelineVersion(pool, owner) === 2, truncated: total > result.length,
     uploadReviews: !project && !assets ? await readUploadReviews(owner) : [] };
 }
 
@@ -146,7 +165,25 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
   if (!row) throw new BookError("PHOTO_NOT_FOUND", "Photo not found.", 404);
   const { raw, overrides, ...rest } = row;
   const metadata = normalizeMetadata(raw ?? {}, overrides ?? {});
-  const nearby = project && !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction"
+  const v2 = project ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [project, owner])).rowCount)
+    : await v2Owner(pool, owner);
+  const placement = v2 ? (await effectivePhotoPlacement(pool, owner, project ?? null, [asset]))[0] : null;
+  if (placement) {
+    metadata.localDate = placement.local_day;
+    metadata.localDateTime = placement.local_time;
+    metadata.instant = placement.instant;
+    metadata.dateRange = null;
+    metadata.dateConflict = !placement.local_day && metadata.dateConflict && !placement.capture_corrected;
+    if (placement.capture_corrected) metadata.dateSource = "Your correction";
+    metadata.label = placement.label;
+    metadata.googlePlaceId = placement.google_place_id;
+    metadata.placeIdentity = placement.place_id;
+    metadata.venuePoint = placement.latitude != null && placement.longitude != null ? { latitude: placement.latitude, longitude: placement.longitude } : null;
+    metadata.place = metadata.venuePoint;
+    metadata.placeConflict = false;
+    metadata.placeSource = placement.mode === "manual" ? "Your correction" : placement.mode === "automatic" ? "Automatic placement" : "";
+  }
+  const nearby = !v2 && project && !metadata.place && !metadata.label && !metadata.googlePlaceId && metadata.placeSource !== "Your correction"
     ? await transaction(async (tx) => {
       const { rows: [memory] } = await tx.query<MemoryPosition & { grouping: string | null; siblings: number }>(`SELECT
         m.id,m.position,m.start_date::text,m.end_date::text,m.date_confirmed,m.grouping,
@@ -161,7 +198,7 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
       const place = memory.location_confirmed ? recent.length === memory.siblings ? context.place : null : context.nearbyLocation;
       return place ? { ...place, placeLabel: context.location } : null;
     }) : null;
-  const calendar = calendarApplies(raw ?? {}, overrides ?? {}, metadata)
+  const calendar = !v2 && calendarApplies(raw ?? {}, overrides ?? {}, metadata)
     ? (await pool.query<{ name: string; latitude: number | null; longitude: number | null; state: string; lookup_source: "personal" | "geoapify" | null }>(`SELECT name,latitude,longitude,state,lookup_source
       FROM google_calendar_photo_place WHERE owner=$1 AND asset=$2 AND state IN ('matched','suggested')`, [owner, asset])).rows[0] ?? null : null;
   const { rows: history } = await pool.query<{ id: string; kind: string; scope: "photo" | "details"; created_at: Date; undone: boolean;
@@ -185,8 +222,19 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
     LEFT JOIN project_asset pa ON pa.project=c.project AND pa.asset=item.asset AND pa.included
     WHERE c.owner=$1 AND c.photos @> jsonb_build_array(jsonb_build_object('asset',$2::uuid)) AND item.asset=$2
       AND (c.project IS NULL OR c.project=$3 OR $3 IS NULL AND p.archived_at IS NULL)
+    UNION ALL
+    SELECT c.id,CASE WHEN c.request->>'op'='correctCapture' OR
+      (item.before_value->>'capture_day',coalesce((item.before_value->>'capture_override')::boolean,false)) IS DISTINCT FROM
+      (item.after_value->>'capture_day',coalesce((item.after_value->>'capture_override')::boolean,false)) THEN 'date' ELSE 'place' END,
+      'details',c.created_at,c.undone_at IS NOT NULL,c.undone_at IS NULL AND d.revision=item.after_revision AND c.actor=$1,
+      c.source='automatic',p.title,item.after_value||jsonb_build_object('placeLabel',saved.label)
+    FROM place_change c JOIN place_change_item item ON item.change_id=c.id AND item.asset=$2
+    LEFT JOIN project p ON p.id=c.project
+    LEFT JOIN photo_place_decision d ON d.asset=item.asset AND d.owner=c.owner AND d.project IS NOT DISTINCT FROM c.project
+    LEFT JOIN place saved ON saved.id=(item.after_value->>'place_id')::uuid AND saved.owner=c.owner
+    WHERE c.owner=$1 AND (c.project IS NULL OR c.project=$3 OR $3 IS NULL AND p.archived_at IS NULL)
     ) h ORDER BY created_at DESC,id LIMIT 40`, [owner, asset, project ?? null]);
-  return { ...rest, metadata, nearby, calendar: calendar && { ...calendar,
+  return { ...rest, metadata, placement, cameraPoint: v2 ? reliableCapture(raw ?? {}).point : null, nearby, calendar: calendar && { ...calendar,
     distanceMeters: metadata.place && calendar.latitude !== null && calendar.longitude !== null
       ? Math.round(distanceKm(metadata.place, { latitude: calendar.latitude, longitude: calendar.longitude }) * 1000) : null },
     history, processing: await readPhotoProcessing(owner, asset) };
@@ -208,6 +256,7 @@ export const galleryAction = z.discriminatedUnion("op", [
     day: z.iso.date().optional(), dateRange: dateRange.optional(), placeLabel: z.string().trim().max(100).optional(),
     capture: z.string().max(40).refine((value) => Boolean(parseCapture(value, "Your correction")?.wall)).optional(),
     googlePlaceId: z.string().min(1).max(512).nullable().optional(),
+    canonicalPlaceId: id.optional(),
     placeDetails: savedPlace.optional(),
     latitude: z.number().min(-90).max(90).nullable().optional(), longitude: z.number().min(-180).max(180).nullable().optional(),
   }).refine((value) => [value.day, value.dateRange, value.capture].filter(Boolean).length <= 1 && Object.keys(value).length > 0
@@ -252,6 +301,9 @@ async function writePhotoCorrections(tx: Tx, owner: string, project: string | nu
 
 export async function correctPhotos(tx: Tx, owner: string, data: CorrectPhotos, evidence?: "reference", suggestion?: { type: string; automatic: boolean }) {
   const project = data.project ?? null;
+  const v2 = project ? Boolean((await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [project, owner])).rowCount)
+    : await v2Owner(tx, owner);
+  if (v2) throw new BookError("BOOK_VERSION", "Refresh these photos to use the current place and date controls.", 409);
   const affected = new Set(data.assets);
   if (data.resolvePin && data.assets.length === 1 && (data.fields.placeLabel || data.fields.googlePlaceId)) {
     if (project) await lockProject(tx, owner, project);
@@ -321,7 +373,12 @@ export async function updateGallery(owner: string, raw: unknown) {
   if (data.op === "undoAttach") {
     await transaction(async (tx) => {
       const current = await lockProject(tx, owner, data.project);
+      if (current.conversion_draft) throw new BookError("CONVERSION_REVIEW", "Review the existing photos before activating this conversion.", 409);
       if (current.revision !== data.revision) throw new BookError("UNDO_STALE", "The book has newer changes. Review the photos before removing them.", 409);
+      if (current.pipeline_version === 2) {
+        await detachBookPhotos(tx, [data.project], data.assets);
+        return;
+      }
       if ((await tx.query("SELECT 1 FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[]) LIMIT 1", [data.project, data.assets])).rowCount) {
         throw new BookError("UNDO_STALE", "These photos already belong to a memory.", 409);
       }
@@ -339,6 +396,12 @@ export async function updateGallery(owner: string, raw: unknown) {
 
 
 export async function undoPhotoCorrection(tx: Tx, owner: string, change: string, project?: string, assetOnly?: string, automatic = false) {
+  const { rows: [placement] } = await tx.query<{ project: string | null }>("SELECT project FROM place_change WHERE id=$1 AND owner=$2 AND actor=$2", [change, owner]);
+  if (placement) {
+    if (automatic || project && project !== placement.project) throw new BookError("UNDO_STALE", "This photo edit can no longer be undone.", 409);
+    await applyPlacement(tx, owner, placement.project, { op: "undoPlacement", change, request: placementRequest() });
+    return { undone: true };
+  }
   const { rows: [record] } = await tx.query<{ project: string | null; photos: PhotoChange[]; undone_assets: string[] }>(`SELECT project,photos,undone_assets
     FROM photo_metadata_change WHERE id=$1 AND owner=$2 AND undone_at IS NULL AND ($3::uuid IS NULL OR project=$3) FOR UPDATE`,
   [change, owner, project ?? null]);

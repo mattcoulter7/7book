@@ -226,6 +226,7 @@ export function InlineBookTitle({ project, title, revision }: { project: string;
 
 export function MemoryChips({ project, detail, collaborator }: { project: string; detail: Detail; collaborator?: boolean }) {
   const { memory, context } = detail;
+  const v2 = Boolean(memory.place_id);
   const router = useRouter();
   const [panel, setPanel] = useState<"date" | "place" | null>(null);
   const [message, setMessage] = useState("");
@@ -263,6 +264,11 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
       setMessage("");
       setPanel(null);
       setPendingPlace(undefined);
+      if (v2 && typeof saved?.change === "string" && "location" in fields) {
+        sessionStorage.setItem("7book-placement-undo-" + project, saved.change);
+        router.push("/projects/" + project + "?view=memories");
+        return;
+      }
       router.refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save."); }
     finally { setSaving(false); }
@@ -286,8 +292,9 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
       }} />
     {locations.fromGoogle && <MapsAttribution />}
     <div className="photo-actions">
-      <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
-        <CalendarDays size={16} /> {context.day || "Pick a day"}</button>
+      {v2 ? <span className="chip"><CalendarDays size={16} /> {context.day}</span>
+        : <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
+          <CalendarDays size={16} /> {context.day || "Pick a day"}</button>}
       <button type="button" className="quiet chip" disabled={saving} aria-expanded={panel === "place"} onClick={() => {
         setPendingPlace(undefined);
         setPanel(panel === "place" ? null : "place");
@@ -304,16 +311,16 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
     </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
-      {!pendingPlace && <PlacePicker focusSearch initial={{ ...context.venuePoint, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "",
+      {!pendingPlace && <PlacePicker canonical={v2} focusSearch initial={{ ...context.venuePoint, canonicalPlaceId: memory.place_id ?? undefined, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "",
         googlePlaceId: context.googlePlaceId, placeDetails: context.venuePoint && memory.place_regions?.length
           ? { ...context.venuePoint, regions: memory.place_regions } : undefined }}
         save={(value) => {
-          const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
+          const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null, canonicalPlaceId: value.canonicalPlaceId, placeDetails: value.placeDetails,
             coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude } };
-          if (!collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
+          if (!v2 && !collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
           else void save(fields);
         }} />}
-      {pendingPlace && <div className="activity-confirm" role="group" aria-label="Apply place to photos">
+      {!v2 && pendingPlace && <div className="activity-confirm" role="group" aria-label="Apply place to photos">
         <p>Update this place on {detail.photos.length === 1 ? "the photo" : `all ${detail.photos.length} photos`} in this memory?</p>
         <div className="photo-actions">
           <button type="button" disabled={saving} onClick={() => void save({ ...pendingPlace, applyPlaceToPhotos: true })}>Update photos too</button>

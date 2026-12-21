@@ -2,7 +2,7 @@ import { pool } from "@7book/db";
 
 const stageLabels: Record<string, string> = { complete: "Saving photos", prepare: "Finding dates and making previews",
   vision: "Looking at photos", embedding: "Finding similar shots", orientation: "Rotating photo upright",
-  group: "Finding memories", story: "Naming memories", suggest: "Choosing the best shots",
+  group: "Finding memories", resolve_places: "Finding places for photos", story: "Naming memories", suggest: "Choosing the best shots",
   review_places: "Finding places for photos", review_apply: "Applying automatic suggestions", review_undo: "Undoing automatic changes",
   export: "Making your book", credit: "Waiting for credits" };
 
@@ -48,10 +48,12 @@ export async function readActivity(owner: string, project?: string) {
     LEFT JOIN memory_story_draft d ON d.id=(t.payload->>'draft')::uuid
     LEFT JOIN memory m ON m.id=coalesce(d.memory,(t.payload->>'memory')::uuid) LEFT JOIN project p ON p.id=m.project
     LEFT JOIN project task_book ON t.kind='group' AND task_book.id=(t.payload->>'project')::uuid AND task_book.owner=a.owner
-    WHERE coalesce(a.owner,u.owner,p.owner)=$1
+    WHERE coalesce(a.owner,u.owner,p.owner,t.owner)=$1
       AND ($2::uuid IS NULL OR u.project=$2 OR p.id=$2 OR t.payload->>'project'=$2::text OR EXISTS(
-        SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included))
-      AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest','orientation')
+        SELECT 1 FROM project_asset pa WHERE pa.project=$2 AND pa.asset=a.id AND pa.owner=$1 AND pa.included)
+        OR t.kind='resolve_places' AND EXISTS(SELECT 1 FROM place_resolution_input i JOIN project_asset pa ON pa.asset=i.asset AND pa.project=$2
+          WHERE i.window_id::text=t.input_key AND pa.included))
+      AND t.kind IN ('complete','prepare','vision','embedding','group','story','suggest','orientation','resolve_places')
       AND (t.state IN ('pending','running','failed','blocked') OR t.finished_at>now()-interval '1 day' OR u.state='staged'
         OR a.awaiting_assessment_approval AND t.error='Assessment needs approval')
       AND (a.id IS NULL OR a.deleted_at IS NULL)

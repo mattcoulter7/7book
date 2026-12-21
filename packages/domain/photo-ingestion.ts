@@ -9,6 +9,8 @@ import { checksum, immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
+import { schedulePlaceEvidence } from "./place-work";
+import { attachSourceBatch } from "./projects";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { aliasesForImport, directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
@@ -53,7 +55,7 @@ export async function registerPhotoUpload(input: {
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
     const archiveNames = isPhotoArchive(input.name) ? [input.name] : [];
     const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
-      SELECT id,owner,$3,$4,$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL
+      SELECT id,owner,$3,$4,$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft
       ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL,archive_names=ARRAY(
         SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name),
         metadata_group=coalesce(excluded.metadata_group,import_batch.metadata_group)
@@ -271,6 +273,10 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     }
     await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now(),asset=$2,started_processing=$3 WHERE id=$1",
       [upload, asset.id, asset.created || Boolean(previous?.canceled)]);
+    const { rows: linked } = await tx.query<{ project: string }>(`SELECT s.project FROM project_source_batch s JOIN project p ON p.id=s.project
+      WHERE s.batch=$1 AND s.owner=$2 AND p.archived_at IS NULL ORDER BY s.project`, [session.batch, session.owner]);
+    for (const { project } of linked) await attachSourceBatch(tx, session.owner, project, session.batch);
+    if (asset.state === "ready") await schedulePlaceEvidence(tx, session.owner, [asset.id]);
     await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS
       (SELECT 1 FROM upload_session WHERE batch=$1 AND state IN ('transferring','staged'))`, [session.batch]);
     await finishIngestionTask(tx, task);
@@ -334,6 +340,7 @@ async function preparePhoto(task: IngestionTask, id: string, signal?: AbortSigna
          WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import ORDER BY pa.project`, [id, asset.owner],
       );
       for (const book of books) await queueGrouping(tx, book.id, id);
+      await schedulePlaceEvidence(tx, asset.owner, [id]);
       if (hosted) {
         await admitPhotoAnalysis(tx, asset.owner, id, photo.derivatives.analysis.checksum);
       } else {

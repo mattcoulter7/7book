@@ -15,6 +15,7 @@ const text = z.string().trim().min(1).max(350).refine((value) => !/[<>\p{Cc}]/u.
 const coordinates = z.number().finite();
 const match = z.object({
   name: text, city: text, town: text, village: text, suburb: text, district: text, county: text,
+  place_id: z.string().min(1).max(512).optional(),
   state: text, country: text, formatted: text, address_line1: text, result_type: text, category: text,
   categories: z.array(z.string()).optional(), lat: coordinates.min(-90).max(90), lon: coordinates.min(-180).max(180),
   bbox: z.object({ lon1: coordinates, lat1: coordinates, lon2: coordinates, lat2: coordinates }).optional().catch(undefined),
@@ -35,7 +36,7 @@ function normalize(raw: unknown, nearby: boolean) {
   const regions = [...new Set([value.suburb, value.district, locality, value.county, value.state, value.country]
     .filter((name): name is string => Boolean(name && name.length <= 100)))];
   return [{ placeLabel: name.slice(0, 100), latitude: value.lat, longitude: value.lon, detail: value.formatted,
-    category, specific, locality, regions, boundary, source: "geoapify" as const }];
+    category, specific, locality, regions, boundary, providerId: value.place_id, source: "geoapify" as const }];
 }
 
 type Match = ReturnType<typeof normalize>[number];
@@ -60,7 +61,7 @@ export async function reserveGeoapifyCredits(db: Pick<Tx, "query">, credits: num
   throw new BookError("PLACE_BUSY", "Place lookup is busy. Try again shortly.", 503);
 }
 
-async function lookup(operation: Operation, params: Record<string, string>, signal?: AbortSignal, retry = false): Promise<Match[]> {
+async function lookup(operation: Operation, params: Record<string, string>, signal?: AbortSignal, retry = false, ownerScope?: string): Promise<Match[]> {
   const apiKey = process.env.GEOAPIFY_API_KEY?.trim();
   if (!apiKey) {
     if (retry) throw new BookError("PLACE_UNAVAILABLE", "Place lookup hasn’t been connected.", 503);
@@ -72,9 +73,10 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
   const queryKey = new URLSearchParams(query);
   const text = query.get("text");
   if (text) queryKey.set("text", text.toLowerCase().replace(/\s+/gu, " "));
-  const key = createHash("sha256").update("v1:" + target + "?" + queryKey).digest("hex");
+  const prefix = ownerScope ? "v2:" + ownerScope + ":" : "v1:";
+  const key = createHash("sha256").update(prefix + target + "?" + queryKey).digest("hex");
   const legacyKey = queryKey.toString() === query.toString() ? key
-    : createHash("sha256").update("v1:" + target + "?" + query).digest("hex");
+    : createHash("sha256").update(prefix + target + "?" + query).digest("hex");
   const url = new URL(target, "https://api.geoapify.com");
   query.set("apiKey", apiKey);
   url.search = query.toString();
@@ -86,10 +88,10 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
     locked = true;
     signal?.throwIfAborted();
     const { rows: [known] } = await client.query<{ key: string; result: Match[] }>(
-      "SELECT key,result FROM geoapify_cache WHERE key IN ($1,$2) AND expires_at>now() ORDER BY (key=$1) DESC LIMIT 1", [key, legacyKey]);
+      "SELECT key,result FROM geoapify_cache WHERE key IN ($1,$2) AND owner IS NOT DISTINCT FROM $3::uuid AND expires_at>now() ORDER BY (key=$1) DESC LIMIT 1", [key, legacyKey, ownerScope ?? null]);
     if (known) {
-      if (known.key !== key) await client.query(`INSERT INTO geoapify_cache(key,result,expires_at)
-        SELECT $1,result,expires_at FROM geoapify_cache WHERE key=$2
+      if (known.key !== key) await client.query(`INSERT INTO geoapify_cache(key,result,expires_at,owner)
+        SELECT $1,result,expires_at,owner FROM geoapify_cache WHERE key=$2
         ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, known.key]);
       return known.result;
     }
@@ -104,8 +106,8 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
     if (!parsed.success) throw new BookError("PLACE_UNAVAILABLE", "Place lookup is temporarily unavailable.", 503);
     const rows = "features" in parsed.data ? parsed.data.features.map(({ properties }) => properties) : parsed.data.results;
     const results = rows.slice(0, 8).flatMap((row) => normalize(row, operation === "nearby"));
-    await client.query(`INSERT INTO geoapify_cache(key,result,expires_at) VALUES ($1,$2,now()+interval '180 days')
-      ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, JSON.stringify(results)]);
+    await client.query(`INSERT INTO geoapify_cache(key,result,expires_at,owner) VALUES ($1,$2,now()+interval '180 days',$3)
+      ON CONFLICT(key) DO UPDATE SET result=excluded.result,expires_at=excluded.expires_at`, [key, JSON.stringify(results), ownerScope ?? null]);
     return results;
   } catch (error) {
     if (retry) {
@@ -119,17 +121,17 @@ async function lookup(operation: Operation, params: Record<string, string>, sign
   }
 }
 
-export function searchGeoapify(query: string, near?: Place, signal?: AbortSignal, retry = false, autocomplete = false) {
+export function searchGeoapify(query: string, near?: Place, signal?: AbortSignal, retry = false, autocomplete = false, ownerScope?: string) {
   return lookup(autocomplete ? "autocomplete" : "search", { text: query.trim().normalize("NFC"), format: "json", limit: "6",
-    ...(near ? { bias: `proximity:${near.longitude.toFixed(5)},${near.latitude.toFixed(5)}` } : {}) }, signal, retry);
+    ...(near ? { bias: `proximity:${near.longitude.toFixed(5)},${near.latitude.toFixed(5)}` } : {}) }, signal, retry, ownerScope);
 }
 
-export async function placesAtPin(point: Place, signal?: AbortSignal, retry = false) {
+export async function placesAtPin(point: Place, signal?: AbortSignal, retry = false, ownerScope?: string) {
   const centre = `${point.longitude.toFixed(6)},${point.latitude.toFixed(6)}`;
   const nearby = await lookup("nearby", { categories: "catering,tourism,leisure,natural,entertainment,heritage,sport,accommodation",
-    filter: "circle:" + centre + ",75", bias: "proximity:" + centre, limit: "8" }, signal, retry);
+    filter: "circle:" + centre + ",75", bias: "proximity:" + centre, limit: "8" }, signal, retry, ownerScope);
   if (nearby.length) return nearby.sort((a, b) => distanceKm(point, a) - distanceKm(point, b));
-  const reverse = await lookup("reverse", { lat: point.latitude.toFixed(6), lon: point.longitude.toFixed(6), format: "json", limit: "1" }, signal, retry);
+  const reverse = await lookup("reverse", { lat: point.latitude.toFixed(6), lon: point.longitude.toFixed(6), format: "json", limit: "1" }, signal, retry, ownerScope);
   return reverse.map((entry) => entry.specific || !entry.locality ? entry : { ...entry, placeLabel: entry.locality.slice(0, 100) });
 }
 

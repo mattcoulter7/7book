@@ -11,22 +11,25 @@ import type { Grouping, TripSource } from "@7book/clustering/memory-tree";
 import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
 import { memoryEvidence, memoryOrder, orderMemories, type Destination, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { editableProjectOwner } from "./sharing";
+import { applyPlacement, placeFromMemory, placementRequest } from "./photo-placement";
+import { effectivePhotoPlacement, rememberEditorialIntent } from "./place-day";
+import { schedulePlaceEvidence } from "./place-work";
 
 export type BoardPhoto = { id: string; name: string; stack: string | null; excluded: boolean; position: number | null; pinned: boolean;
-  score?: number | null; preferred?: boolean };
+  score?: number | null; preferred?: boolean; day?: string | null };
 export type BoardMemory = { id: string; title: string; day: string | null; location: string; hero: string | null; accent: number;
   included: boolean; revision: number; photos: BoardPhoto[]; place: Place | null; inferred: boolean; distance: number | null;
   destinations?: Destination[];
   titleManual?: boolean;
   captionTitle?: string;
   trip?: { id: string; title: string; source: TripSource; destinations?: Destination[]; namedByPlace?: boolean } | null;
-  grouping?: Grouping | null; pick_count?: number };
+  grouping?: Grouping | null; pick_count?: number; placeId?: string | null; placePickConflict?: string | null };
 
 async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) {
   const { rows } = await tx.query<MemoryPosition & Pick<BoardMemory, "title" | "hero" | "accent" | "included" | "revision" | "grouping" | "pick_count">
-    & { title_manual: boolean; trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null }>(`SELECT
+    & { title_manual: boolean; trip_title: string | null; trip_source: TripSource | null; trip_title_confirmed: boolean | null; place_pick_conflict: string | null }>(`SELECT
     m.id,m.title,start_date::text,end_date::text,date_confirmed,location,location_confirmed,latitude,longitude,position,hero,accent,included,
-    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,m.place_identity,m.title_manual,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
+    revision,trip,m.grouping,m.pick_count,m.place_regions,m.google_place_id,m.place_identity,m.place_id,m.title_manual,m.place_pick_conflict,t.title AS trip_title,t.source AS trip_source,t.title_confirmed AS trip_title_confirmed
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip WHERE m.project=$1
       AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   return orderMemories(rows, await memoryEvidence(tx, project), sort);
@@ -34,12 +37,12 @@ async function orderedBoardMemories(tx: Tx, project: string, sort: MemoryOrder) 
 
 const orderKeyFor = (ids: string[]) => createHash("sha256").update(ids.join(",")).digest("hex");
 
-export async function readBoard(actor: string, project: string, editor = false): Promise<{ revision: number; order: MemoryOrder; orderKey: string; memories: BoardMemory[]; tray: BoardPhoto[] }> {
+export async function readBoard(actor: string, project: string, editor = false): Promise<{ revision: number; order: MemoryOrder; orderKey: string; memories: BoardMemory[]; tray: BoardPhoto[]; pipelineVersion?: number }> {
   return transaction(async (tx) => {
   await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   const owner = editor ? await editableProjectOwner(tx, actor, project) : actor;
-  const { rows: [record] } = await tx.query<{ revision: number; memory_order: MemoryOrder }>(
-    "SELECT revision,memory_order FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL", [project, owner]);
+  const { rows: [record] } = await tx.query<{ revision: number; memory_order: MemoryOrder; pipeline_version: number }>(
+    "SELECT revision,memory_order,pipeline_version FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL", [project, owner]);
   if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const memories = await orderedBoardMemories(tx, project, record.memory_order);
   const { rows } = await tx.query<BoardPhoto & { memory: string | null }>(`SELECT a.id,a.name,ma.memory,ma.stack,coalesce(ma.excluded,false) AS excluded,
@@ -49,12 +52,16 @@ export async function readBoard(actor: string, project: string, editor = false):
     LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=a.id
     LEFT JOIN LATERAL (SELECT (result->>'score')::int AS score FROM asset_analysis WHERE asset=a.id AND result ? 'score' ORDER BY created_at DESC LIMIT 1) rating ON true
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included ORDER BY pa.board_position NULLS LAST,s.position NULLS LAST,pa.imported_at,a.id`, [project, owner]);
+  if (record.pipeline_version === 2) {
+    const placements = new Map((await effectivePhotoPlacement(tx, owner!, project, rows.map(({ id }) => id))).map((row) => [row.asset, row]));
+    for (const row of rows) row.day = placements.get(row.id)?.local_day ?? null;
+  }
   const byMemory = Map.groupBy(rows, (row) => row.memory);
-  return { revision: record.revision, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
-    memories: memories.map(({ memory: { id, title, title_manual, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count },
+  return { revision: record.revision, pipelineVersion: record.pipeline_version, order: record.memory_order, orderKey: orderKeyFor(memories.map(({ memory }) => memory.id)),
+    memories: memories.map(({ memory: { id, title, title_manual, hero, accent, included, revision, trip, trip_title, trip_source, trip_title_confirmed, grouping, pick_count, place_id, place_pick_conflict },
       day, location, place, destinations, inferred, distance, tripName, tripDestinations }) =>
       ({ id, title: (title_manual ? title : location || rememberedName(title)) || day || "Undated memory", titleManual: title_manual,
-        captionTitle: title_manual ? title : rememberedName(title), hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations,
+        captionTitle: title_manual ? title : rememberedName(title), hero, accent, included, revision, day, location, place, inferred, distance, grouping, pick_count, destinations, placeId: place_id, placePickConflict: place_pick_conflict,
         trip: trip && trip_title && trip_source ? { id: trip, title: trip_title_confirmed ? trip_title : tripName ?? "Photo trip",
           namedByPlace: Boolean(trip_title_confirmed || tripName),
           source: tripName ? "place" : trip_source, destinations: tripDestinations } : null, photos: byMemory.get(id) ?? [] })),
@@ -94,6 +101,83 @@ function positionBefore(order: string[], moving: string, before: string | null) 
 export async function editBoard(owner: string, project: string, action: z.infer<typeof boardAction>) {
   return transaction(async (tx) => {
     const current = await lockProject(tx, owner, project, action.op !== "add");
+    if (current.conversion_draft && action.op === "add") throw new BookError("CONVERSION_REVIEW", "Review the existing photos before activating this conversion.", 409);
+    if (current.pipeline_version === 2) {
+      if (action.op === "undo") {
+        const placement = await tx.query("SELECT 1 FROM place_change WHERE id=$1 AND project=$2", [action.change, project]);
+        if (placement.rowCount) {
+          const result = await applyPlacement(tx, owner, project, { op: "undoPlacement", change: action.change, request: placementRequest() });
+          return { revision: result.revision, message: "Change undone." };
+        }
+        const { rows: [editorial] } = await tx.query<{ before_state: BoardBefore }>(`SELECT before_state FROM board_change
+          WHERE id=$1 AND project=$2 AND owner=$3 AND NOT undone AND after_revision=$4
+          AND jsonb_array_length(before_state->'memories')=1 AND jsonb_array_length(before_state->'photos')=0
+          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'venueSplit' OR before_state ? 'venueMerge' OR before_state ? 'parent')
+          FOR UPDATE`, [action.change, project, owner, current.revision]);
+        if (editorial) {
+          const prior = editorial.before_state;
+          const memory = prior.memories[0];
+          const { rows: [valid] } = await tx.query<{ same: boolean }>(`SELECT NOT EXISTS(
+            (SELECT asset FROM memory_asset WHERE memory=$1 EXCEPT SELECT asset FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb))
+            UNION ALL (SELECT asset FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb) EXCEPT SELECT asset FROM memory_asset WHERE memory=$1)
+          ) AS same`, [memory.id, JSON.stringify(prior.items)]);
+          if (!valid.same) throw new BookError("UNDO_STALE", "The photos in this memory changed.", 409);
+          await tx.query("UPDATE memory SET hero=NULL WHERE id=$1", [memory.id]);
+          await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
+          await tx.query("DELETE FROM stack_override WHERE memory=$1", [memory.id]);
+          await tx.query(`UPDATE memory_asset ma SET stack=old.stack,excluded=old.excluded,focal_x=old.focal_x,focal_y=old.focal_y,
+            stack_preferred_at=old.stack_preferred_at FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb) old
+            WHERE ma.memory=$1 AND ma.asset=old.asset`, [memory.id, JSON.stringify(prior.items)]);
+          await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(prior.picks)]);
+          await tx.query("INSERT INTO stack_override SELECT * FROM jsonb_populate_recordset(NULL::stack_override,$1::jsonb)", [JSON.stringify(prior.stacks)]);
+          await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,automatic_picks=$4,protected=$5,revision=revision+1,
+            stack_revision=stack_revision+1,selection_revision=selection_revision+1 WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.automatic_picks, memory.protected]);
+          await rememberEditorialIntent(tx, project, [memory.id]);
+          const { rows: members } = await tx.query<{ asset: string }>("SELECT asset FROM memory_asset WHERE memory=$1 ORDER BY asset", [memory.id]);
+          await schedulePlaceEvidence(tx, current.owner, members.map(({ asset }) => asset), true, project);
+          await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [action.change]);
+          await touchBook(tx, project);
+          return { revision: current.revision + 1, message: "Change undone." };
+        }
+        const ordering = await tx.query(`SELECT 1 FROM board_change WHERE id=$1 AND project=$2
+          AND jsonb_array_length(before_state->'memories')=0 AND jsonb_array_length(before_state->'items')=0
+          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'parent')`, [action.change, project]);
+        if (!ordering.rowCount) throw new BookError("UNDO_STALE", "This change cannot be undone on this book.", 409);
+      } else if (action.op === "move") {
+        const { rows: [replay] } = await tx.query<{ result: { change: string; revision: number; assets: string[]; boardResponse?: { change: string; revision: number; memory: string | null; message: string } }; same: boolean }>(
+          "SELECT result,request->'boardRequest'=$3::jsonb AND project=$4 AS same FROM place_change WHERE actor=$1 AND request_id=$2",
+          [owner, action.request, JSON.stringify(action), project]);
+        if (replay) {
+          if (!replay.same) throw new BookError("BOARD_CHANGED", "Use a new request for this move.", 409);
+          return replay.result.boardResponse ?? { change: replay.result.change, revision: replay.result.revision, message: "Place updated." };
+        }
+        if (action.target.kind === "new") throw new BookError("PLACE_REQUIRED", "Choose a place for these photos.", 409);
+        const target = action.target.kind === "memory" ? action.target.memory : null;
+        const place = target ? await placeFromMemory(tx, project, target) : null;
+        const { rows: members } = await tx.query<{ asset: string; memory: string | null; place_id: string | null }>(`SELECT pa.asset,ma.memory,m.place_id
+          FROM project_asset pa LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
+          LEFT JOIN memory m ON m.id=ma.memory WHERE pa.project=$1 AND pa.included AND pa.asset=ANY($2::uuid[])`, [project, action.assets]);
+        if (members.length !== new Set(action.assets).size || action.from !== undefined && members.some((row) => row.memory !== action.from))
+          throw new BookError("INVALID_MEMBERSHIP", "Some photos moved. Review the refreshed memories.", 409);
+        if (members.some((row) => row.memory !== target)) {
+          if (members.every((row) => row.place_id === place) && current.revision === action.revision)
+            return { revision: current.revision, message: "These photos already have this place." };
+          const result = await applyPlacement(tx, owner, project, {
+            ...(place ? { op: "setPlace" as const, place } : { op: "clearPlace" as const }),
+            assets: action.assets, revision: action.revision, request: action.request, boardRequest: action,
+          });
+          const { rows: [destination] } = await tx.query<{ memory: string }>(
+            "SELECT memory FROM memory_asset WHERE project=$1 AND asset=ANY($2::uuid[]) ORDER BY memory LIMIT 1", [project, result.assets]);
+          const response = { change: result.change, revision: result.revision, memory: destination?.memory ?? null, message: place ? "Place updated." : "Place cleared." };
+          await tx.query("UPDATE place_change SET result=result||jsonb_build_object('boardResponse',$2::jsonb) WHERE id=$1", [result.change, JSON.stringify(response)]);
+          return response;
+        }
+      } else if (action.op !== "order" && action.op !== "sort") {
+        throw new BookError("BOOK_VERSION", "Choose a place or edit the photos in this book.", 409);
+      } else if (action.op === "order" && action.trip) {
+        throw new BookError("BOOK_VERSION", "Choose a position in the memories.", 409);
+      }
+    }
     if (action.op === "regroupPreview" || action.op === "regroup") {
       if (current.revision !== action.revision) throw new BookError("BOARD_CHANGED", "The book changed. Review the updated grouping before applying it.", 409);
       const plan = await planRegroup(tx, project);
@@ -218,6 +302,13 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     const changed = [...new Set([...sources.keys(), requested].filter((value): value is string => Boolean(value)))];
     const before = await captureBoardChange(tx, project, changed, assets);
     if (before.memories.length !== changed.length) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
+    if (current.pipeline_version === 2) {
+      before.memories = [];
+      before.items = [];
+      before.picks = [];
+      before.stacks = [];
+      before.exceptions = [];
+    }
     const reordering = action.op === "order" || ("target" in action && action.target.kind === "new" && action.target.keepPosition);
     const order = reordering
       ? (await orderedBoardMemories(tx, project, current.memory_order)).map(({ memory }) => memory.id)
@@ -232,7 +323,7 @@ export async function editBoard(owner: string, project: string, action: z.infer<
     let target: string | null = null;
     if (action.op === "order") {
       if (!order.includes(action.memory)) throw new BookError("DROP_GONE", "That memory is unavailable.", 409);
-      if (action.trip !== undefined) {
+      if (action.trip !== undefined && current.pipeline_version !== 2) {
         const { rows: [parent] } = await tx.query<NonNullable<BoardBefore["parent"]>>(
           "SELECT id,trip,trip_confirmed FROM memory WHERE project=$1 AND id=$2", [project, action.memory]);
         if (action.trip && !(await tx.query("SELECT 1 FROM memory_trip WHERE project=$1 AND id=$2", [project, action.trip])).rowCount) {

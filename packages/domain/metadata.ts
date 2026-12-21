@@ -4,6 +4,7 @@ import { BookError, id } from "@7book/contracts";
 import { googlePhotoUrl, normalizeMetadata, parseCapture, point } from "@7book/clustering/metadata";
 import { pool, transaction, type Tx } from "@7book/db";
 import { queueGrouping } from "./memory-grouping";
+import { schedulePlaceEvidence } from "./place-work";
 
 const sidecarName = /\.(?:json|xmp)$/iu;
 const filenameKey = (filename: string) => filename.normalize("NFC").toLowerCase();
@@ -112,11 +113,12 @@ export function parseSidecar(filename: string, text: string) {
 }
 
 export async function regroupAsset(tx: Tx, asset: string, owner: string) {
+  await schedulePlaceEvidence(tx, owner, [asset]);
   const { rows } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
     WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import
-      AND NOT EXISTS (SELECT 1 FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=pa.project AND ma.asset=pa.asset
+      AND (p.pipeline_version=2 OR (NOT EXISTS (SELECT 1 FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=pa.project AND ma.asset=pa.asset
         AND (ma.provenance<>'suggested' OR ma.excluded OR ma.focal_x<>0.5 OR ma.focal_y<>0.5 OR m.protected OR m.context_note<>'' OR NOT m.automatic_picks OR NOT m.included))
-      AND NOT EXISTS (SELECT 1 FROM clustering_exception e WHERE e.project=pa.project AND e.asset=pa.asset AND e.resolution IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM clustering_exception e WHERE e.project=pa.project AND e.asset=pa.asset AND e.resolution IS NOT NULL)))
     ORDER BY pa.project`, [asset, owner]);
   for (const { project } of rows) await queueGrouping(tx, project, asset);
 }
@@ -267,7 +269,7 @@ export async function receiveSidecar(owner: string, project: string, input: unkn
   const directory = directoryName(relative, filename);
   return transaction(async (tx) => {
     const { rows: [record] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key)
-      SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL ON CONFLICT(project,client_key)
+      SELECT id,owner,$3 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft ON CONFLICT(project,client_key)
       DO UPDATE SET closed_at=NULL WHERE import_batch.canceled_at IS NULL RETURNING id`, [project, owner, batch]);
     if (!record) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const matchingBatch = await metadataBatch(tx, record.id);

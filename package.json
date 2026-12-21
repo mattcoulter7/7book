@@ -1,6 +1,6 @@
 {
   "name": "7book",
-  "version": "0.6.20",
+  "version": "2.0.0",
   "private": true,
   "engines": {
     "node": ">=22.22.0"

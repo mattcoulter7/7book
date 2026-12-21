@@ -8,6 +8,8 @@ export type Spot = { kind: "order"; before: string | null; trip?: string | null 
 export type Point = { x: number; y: number };
 export const provisionalMemory = "new-memory-preview";
 
+export function isProvisionalMemory(id: string) { return id.startsWith(provisionalMemory); }
+
 export function memoryTimeline(memories: BoardMemory[]) {
   const trips = new Map<string, { trip: Trip; memories: BoardMemory[] }>();
   const timeline: { trip: Trip | null; memories: BoardMemory[] }[] = [];
@@ -80,6 +82,31 @@ export function projectBoard(board: Board, source: Source, spot: Spot | null): B
   const ids = new Set(source.ids);
   const destination = spot?.kind === "strip" ? spot.memory : undefined;
   const photos = boardPhotos(board, source);
+  if (board.pipelineVersion === 2 && spot.kind === "new") return board;
+  if (board.pipelineVersion === 2 && spot.kind === "strip" && destination) {
+    const target = board.memories.find(({ id }) => id === destination);
+    if (!target) return board;
+    const sourceCards = new Map(board.memories.flatMap((memory) => memory.photos.map(({ id }) => [id, memory] as const)));
+    if (photos.some((photo) => sourceCards.get(photo.id)?.id !== target.id)) {
+      const changing = photos.filter((photo) => sourceCards.get(photo.id)?.placeId !== target.placeId);
+      const moving = new Set(changing.map(({ id }) => id));
+      const memories = board.memories.map((memory) => ({ ...memory, photos: memory.photos.filter(({ id }) => !moving.has(id)) }));
+      let tray = board.tray.filter(({ id }) => !moving.has(id));
+      for (const [day, members] of Map.groupBy(changing, (photo) => photo.day ?? sourceCards.get(photo.id)?.day ?? null)) {
+        if (!day) { tray = [...tray, ...members]; continue; }
+        let card = memories.find((memory) => memory.placeId === target.placeId && memory.day === day);
+        if (!card) {
+          card = { ...target, id: provisionalMemory + "-" + day, day, title: target.location || target.title, titleManual: false,
+            photos: [], hero: null, revision: 1 };
+          const index = memories.findIndex((memory) => memory.day && memory.day > day);
+          memories.splice(index < 0 ? memories.length : index, 0, card);
+        }
+        const anchor = card.id === target.id && spot.beforePhoto ? card.photos.findIndex((photo) => photo.id === spot.beforePhoto) : -1;
+        card.photos.splice(anchor < 0 ? card.photos.length : anchor, 0, ...members.map((photo) => ({ ...photo, stack: null, position: photo.pinned ? photo.position : null })));
+      }
+      return { ...board, memories, tray };
+    }
+  }
   function strip(items: BoardPhoto[], memory: string | null) {
     if (memory !== destination && !items.some(({ id }) => ids.has(id))) return items;
     const remaining = items.filter((item) => !ids.has(item.id));
@@ -119,7 +146,7 @@ export function spotAt(board: HTMLElement, source: Source, point: Point, current
   let card = hit?.closest<HTMLElement>("[data-memory-card]");
   const list = board.querySelector<HTMLElement>("[data-board-list]")!;
   const cards = () => [...list.querySelectorAll<HTMLElement>("[data-memory-card]")]
-    .filter((node) => node.dataset.memoryCard !== provisionalMemory && !node.closest("[hidden]"));
+    .filter((node) => !isProvisionalMemory(node.dataset.memoryCard ?? "") && !node.closest("[hidden]"));
   const nearby = (box: DOMRect) => point.x >= box.left && point.x <= box.right && point.y >= box.top - 12 && point.y <= box.bottom + 66;
   const grid = () => compact && getComputedStyle(list).gridTemplateColumns.trim().includes(" ");
   if (source.kind === "memory") {
@@ -140,7 +167,7 @@ export function spotAt(board: HTMLElement, source: Source, point: Point, current
     return { kind: "order", before: after ? followingMemory(memories, source.memory, targetID) : targetID,
       ...(ownTrip !== targetTrip ? { trip: targetTrip ?? null } : {}) };
   }
-  const inPreview = card?.dataset.memoryCard === provisionalMemory;
+  const inPreview = isProvisionalMemory(card?.dataset.memoryCard ?? "");
   if (inPreview) {
     if (current?.kind !== "new" || !current.before || !openedAt || Math.hypot(point.x - openedAt.x, point.y - openedAt.y) < 32) return current;
     card = document.getElementById("memory-" + current.before);

@@ -202,7 +202,8 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
 function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
   if (!first) return undefined;
   const place = story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || "";
-  const content = [...new Set((place ? [place, story.chapter, story.dates, story.captionTitle] : [story.chapter, story.dates, story.captionTitle]).filter(Boolean))].join(" · ");
+  const content = [...new Set((place ? [place, story.chapter, story.dates, story.captionTitle, story.placeAttribution]
+    : [story.chapter, story.dates, story.captionTitle, story.placeAttribution]).filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));

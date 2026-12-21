@@ -145,3 +145,109 @@ jobs:
             .local/place-conflict-evidence/
           include-hidden-files: true
           retention-days: 7
+  v2-place-day:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      db:
+        image: pgvector/pgvector:0.8.1-pg16-bookworm
+        env:
+          POSTGRES_DB: seven_v2_test
+          POSTGRES_PASSWORD: seven-v2-fixture
+        ports:
+          - 55439:5432
+        options: --health-cmd "pg_isready -U postgres -d seven_v2_test" --health-interval 5s --health-timeout 5s --health-retries 12
+      kafka:
+        image: apache/kafka:4.1.1
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:59092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+        ports:
+          - 59092:9092
+    env:
+      DATABASE_URL: postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_test
+      KAFKA_BROKERS: 127.0.0.1:59092
+      KAFKA_GROUP_ID: seven-v2-ci
+      APP_ORIGIN: http://127.0.0.1:5300
+      BETTER_AUTH_SECRET: seven-v2-ephemeral-ci-fixture-secret
+      STORAGE_ROOT: ${{ github.workspace }}/.local/v2-isolated-blobs
+      IMAGE_SERVICE_URL: http://127.0.0.1:58000
+      SEVEN_DEPLOYMENT_MODE: self-hosted
+      SEVEN_V2_AUTOMATIC: '1'
+      SEVEN_V2_PLACE_RULES: gps-sign,variant,bracket,calendar-sign
+      SEVEN_V2_PUBLIC_LOOKUP: '0'
+      SEVEN_V2_SPATIAL_LOOKUP: '0'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl postgresql-client
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
+      - run: python -c "import duckdb; duckdb.connect().execute('INSTALL spatial')"
+      - run: python -m evals.v2-spatial
+      - run: npm run migrate
+      - run: node --import tsx evals/v2-batch.ts
+      - run: node --import tsx evals/v2-conversion.ts
+      - run: node --import tsx evals/v2-resolution.ts
+      - run: node --import tsx evals/v2-scale.ts
+      - run: node --import tsx evals/v2-legacy-baseline.ts
+      - run: node --import tsx evals/v2-rollout.ts
+      - run: |
+          createdb --maintenance-db="$DATABASE_URL" seven_v2_e2e
+          export DATABASE_URL=postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_e2e
+          npm run migrate
+          mkdir -p .local/wave31-axe .local/v2-isolated-blobs
+          npm pack axe-core@4.10.3 --pack-destination .local --silent
+          tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
+          npx playwright install --with-deps chromium firefox webkit
+          npm run build
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 > .local/v2-image.log 2>&1 &
+          npm run renderer > .local/v2-renderer.log 2>&1 &
+          npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
+          node --import tsx evals/v2-batch.ts --render
+          node --import tsx evals/v2-conversion.ts --render
+          node --import tsx apps/worker/main.ts > .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-ingest.ts
+          node --import tsx evals/v2-ingest.ts --zip
+          # The interaction matrix uses a stable board revision; the worker
+          # convergence and stale-commit cases run in the ingestion/resolver tests.
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          node --import tsx evals/v2-browser.ts
+          node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-browser-actions.ts
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          node --import tsx evals/v2-vision.ts
+          node --import tsx evals/v2-browser-scale.ts
+          test -s .local/v2-browser-evidence/active-cross-day-drag.png
+          test -s .local/v2-browser-evidence/cross-day-drag.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-place-day-evidence
+          include-hidden-files: true
+          path: |
+            .local/v2-browser-evidence/
+            .local/v2-spatial-evidence/
+            .local/v2-isolated-blobs/exports/
+            .local/v2-*.log
+          retention-days: 7

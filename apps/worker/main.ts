@@ -21,6 +21,8 @@ import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
 import { processGoogleDrive, pruneDriveAuthorizations } from "@7book/domain/google-drive";
 import { processGooglePicker } from "@7book/domain/google-picker";
 import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
+import { runPlaceResolution } from "@7book/domain/resolve-places";
+import { auditNextPlaceDayBook } from "@7book/domain/place-day";
 
 import { processPhotoReviewWork } from "@7book/domain/photo-review";
 
@@ -32,7 +34,7 @@ const reportQueueError = (error: Error) => console.warn("Background work error",
 async function runGrouping(task: IngestionTask) {
   const { project, asset } = z.object({ project: id, asset: id }).parse(task.payload);
   await transaction(async (tx) => {
-    const { rows: [book] } = await tx.query<PhotoBook>("SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 AND archived_at IS NULL AND NOT library_import FOR UPDATE", [project]);
+    const { rows: [book] } = await tx.query<PhotoBook>("SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 AND pipeline_version=1 AND archived_at IS NULL AND NOT library_import FOR UPDATE", [project]);
     if (!await lockIngestionTask(tx, task)) return;
     if (book) {
       const pendingImport = await tx.query(`SELECT 1 FROM upload_session own
@@ -73,7 +75,7 @@ async function runTask(task: IngestionTask) {
     void pool.query(`UPDATE processing_task SET lease_until=now()+interval '90 seconds'
       WHERE id=$1 AND state='running' AND lease_token=$2`, [task.id, task.lease_token]).catch(reportQueueError);
   }, 20_000);
-  const watch = task.kind === "complete" || task.kind === "prepare" || task.kind === "vision" || task.kind === "embedding" || task.kind === "suggest"
+  const watch = task.kind === "complete" || task.kind === "prepare" || task.kind === "vision" || task.kind === "embedding" || task.kind === "suggest" || task.kind === "resolve_places"
     ? setInterval(() => {
       void pool.query("SELECT 1 FROM processing_task WHERE id=$1 AND state='running' AND lease_token=$2", [task.id, task.lease_token])
         .then((result) => { if (!result.rowCount) controller.abort(); }).catch(reportQueueError);
@@ -85,6 +87,7 @@ async function runTask(task: IngestionTask) {
       if (task.kind === "group") await runGrouping(task);
       if (task.kind === "story") await runStory(task);
       if (task.kind === "suggest") await runCuration(task, signal);
+      if (task.kind === "resolve_places") await runPlaceResolution(task, signal);
     });
     completed = !signal.aborted;
   } catch (error) {
@@ -156,6 +159,7 @@ async function cleanup() {
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await auditNextPlaceDayBook(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});
@@ -199,6 +203,6 @@ async function calendarPlaces() {
 }
 
 Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(), driveImports(), reviewWork(),
-  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]),
+  execute(["complete", "prepare"]), execute(["complete", "prepare"]), execute(["group"]), execute(["embedding"]), execute(["resolve_places"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });
