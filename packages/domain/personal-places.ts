@@ -2,6 +2,7 @@
 import { pool, type Tx } from "@7book/db";
 import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/clustering/metadata";
+import { v2Owner } from "./photo-placement";
 
 export const personalPlaceRadiusMeters = 35;
 export type PersonalPlace = { id: string; name: string; point: Place | null; regions: string[]; assets: string[] };
@@ -10,6 +11,15 @@ export type PersonalPlaceMatch = Place & { placeLabel: string; detail?: string; 
 const words = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase().trim();
 
 export async function readPersonalPlaces(owner: string, db: Pick<Tx, "query"> = pool): Promise<PersonalPlace[]> {
+  if (await v2Owner(db, owner)) {
+    const { rows } = await db.query<{ id: string; name: string; latitude: number | null; longitude: number | null; regions: string[]; assets: string[] }>(`SELECT p.id,p.label AS name,p.latitude,p.longitude,p.regions,
+      coalesce(array_agg(DISTINCT d.asset) FILTER (WHERE a.id IS NOT NULL),'{}') AS assets
+      FROM place p LEFT JOIN photo_place_decision d ON d.place_id=p.id AND d.owner=p.owner AND d.mode='manual'
+      LEFT JOIN asset a ON a.id=d.asset AND a.deleted_at IS NULL WHERE p.owner=$1 AND p.label IS NOT NULL
+      AND EXISTS(SELECT 1 FROM photo_place_decision choice WHERE choice.place_id=p.id AND choice.mode='manual')
+      GROUP BY p.id ORDER BY p.label,p.id`, [owner]);
+    return rows.map(({ id, name, latitude, longitude, regions, assets }) => ({ id, name, point: point(latitude, longitude, true), regions, assets }));
+  }
   const { rows } = await db.query<{ asset: string; raw: RawMetadata; overrides: RawMetadata }>(`SELECT a.id AS asset,md.raw,'{}'::jsonb AS overrides
     FROM asset a JOIN asset_metadata md ON md.asset=a.id
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready'

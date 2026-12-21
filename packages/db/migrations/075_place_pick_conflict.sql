@@ -1,0 +1,1 @@
+ALTER TABLE memory ADD COLUMN place_pick_conflict text;

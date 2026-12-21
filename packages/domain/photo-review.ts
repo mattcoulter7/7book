@@ -477,7 +477,7 @@ async function candidates(db: Tx | typeof pool, owner: string, project: string, 
 }
 
 export async function photoReview(owner: string, project: string, after?: string, prefer?: string, preferKey?: string, focus?: string, onlyPicked = false, placeFirst = false, printOnly = false, type?: SuggestionType) {
-  const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import",
+  const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import AND pipeline_version=1",
     [project, owner]);
   if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const [candidatesForView, print, settings, applying] = await Promise.all([candidates(pool, owner, project, focus, onlyPicked || printOnly),
@@ -537,6 +537,8 @@ export const reviewDecision = z.discriminatedUnion("decision", [
 ]);
 
 export async function decidePhotoReview(owner: string, project: string, input: z.infer<typeof reviewDecision>, automatic = false) {
+  if ((await pool.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [project])).rowCount)
+    throw new BookError("BOOK_VERSION", "This suggestion has expired.", 409);
   if ("automatic" in input && input.automatic && !automatic) throw new BookError("REVIEW_ACTION", "Automatic suggestions run in the background.", 409);
   if (input.decision === "undo") {
     if (input.kind === "board") await editBoard(owner, project, { op: "undo", change: input.change });
@@ -561,6 +563,7 @@ export async function decidePhotoReview(owner: string, project: string, input: z
     ? await searchPhotoPlaces(input.venue.text, input.venue.point, AbortSignal.timeout(450)).catch(() => []) : [];
   const pending = await transaction(async (tx) => {
     const book = await lockProject(tx, owner, project);
+    if (book.pipeline_version === 2) throw new BookError("BOOK_VERSION", "This suggestion has expired.", 409);
     const cards = await candidates(tx, owner, project, input.asset);
     const card = cards.find(({ asset, key }) => asset === input.asset && key === input.key);
     if (!card || input.guard && card.guard !== input.guard || card.change.kind === "move" && book.revision !== input.revision) {
@@ -707,7 +710,8 @@ async function readSuggestionSettings(db: Tx | typeof pool, project: string) {
 
 export async function saveSuggestionPreference(owner: string, project: string, input: z.infer<typeof suggestionPreference>) {
   return transaction(async (tx) => {
-    await lockProject(tx, owner, project);
+    const book = await lockProject(tx, owner, project);
+    if (book.pipeline_version === 2) throw new BookError("BOOK_VERSION", "This suggestion has expired.", 409);
     await tx.query(`INSERT INTO book_suggestion_preference(project,type,enabled) VALUES ($1,$2,$3)
       ON CONFLICT(project,type) DO UPDATE SET enabled=excluded.enabled,checked_at=NULL`, [project, input.type, input.enabled]);
     if (input.enabled) {
@@ -746,7 +750,7 @@ async function scanBook() {
   const { rows: [book] } = await pool.query<{ id: string; owner: string; revision: number; indexed_revision: number | null }>(
     `SELECT p.id,p.owner,p.revision,s.revision AS indexed_revision FROM project p
     LEFT JOIN photo_review_scan s ON s.project=p.id
-    WHERE p.archived_at IS NULL AND NOT p.library_import
+    WHERE p.pipeline_version=1 AND p.archived_at IS NULL AND NOT p.library_import
       AND (s.project IS NULL OR s.scanned_at<now()-interval '5 minutes'
         OR s.revision<>p.revision AND s.scanned_at<now()-interval '30 seconds')
     ORDER BY s.scanned_at NULLS FIRST,p.id LIMIT 1`);
@@ -806,7 +810,7 @@ async function resolveSavedLookup(signal: AbortSignal) {
   if (!usesGeoapify() || !process.env.GEOAPIFY_API_KEY?.trim()) return;
   const { rows: [work] } = await pool.query<{ key: string; request: PlaceLookup; lease: string }>(`WITH next AS (
       SELECT l.key FROM photo_review_lookup l WHERE results IS NULL AND available_at<=now() AND (lease_until IS NULL OR lease_until<now())
-        AND EXISTS(SELECT 1 FROM photo_review_candidate c JOIN project p ON p.id=c.project WHERE c.lookup=l.key AND p.archived_at IS NULL)
+        AND EXISTS(SELECT 1 FROM photo_review_candidate c JOIN project p ON p.id=c.project WHERE c.lookup=l.key AND p.pipeline_version=1 AND p.archived_at IS NULL)
       ORDER BY EXISTS (SELECT 1 FROM photo_review_candidate c JOIN book_suggestion_preference s
         ON s.project=c.project AND s.type=c.type AND s.enabled WHERE c.lookup=l.key) DESC,available_at,l.key
       LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -830,7 +834,7 @@ async function resolveSavedLookup(signal: AbortSignal) {
 async function applySavedSuggestion() {
   const { rows: [work] } = await pool.query<{ project: string; owner: string; revision: number; card: Candidate; results: SavedPlaceOption[] | null }>(`WITH next AS (
     SELECT c.project,c.asset,c.key,c.card,p.owner,p.revision,l.results FROM photo_review_candidate c
-      JOIN project p ON p.id=c.project AND p.archived_at IS NULL
+      JOIN project p ON p.id=c.project AND p.pipeline_version=1 AND p.archived_at IS NULL
       JOIN book_suggestion_preference s ON s.project=c.project AND s.type=c.type AND s.enabled
       LEFT JOIN photo_review_lookup l ON l.key=c.lookup
     WHERE c.available_at<=now() AND (c.lookup IS NULL OR l.results IS NOT NULL OR c.card->>'personalAvailable'='true') AND c.card->>'conflictOnly' IS DISTINCT FROM 'true'
@@ -876,7 +880,7 @@ async function applySavedSuggestion() {
 
 async function undoSavedSuggestion() {
   const { rows: [item] } = await pool.query<{ owner: string; project: string; kind: "board" | "rotation"; change: string }>(`WITH next AS (
-    SELECT u.*,p.owner FROM photo_review_undo_task u JOIN project p ON p.id=u.project AND p.archived_at IS NULL
+    SELECT u.*,p.owner FROM photo_review_undo_task u JOIN project p ON p.id=u.project AND p.pipeline_version=1 AND p.archived_at IS NULL
     LEFT JOIN board_change b ON u.kind='board' AND b.id=u.change
     WHERE u.available_at<=now() ORDER BY u.available_at,b.created_at DESC NULLS LAST,u.project,u.change LIMIT 1 FOR UPDATE OF u SKIP LOCKED
   ) UPDATE photo_review_undo_task u SET available_at=now()+interval '3 minutes'

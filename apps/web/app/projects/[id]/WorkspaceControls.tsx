@@ -2,7 +2,7 @@
 
 import { useWorkspaceRefresh } from "./workspace-client";
 
-export function WorkspaceRefresh({ enabled }: { enabled: boolean }) {
-  useWorkspaceRefresh(enabled);
+export function WorkspaceRefresh({ enabled, project, revision }: { enabled: boolean; project?: string; revision?: number }) {
+  useWorkspaceRefresh(enabled, project, revision);
   return null;
 }

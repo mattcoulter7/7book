@@ -32,6 +32,7 @@ export const memoryInput = z.object({
   description: bounded(600).optional(),
   location: bounded(100).optional(),
   googlePlaceId: z.string().min(1).max(512).nullable().optional(),
+  canonicalPlaceId: id.optional(),
   placeDetails: savedPlace.optional(),
   locationConfirmed: z.boolean().optional(),
   applyPlaceToPhotos: z.boolean().optional(),

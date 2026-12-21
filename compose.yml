@@ -236,7 +236,7 @@ services:
       STORAGE_ROOT: /data
       HF_HOME: /models
       HF_HUB_OFFLINE: "1"
-    volumes: ["storage:/data", "embeddings:/models"]
+    volumes: ["storage:/data", "embeddings:/models", "${PLACE_INDEX_DIRECTORY:-./.local/place-index}:/place-index:ro"]
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 5s

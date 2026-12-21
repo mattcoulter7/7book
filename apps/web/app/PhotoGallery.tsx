@@ -8,6 +8,7 @@ import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gal
 import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { PlacePicker } from "./PlacePicker";
+import { savePhotoPlacement } from "./place-command-client";
 import { UploadBatchProgress } from "./UploadBatchProgress";
 import { PhotoLightbox } from "./PhotoLightbox";
 import { PhotoScore } from "./PhotoScore";
@@ -20,7 +21,7 @@ import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
 import "./gallery-groups.css";
 
-type Book = { id: string; title: string };
+type Book = { id: string; title: string; pipeline_version?: number };
 type Gallery = Awaited<ReturnType<typeof readAccountGallery>>;
 const stageText = { done: "Ready", running: "In progress", pending: "Waiting", failed: "Could not finish",
   retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Will try again", canceled: "Canceled" };
@@ -35,7 +36,7 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope }: {
+export function PhotoGallery({ initial, project, reuse = false, conversionDraft = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
   initialDay?: string; initialMap?: PhotoMapTarget; placeScope?: string;
   assign?: (assets: string[]) => Promise<boolean>;
@@ -43,11 +44,16 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   consumed?: string[];
   headerAction?: ReactNode;
   uploadTimezone?: string;
+  conversionDraft?: boolean;
 }) {
   const formatUpload = useMemo(() => new Intl.DateTimeFormat("en-AU", {
     dateStyle: "medium", timeStyle: "short", timeZone: uploadTimezone ?? "UTC",
   }), [uploadTimezone]);
   const [gallery, setGallery] = useState(initial);
+  const v2 = gallery.pipelineVersion === 2;
+  const batchRequests = useRef(new Map<string, string>());
+  const [attachBatch, setAttachBatch] = useState<string | null>(null);
+  const batchOpener = useRef<HTMLButtonElement | null>(null);
   const [selection, setSelection] = useState(emptySelection);
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("default");
@@ -181,7 +187,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     && (filter === "all" || filter === "selected" && allSelected.has(photo.id) || filter === "unpicked" && !photo.keeper
       || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict)
       || filter === "missing-date" && photo.needsDate
-      || filter === "missing-place" && (photo.missingPlaceName ?? photo.needsPlace)
+      || filter === "missing-place" && (v2 ? photo.state === "ready" && (photo.needsPlace || photo.needsDate) : photo.missingPlaceName ?? photo.needsPlace)
       || filter === "missing-coordinates" && (photo.missingCoordinates ?? photo.needsPlace)
       || filter === "assessed" && photo.score != null || filter === "unassessed" && photo.score == null
       || filter === "picked" && photo.keeper
@@ -196,7 +202,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       if (sort === "lowest-score") return (a.score ?? 101) - (b.score ?? 101);
       return matches?.visual && ranks ? ranks.get(a.id)! - ranks.get(b.id)! : 0;
     });
-  }, [searchPhotos, matches, day, membership, filter, allSelected, sort]);
+  }, [searchPhotos, matches, day, membership, filter, allSelected, sort, v2]);
   const uploadReviews = gallery.uploadReviews ?? [];
   const hasUploads = (!project || reuse) && (uploadReviews.length > 0 || gallery.photos.some((photo) => photo.upload));
   const grouping = matches?.visual ? "matches" : groupBy === "upload" && !hasUploads ? "date"
@@ -214,6 +220,47 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [geographic, similarPhotos]);
   const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project),
     [visible, width, grouping, books, membership, project]);
+  async function makeBatchBook(batch: string, title: string) {
+    if (busy) return;
+    const requestKey = batchRequests.current.get(batch) ?? crypto.randomUUID();
+    batchRequests.current.set(batch, requestKey);
+    setBusy(true);
+    setError("");
+    try {
+      const result = await libraryMutation({ op: "makeBookFromBatch", batches: [batch], title: title.slice(0, 100), requestKey });
+      window.location.assign("/projects/" + result.project + "?view=memories");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not make a book from this batch.");
+    } finally { setBusy(false); }
+  }
+  async function addBatch(batch: string, book: Book) {
+    if (busy) return;
+    const key = batch + ":" + book.id;
+    const request = batchRequests.current.get(key) ?? crypto.randomUUID();
+    batchRequests.current.set(key, request);
+    setBusy(true);
+    setError("");
+    try {
+      const result = await libraryMutation({ op: "attachBatch", project: book.id, batch, request });
+      setNotice(result.assets.length ? `Batch added to ${book.title}.` : `This batch is already in ${book.title}.`);
+      setAttachBatch(null);
+      await refresh();
+      requestAnimationFrame(() => batchOpener.current?.focus({ preventScroll: true }));
+    } catch (error) { setError(error instanceof Error ? error.message : "Could not add this batch to the book."); }
+    finally { setBusy(false); }
+  }
+  function batchActions(batch: string, title: string, pending = false) {
+    const available = books.filter((book) => book.pipeline_version === 2);
+    if (project || placeScope || !gallery.batchBooks && !available.length) return null;
+    return <div className="photo-actions batch-book-actions">
+      {gallery.batchBooks && <button type="button" className="quiet" disabled={busy || pending} onClick={() => void makeBatchBook(batch, title)}>Make book from batch</button>}
+      {!!available.length && <button type="button" className="quiet" disabled={busy || pending} aria-expanded={attachBatch === batch}
+        onClick={(event) => { batchOpener.current = event.currentTarget; setAttachBatch(attachBatch === batch ? null : batch); }}>Add batch to book</button>}
+      {attachBatch === batch && <div className="photo-actions" aria-label="Choose a book for this batch">
+        {available.map((book) => <button key={book.id} type="button" className="quiet" disabled={busy} onClick={() => void addBatch(batch, book)}>{book.title}</button>)}
+      </div>}
+    </div>;
+  }
   const visibleTiles = useMemo(() => groups.flatMap((group) => group.photos.map(({ id }) => ({ id, key: group.key + ":" + id }))), [groups]);
   const visibleIds = useMemo(() => [...new Set(visibleTiles.map(({ id }) => id))], [visibleTiles]);
   const visibleSet = useMemo(() => new Set(visibleIds), [visibleIds]);
@@ -293,7 +340,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     setError("");
     setActionError("");
     try {
-      const response = await libraryMutation({ op, assets: ids, ...(op === "correct" && project && !reuse ? { project } : {}), ...extras });
+      const response = op === "correct" && v2 ? await savePhotoPlacement(reuse ? undefined : project, ids, extras.fields as Record<string, unknown>,
+        Object.fromEntries(searchPhotos.filter((photo) => ids.includes(photo.id)).map((photo) => [photo.id, photo.placementRevision ?? null])),
+        project && !reuse ? gallery.revision : undefined)
+        : await libraryMutation({ op, assets: ids, ...(op === "correct" && project && !reuse ? { project } : {}), ...extras });
       if (op === "attach" && Array.isArray(response.assets) && response.assets.length && typeof response.revision === "number") {
         setUndo({ op: "undoAttach", project: String(extras.project), assets: response.assets, revision: response.revision });
       } else if (op === "correct" && typeof response.change === "string") {
@@ -352,8 +402,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {showFilters && <div className="photo-actions gallery-filters">
       <label>Show <select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
-        <option value="all">All photos</option><option value="review">Needs a date or place</option><option value="processing">Processing</option>
-        <option value="missing-date">Missing capture date</option><option value="missing-place">Missing place name</option>
+        <option value="all">All photos</option>{!v2 && <option value="review">Needs a date or place</option>}<option value="processing">Processing</option>
+        <option value="missing-date">Missing capture date</option><option value="missing-place">{v2 ? "Unplaced" : "Missing place name"}</option>
         <option value="missing-coordinates">Missing map coordinates</option>
         <option value="assessed">Has an assessment</option><option value="unassessed">No assessment</option><option value="picked">Top picks</option>
         {!project && <><option value="in-book">In a photo book</option><option value="outside-books">Outside every photo book</option></>}
@@ -399,6 +449,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       <div key={entry.id} className="gallery-review-upload">
         <div><strong>{entry.name}</strong><time dateTime={new Date(entry.created_at).toISOString()}>{formatUpload.format(new Date(entry.created_at))}</time></div>
         <Link href={"/reports?batch=" + entry.id}>{entry.pending ? "Review processing" : entry.preparing ? "View progress" : entry.progress?.processing?.active ? "View processing" : entry.failed ? "View upload issue" : "Upload details"}</Link>
+        {batchActions(entry.id, entry.name, Boolean(entry.pending))}
         <UploadBatchProgress progress={entry.progress} pending={entry.pending} />
       </div>)}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
@@ -416,7 +467,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         const mixed = count > 0 && !checked;
         const reservedHeight = (upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + 6, 0);
         return <section key={group.key} className={grouping === "upload" ? "gallery-group gallery-upload-group" : "gallery-group"} data-gallery-group={group.key}
-          style={{ width: group.width, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
+          style={{ width: group.width, contentVisibility: visible.length <= 200 ? "visible" : undefined, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
           <div className="gallery-day">
             <button className="check-circle group-check" type="button" role="checkbox" aria-checked={mixed ? "mixed" : checked}
               aria-label={(checked ? "Deselect " : "Select ") + groupLabel + " photos"} title={(checked ? "Deselect " : "Select ") + groupLabel + " photos"}
@@ -437,6 +488,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
               {upload && <time dateTime={upload.at}>{uploadedAt}</time>}
               {upload?.approved &&
                 <Link href={"/reports?batch=" + upload.id}>Upload details</Link>}
+              {upload && !uploadReviews.some((entry) => entry.id === upload.id && (entry.pending || entry.preparing || entry.failed || entry.progress?.processing?.active)) && batchActions(upload.id, label)}
             </div>}
           </div>
           {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={{ height }}>
@@ -517,13 +569,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       <button className="icon-button" type="button" aria-label="Clear selection" title="Clear selection" disabled={busy} onClick={() => clear(true)}><X size={18} /></button>
       {assign ? <button className="icon-button" type="button" aria-label="Add to memory" title="Add to memory" onClick={() => void assignSelected()}><BookPlus size={20} /></button>
         : (!project || reuse) && <button className="icon-button" type="button" aria-label="Add to book" title="Add to book" disabled={busy} onClick={(event) => openAction("attach", event)}><BookPlus size={20} /></button>}
-      {project && !reuse && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" disabled={busy} onClick={(event) => openAction("remove", event)}><Trash2 size={19} /></button>}
+      {project && !reuse && !conversionDraft && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" disabled={busy} onClick={(event) => openAction("remove", event)}><Trash2 size={19} /></button>}
       {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" disabled={busy} onClick={(event) => openAction("trash", event)}><Trash2 size={19} /></button>}
       {!reuse && <button className="icon-button" type="button" aria-label="Share selected photos" title="Share selected photos" disabled={busy}
         onClick={(event) => openAction("share", event)}><Share2 size={18} /></button>}
       <button className="icon-button" type="button" aria-label="Set date" title="Set date" disabled={busy} onClick={(event) => openAction("date", event)}><CalendarDays size={20} /></button>
       <button className="icon-button" type="button" aria-label="Set place" title="Set place" disabled={busy} onClick={(event) => openAction("place", event)}><MapPin size={20} /></button>
-      {!reuse && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
+      {!reuse && !conversionDraft && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
       {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
     </div>}
     {action && selecting && <div ref={actionPanel} tabIndex={-1} className="panel gallery-action" role="dialog" aria-label="Change selected photos">
@@ -536,10 +588,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <button disabled={busy || !targetBook} onClick={() => void apply("attach", { project: targetBook })}>Add {allSelected.size} {allSelected.size === 1 ? "photo" : "photos"}</button>
       </>}
       {action === "remove" && <>
-        <p>These photos will leave this book, including any spreads and the cover that use them. Empty memories will be deleted. The photos stay in All photos.</p>
+        <p>These photos will leave this book, including any spreads and the cover that use them. Empty memories will be {v2 ? "hidden" : "deleted"}. The photos stay in All photos.</p>
       </>}
       {action === "trash" && <>
-        <p>These photos will be removed from your library and books. Empty memories will be deleted. For 30 days you can restore the photos to your library from Recently removed.</p>
+        <p>These photos will be removed from your library and books. Empty memories will leave the affected books. For 30 days you can restore the photos to your library from Recently removed.</p>
       </>}
       {(action === "remove" || action === "trash") && <>
         {removal === undefined && <small role="status">Checking affected books…</small>}
@@ -548,7 +600,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           <strong>{book.book}</strong>
           {book.cover && <small>Cover photo will be reset</small>}
           {!!book.memories.length && <small>Memories affected · {book.memories.join(", ")}</small>}
-          {!!book.empty.length && <small>Memories deleted · {book.empty.join(", ")}</small>}
+          {!!book.empty.length && <small>Memories {book.pipelineVersion === 2 ? "hidden" : "deleted"} · {book.empty.join(", ")}</small>}
         </li>)}</ul>}
         <button disabled={busy || removal === undefined} onClick={() => void apply(action, action === "remove" ? { project } : {})}>
           {action === "trash" ? "Remove selected photos" : `Remove ${allSelected.size} ${allSelected.size === 1 ? "photo" : "photos"} from this book`}
@@ -567,11 +619,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         if (end && end < start) { setActionError("Choose an end day on or after the first day."); return; }
         void apply("correct", { fields: end && end !== start ? { dateRange: { start, end } } : { day: start } });
       }}><label>Capture day<input name="day" type="date" required /></label>
-        <label>End day (optional)<input name="end" type="date" /></label>
+        {!v2 && <label>End day (optional)<input name="end" type="date" /></label>}
         <button disabled={busy}>Save dates</button></form>}
-      {action === "place" && <PlacePicker focusSearch save={(value) => void apply("correct", { fields: {
+      {action === "place" && <PlacePicker canonical={v2} focusSearch save={(value) => void apply("correct", { fields: {
         placeLabel: value.placeLabel, latitude: value.latitude ?? null, longitude: value.longitude ?? null,
-        googlePlaceId: value.googlePlaceId ?? null, placeDetails: value.placeDetails,
+        googlePlaceId: value.googlePlaceId ?? null, canonicalPlaceId: value.canonicalPlaceId, placeDetails: value.placeDetails,
       } })} />}
       {actionError && <p role="alert">{actionError}</p>}
       <button className="quiet" disabled={busy} onClick={closeAction}>Cancel</button>

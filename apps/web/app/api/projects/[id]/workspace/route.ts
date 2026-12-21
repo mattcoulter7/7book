@@ -13,9 +13,13 @@ import { editableProjectOwner, editSharing, sharingAction } from "@7book/domain/
 import { pool } from "@7book/db";
 import { decidePhotoReview, photoReview, reviewDecision, reviewKey, suggestionTypes, suggestionPreference, saveSuggestionPreference } from "@7book/domain/photo-review";
 import { latestVenueChange, saveVenueDecisions, venueDecisions, venuePairs } from "@7book/domain/memory-venues";
+import { changePhotoPlacement, placementAction, requirePlacementVersion } from "@7book/domain/photo-placement";
+import { decidePlaceGroup, groupPlaceAction } from "@7book/domain/place-questions";
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("placement"), input: placementAction }),
+  z.object({ type: z.literal("placeGroup"), input: groupPlaceAction }),
   z.object({ type: z.literal("sharing"), input: sharingAction }),
   z.object({ type: z.literal("board"), input: boardAction }),
   z.object({ type: z.literal("assign"), input: z.unknown() }),
@@ -51,8 +55,15 @@ export async function GET(request: Request, { params }: Context) {
     const project = id.parse((await params).id);
     const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
+    if (query.has("status")) {
+      if (!own && !await editableProjectOwner(pool, user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      const { rows: [status] } = await pool.query(`SELECT p.revision,EXISTS(SELECT 1 FROM export_job e WHERE e.project=p.id AND e.state IN ('pending','running')) AS exporting
+        FROM project p WHERE p.id=$1`, [project]);
+      return Response.json(status, { headers: { "cache-control": "private, no-store" } });
+    }
     if (query.has("venues")) {
       if (!own) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+      if (own.pipeline_version === 2) return Response.json({ pairs: [] }, { headers: { "cache-control": "private, no-store" } });
       const [pairs, change] = await Promise.all([venuePairs(pool, project), latestVenueChange(user.id, project)]);
       return Response.json({ pairs, undo: change?.id, merged: change?.merged }, { headers: { "cache-control": "private, no-store" } });
     }
@@ -61,6 +72,10 @@ export async function GET(request: Request, { params }: Context) {
       return Response.json(await readReplacement(user.id, id.parse(query.get("replacement"))), { headers: { "cache-control": "private, no-store" } });
     }
     if (query.has("review")) {
+      if (own?.pipeline_version === 2) {
+        if (query.has("count")) return Response.json({ suggestions: 0 });
+        throw new BookError("BOOK_VERSION", "Open your photos or memories to change a place.", 409);
+      }
       const after = id.optional().parse(query.get("after") ?? undefined);
       const prefer = id.optional().parse(query.get("prefer") ?? undefined);
       const preferKey = reviewKey.optional().parse(query.get("preferKey") ?? undefined);
@@ -99,6 +114,11 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "placement") {
+      requirePlacementVersion(project, data.input);
+      return Response.json(await changePhotoPlacement(user.id, project, data.input));
+    }
+    if (data.type === "placeGroup") return Response.json(await decidePlaceGroup(user.id, project, data.input));
     if (data.type === "renameBook") return Response.json(await renameBook(user.id, project, data.previous, data.title));
     if (data.type === "replacePhoto") {
       await replacePrintPhoto(user.id, project, data.input);

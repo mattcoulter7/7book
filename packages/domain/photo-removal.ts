@@ -1,7 +1,10 @@
 import { pool, type Tx } from "@7book/db";
+import { syncPlaceDayMemories } from "./place-day";
+import { schedulePlaceEvidence } from "./place-work";
 
 export async function photoRemovalImpact(owner: string, assets: string[], project?: string) {
-  const { rows } = await pool.query<{ book: string; cover: boolean; memories: string[]; empty: string[] }>(`SELECT p.title AS book,
+  const { rows } = await pool.query<{ book: string; pipelineVersion: number; cover: boolean; memories: string[]; empty: string[] }>(`SELECT p.title AS book,
+    p.pipeline_version AS "pipelineVersion",
     coalesce(p.cover_asset=ANY($2::uuid[]),false) AS cover,
     ARRAY(SELECT m.title FROM memory m WHERE m.project=p.id AND EXISTS (
       SELECT 1 FROM memory_asset ma WHERE ma.memory=m.id AND ma.asset=ANY($2::uuid[])) ORDER BY m.position) AS memories,
@@ -16,6 +19,16 @@ export async function photoRemovalImpact(owner: string, assets: string[], projec
 }
 
 export async function detachBookPhotos(tx: Tx, projects: string[], assets: string[]) {
+  const { rows: v2 } = await tx.query<{ id: string; owner: string }>("SELECT id,owner FROM project WHERE id=ANY($1::uuid[]) AND pipeline_version=2 ORDER BY id FOR UPDATE", [projects]);
+  for (const { id, owner } of v2) {
+    await tx.query("UPDATE project_asset SET included=false,board_position=NULL WHERE project=$1 AND asset=ANY($2::uuid[])", [id, assets]);
+    const result = await syncPlaceDayMemories(tx, id, assets);
+    if (!result.changed.length) await tx.query("UPDATE project SET revision=revision+1,updated_at=now() WHERE id=$1", [id]);
+    await schedulePlaceEvidence(tx, owner, assets, true, id);
+  }
+  const projected = new Set(v2.map(({ id }) => id));
+  projects = projects.filter((id) => !projected.has(id));
+  if (!projects.length) return;
   const { rows } = await tx.query<{ memory: string }>(`SELECT DISTINCT memory FROM memory_asset
     WHERE project=ANY($1::uuid[]) AND asset=ANY($2::uuid[])`, [projects, assets]);
   const memories = rows.map(({ memory }) => memory);

@@ -176,6 +176,7 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
             Unzip the page images and upload them as JPEGs. Review the cover, page edges and binding in VistaPrint’s preview. Use the PDF as a proof of your whole book.</p>
           {(interiorCount < 24 || interiorCount > 120) && <p>This book has {interiorCount} interior {interiorCount === 1 ? "page" : "pages"}. VistaPrint advertises 24–120 for hardcover books. Check the page range for your chosen binding.</p>}
         </details>}
+        {"omissions" in data && typeof data.omissions === "number" && data.omissions > 0 && <p>{data.omissions} {data.omissions === 1 ? "photo is" : "photos are"} missing a place or date and won’t print.</p>}
         {issues.length > 0 && <ul className="preflight">{issues.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         {warnings.length > 0 && <details>
           <summary>{warnedPhotos} {warnedPhotos === 1 ? "image" : "images"} below 300 PPI after cropping</summary>
@@ -191,11 +192,12 @@ export function BookPreview({ project, book: data, requested, memory, zoom, coll
           })}</ul>
         </details>}
         {manual && <p>Some selected photos are still waiting for a rating or similarity check.</p>}
-        {blocked && <p>Include at least one page to export.</p>}
-        {reviewNeeded && !blocked && <label className="check-line"><input type="checkbox" checked={confirmed}
+        {blocked && !scene.pages.some((page) => page.memory && page.frames.length) && <p>Include at least one memory with a photo to export.</p>}
+        {book.conversion_draft && <p>Review and activate this conversion before exporting.</p>}
+        {reviewNeeded && !blocked && !book.conversion_draft && <label className="check-line"><input type="checkbox" checked={confirmed}
           onChange={(event) => setReview(event.target.checked ? reviewKey : "")} />
           I’ve reviewed the preview and want to export it as shown.</label>}
-          <button disabled={busy || !!pending || cropPending || pdfLimitChanged || Boolean(limitIssue) || blocked || (reviewNeeded && !confirmed)}
+          <button disabled={busy || !!pending || cropPending || pdfLimitChanged || Boolean(limitIssue) || blocked || book.conversion_draft || (reviewNeeded && !confirmed)}
           onClick={() => { setExporting(true); void mutate({ type: "book", input: { op: "export", revision: book.revision, request: crypto.randomUUID(),
             manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
           () => setNotice("Export requested. You can leave and come back to download it when it’s ready.")); }}>Export book &amp; pages</button>

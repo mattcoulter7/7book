@@ -4,6 +4,7 @@ import { purgePrivateObject } from "@7book/storage";
 import { hosted, lockBilling, settleCredit } from "./credits";
 import { notify } from "./notifications";
 import { detachBookPhotos } from "./photo-removal";
+import { schedulePlaceEvidence } from "./place-work";
 
 const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project
   WHERE pa.asset=a.id AND pa.included AND NOT p.library_import)
@@ -28,6 +29,7 @@ export async function trashLibraryPhotos(owner: string, input: string[]) {
     }
     if (projectIds.length) await detachBookPhotos(tx, projectIds, assets);
     await tx.query("UPDATE asset SET deleted_at=transaction_timestamp() WHERE id=ANY($1::uuid[])", [assets]);
+    await schedulePlaceEvidence(tx, owner, assets);
     const { rows: [change] } = await tx.query<{ id: string }>(`INSERT INTO library_removal(owner,assets,removed_at)
       VALUES ($1,$2,transaction_timestamp()) RETURNING id`, [owner, assets]);
     if (hosted) await notify(tx, owner, "photos_archived", "photos-archived:" + change.id,
@@ -45,6 +47,7 @@ export async function undoLibraryRemoval(owner: string, change: string) {
     const restored = await tx.query(`UPDATE asset a SET deleted_at=NULL FROM library_removal r
       WHERE r.id=$1 AND a.owner=r.owner AND a.id=ANY(r.assets) AND a.deleted_at=r.removed_at AND NOT a.purge_pending`, [change]);
     if (!restored.rowCount) throw new BookError("UNDO_STALE", "These photos have since changed or been purged.", 409);
+    await schedulePlaceEvidence(tx, owner, removal.assets);
     await tx.query("UPDATE library_removal SET undone_at=now() WHERE id=$1", [change]);
     return { undone: true };
   });

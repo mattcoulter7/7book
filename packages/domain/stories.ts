@@ -129,7 +129,7 @@ export async function regenerateNames(owner: string, project: string, memories: 
 export async function queueAutomaticStories() {
   const { rows } = await pool.query<{ id: string; project: string; owner: string }>(`SELECT m.id,m.project,p.owner
     FROM memory m JOIN project p ON p.id=m.project JOIN app_profile a ON a.id=p.owner AND a.enabled
-    WHERE m.included AND m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.automatic_title_attempted AND m.title='Untitled memory'
+    WHERE p.pipeline_version=1 AND m.included AND m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.automatic_title_attempted AND m.title='Untitled memory'
       AND m.description='' AND p.archived_at IS NULL AND m.refresh_picks_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
         AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
@@ -153,7 +153,7 @@ export async function runStory(task: IngestionTask) {
   const { draft } = z.object({ draft: id }).parse(task.payload);
   const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; automatic?: boolean; location?: string | null;
     place?: { latitude: number; longitude: number }; confirmedPlace?: boolean; photos?: { venueText?: string | null }[];
-    leadingVenue?: { name: string; regions: string[] } | null }; project: string; owner: string }>(`SELECT d.input,m.project,p.owner
+    leadingVenue?: { name: string; regions: string[] } | null }; project: string; owner: string; pipeline_version: number }>(`SELECT d.input,m.project,p.owner,p.pipeline_version
     FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
   if (!record) return transaction((tx) => finishIngestionTask(tx, task));
   const cancelled = new AbortController();
@@ -166,7 +166,8 @@ export async function runStory(task: IngestionTask) {
   const coordinate = record.input.place && point(record.input.place.latitude, record.input.place.longitude, true);
   let resolved: Awaited<ReturnType<typeof resolvePhotoPlace>> = null;
   try {
-    if (record.input.confirmedPlace && record.input.location) title = record.input.location;
+    if (record.pipeline_version === 2) title = record.input.location ?? record.input.leadingVenue?.name ?? null;
+    else if (record.input.confirmedPlace && record.input.location) title = record.input.location;
     else if (record.input.leadingVenue?.name) {
       title = record.input.leadingVenue.name;
       regions = record.input.leadingVenue.regions;
@@ -223,8 +224,9 @@ export async function runStory(task: IngestionTask) {
     }
     const result = title ? { title: title.slice(0, 70), description: "" } : null;
     if (current && current.revision === current.expected && !current.archived_at && !current.title_manual && result) {
-      await tx.query(`UPDATE memory SET title=$2,location=CASE WHEN location_confirmed THEN location ELSE $2 END,place_regions=$4,
-        protected=protected OR $3,revision=revision+1 WHERE id=$1`, [current.memory, result.title, !record.input.automatic, JSON.stringify(regions)]);
+      await tx.query(`UPDATE memory SET title=$2,location=CASE WHEN location_confirmed OR $5 THEN location ELSE $2 END,
+        place_regions=CASE WHEN $5 THEN place_regions ELSE $4::jsonb END,
+        protected=protected OR $3,revision=revision+1 WHERE id=$1`, [current.memory, result.title, !record.input.automatic, JSON.stringify(regions), record.pipeline_version === 2]);
       if (record.input.automatic && current.trip && resolved && coordinate) {
         const tripEvidence = await memoryEvidence(tx, record.project);
         const { rows: children } = await tx.query<{ id: string }>("SELECT id FROM memory WHERE trip=$1", [current.trip]);

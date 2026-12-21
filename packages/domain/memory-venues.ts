@@ -169,7 +169,7 @@ export function partitionVenues<T extends Member>(members: T[], decisions: Reado
 }
 
 export async function queueVenueReconciliation(tx: Tx, project: string) {
-  await tx.query("UPDATE project SET reconcile_venues_at=coalesce(reconcile_venues_at,now()) WHERE id=$1 AND NOT library_import", [project]);
+  await tx.query("UPDATE project SET reconcile_venues_at=coalesce(reconcile_venues_at,now()) WHERE id=$1 AND pipeline_version=1 AND NOT library_import", [project]);
 }
 
 export async function checkVenueMove(tx: Tx, project: string, memory: string, assets: string[]) {
@@ -190,6 +190,7 @@ export async function checkVenueMove(tx: Tx, project: string, memory: string, as
 }
 
 export async function reconcileBookVenues(tx: Tx, project: string) {
+  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [project])).rowCount) return { split: 0, merged: 0 };
   const [groups, decisions] = await Promise.all([venueMembers(tx, project), bookVenueRelations(tx, project)]);
   let split = 0;
   let before: BoardBefore | undefined;
@@ -305,7 +306,7 @@ export async function latestVenueChange(owner: string, project: string) {
 
 export async function saveVenueDecisions(owner: string, project: string, input: z.infer<typeof venueDecisions>) {
   return transaction(async (tx) => {
-    if (!(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL FOR UPDATE",
+    if (!(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=1 AND NOT library_import AND archived_at IS NULL FOR UPDATE",
       [project, owner])).rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const available = new Map((await venuePairs(tx, project, input.some(({ reviewed }) => reviewed))).map((pair) => [venuePairKey(pair.first, pair.second), pair]));
     for (const { first, second, relation, reviewed } of input) {
@@ -327,7 +328,7 @@ export async function saveVenueDecisions(owner: string, project: string, input: 
 }
 
 export async function reconcilePendingVenues() {
-  const { rows } = await pool.query<{ id: string }>(`SELECT id FROM project WHERE reconcile_venues_at<=now() AND archived_at IS NULL
+  const { rows } = await pool.query<{ id: string }>(`SELECT id FROM project WHERE pipeline_version=1 AND reconcile_venues_at<=now() AND archived_at IS NULL
     ORDER BY reconcile_venues_at,id LIMIT 4`);
   for (const { id } of rows) await transaction(async (tx) => {
     if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND reconcile_venues_at<=now() AND archived_at IS NULL FOR UPDATE", [id])).rowCount)

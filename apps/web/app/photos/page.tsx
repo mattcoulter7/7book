@@ -38,6 +38,6 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
     <PhotoAccessTabs shared={false} />
     {transfers && <BookPhotos heading="All photos" project={upload} initial={transfers} uploadOnly credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()} />}
     <PhotoGallery key={`${date ?? ""}:${location.data ?? ""}:${book ?? ""}`} initial={data} initialPhoto={photo}
-      initialDay={date} initialMap={map} uploadTimezone={user.timezone} books={books.map(({ id, title }) => ({ id, title }))} />
+      initialDay={date} initialMap={map} uploadTimezone={user.timezone} books={books.map(({ id, title, pipeline_version }) => ({ id, title, pipeline_version }))} />
   </section>;
 }

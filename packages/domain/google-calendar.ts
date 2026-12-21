@@ -3,6 +3,7 @@ import { z } from "zod";
 import { BookError } from "@7book/contracts";
 import { pool, type Tx } from "@7book/db";
 import { googleOAuthClient } from "./google-oauth";
+import { scheduleOwnerCalendar } from "./place-work";
 
 const scope = "https://www.googleapis.com/auth/calendar.readonly";
 const hash = (text: string) => createHash("sha256").update(text).digest("base64url");
@@ -107,6 +108,7 @@ async function finishCalendarConnection(client: Tx, owner: string, code: string,
       if (connected) {
         await client.query("DELETE FROM google_calendar_connection WHERE owner=$1", [owner]);
         await client.query("INSERT INTO google_calendar_connection(owner,refresh_secret) VALUES ($1,$2)", [owner, sealed]);
+        await scheduleOwnerCalendar(client, owner);
       }
       await client.query("COMMIT");
       if (connected) newToken = undefined;
@@ -121,11 +123,24 @@ async function finishCalendarConnection(client: Tx, owner: string, code: string,
 
 export async function disconnectGoogleCalendar(owner: string) {
   await withConnectionLock(owner, async (client) => {
+    await client.query("BEGIN");
+    let connection: { id: string; refresh_secret: string } | undefined;
+    try {
     await client.query("DELETE FROM google_calendar_authorization WHERE owner=$1", [owner]);
-    const { rows: [connection] } = await client.query<{ id: string; refresh_secret: string }>(
+    const { rows } = await client.query<{ id: string; refresh_secret: string }>(
       "DELETE FROM google_calendar_connection WHERE owner=$1 RETURNING id,refresh_secret", [owner]);
+    connection = rows[0];
+    await client.query("DELETE FROM place_resolution_candidate WHERE owner=$1", [owner]);
+    await client.query("DELETE FROM book_place_resolution_candidate WHERE owner=$1", [owner]);
+    await scheduleOwnerCalendar(client, owner);
+    await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
     if (connection) {
       accessTokens.delete(connection.id);
+      for (const [key, cached] of eventWindows) if (cached.connection === connection.id) eventWindows.delete(key);
       if (!sharedProject()) {
         try { await revoke(decryptRefreshToken(connection.refresh_secret, owner)); } catch { /* The connection has been removed locally. */ }
       }
@@ -142,6 +157,7 @@ export type CalendarEvent = z.infer<typeof calendarEvent>;
 export type CalendarConnection = { owner: string; connection: string; refresh_secret: string };
 
 const accessTokens = new Map<string, { until: number; access: string; calendars?: string[] }>();
+const eventWindows = new Map<string, { connection: string; until: number; result: Promise<CalendarEvent[]> }>();
 const calendarListPage = z.object({ items: z.array(z.object({ id: z.string() })).default([]), nextPageToken: z.string().optional() });
 
 export async function calendarEvents(connection: CalendarConnection, from: number, to: number, signal?: AbortSignal,
@@ -196,4 +212,34 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
     }
     throw error;
   }
+}
+
+/** Share an authorised local-day lookup between legacy and place-day work in the worker. */
+export async function calendarEventsForDay(connection: CalendarConnection, day: string, signal?: AbortSignal) {
+  const stillConnected = async () => Boolean((await pool.query(`SELECT 1 FROM google_calendar_connection c
+    JOIN app_profile p ON p.id=c.owner AND p.enabled WHERE c.id=$1 AND c.owner=$2 AND NOT c.needs_reconnect
+    AND NOT EXISTS(SELECT 1 FROM account_data_request WHERE owner=c.owner AND kind='close' AND state='requested')`,
+  [connection.connection, connection.owner])).rowCount);
+  signal?.throwIfAborted();
+  const key = `${connection.owner}:${connection.connection}:${day}`;
+  if (!await stillConnected()) {
+    eventWindows.delete(key);
+    return [];
+  }
+  let cached = eventWindows.get(key);
+  if (!cached || cached.until < Date.now()) {
+    if (eventWindows.size >= 64) eventWindows.delete(eventWindows.keys().next().value!);
+    const hour = 3_600_000;
+    const from = Date.parse(day + "T00:00:00Z") - 16 * hour;
+    const result = calendarEvents(connection, from, from + 56 * hour, AbortSignal.timeout(60_000), stillConnected);
+    cached = { connection: connection.connection, until: Date.now() + 300_000, result };
+    eventWindows.set(key, cached);
+    result.catch(() => { if (eventWindows.get(key)?.result === result) eventWindows.delete(key); });
+    setTimeout(() => { if (eventWindows.get(key)?.result === result) eventWindows.delete(key); }, 300_000).unref();
+  }
+  const events = await cached.result;
+  signal?.throwIfAborted();
+  if (await stillConnected()) return events;
+  eventWindows.delete(key);
+  return [];
 }

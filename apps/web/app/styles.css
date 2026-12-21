@@ -583,6 +583,8 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .drag-photo:has(.pill)::before { content: ""; position: absolute; z-index: -1; inset: 2px -5px -5px 2px; transform: rotate(5deg);
   border-radius: 10px; background: var(--lilac); border: 1px solid var(--ink); }
 .drag-photo .pill { position: absolute; right: 4px; bottom: 4px; }
+.drag-place-label { position: absolute; left: 0; top: calc(100% + 6px); max-width: 220px; width: max-content;
+  background: var(--ink); color: var(--paper); border-radius: 8px; padding: 5px 8px; font-size: .82rem; box-shadow: 2px 3px 0 #27223840; }
 .board-toast { position: fixed; left: max(12px, calc((100% - 1000px) / 2)); bottom: max(14px, env(safe-area-inset-bottom)); z-index: 5;
   max-width: min(55vw, 420px); background: var(--paper); border: 1px solid var(--ink); border-radius: 13px; box-shadow: 2px 3px 0 var(--ink); padding: 5px 9px; }
 .board:has(.gallery-selection-bar) .board-toast { bottom: max(77px, calc(env(safe-area-inset-bottom) + 65px)); }
@@ -695,6 +697,8 @@ html:has(.lightbox[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .shared-photos img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 10px; }
 @media (max-width: 640px) { .project-share-panel { right: auto; left: 0; } }
 .interactive-map { height: 270px; min-width: 180px; border-radius: 12px; overflow: hidden; background: var(--aqua); }
+.place-map-container { position: relative; }
+.place-map-loading { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; pointer-events: none; }
 .thought-cloud { background: #f3edf7; border-radius: 999px; gap: 6px; }
 .memory-hero { animation-duration: 220ms; }
 .memory-editor-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); overflow: visible; }
