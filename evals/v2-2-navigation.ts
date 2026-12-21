@@ -45,7 +45,7 @@ async function main() {
       for (const viewport of process.argv.includes("--quick") ? [screens[4]] : engine === chromium ? screens : [screens[1]]) {
         const context = await browser.newContext({ baseURL: origin, viewport, hasTouch: viewport.width <= 390, timezoneId: "Australia/Sydney", reducedMotion: "reduce" });
         await authenticate(context, token);
-        const page = await context.newPage();
+        let page = await context.newPage();
         page.setDefaultTimeout(60_000);
         const suffix = `${engine.name()}-${viewport.width}`;
         try {
@@ -83,6 +83,11 @@ async function main() {
           await settleArtwork(page);
           await frame.evaluate((node) => { if (document.activeElement !== node) throw new Error("Frame focus was not restored"); });
           await page.screenshot({ path: `${evidence}/${suffix}-returned.png` });
+          // A direct entry must work without the in-app history or return state.
+          // Dispose the prior page before opening an independently loaded link.
+          await page.close();
+          page = await context.newPage();
+          page.setDefaultTimeout(60_000);
           await page.goto(occurrenceLink(project, secondary), { waitUntil: "domcontentloaded" });
           await page.locator(`[data-frame-asset="${secondary.asset}"][aria-pressed="true"]`).waitFor();
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), true);
