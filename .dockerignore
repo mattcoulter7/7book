@@ -8,3 +8,7 @@ node_modules
 .env*
 backups
 **/__pycache__
+
+# Reference-only UX example and sample print files
+7book-v2.2-walkthrough.html
+7book-v2.2-sample.pdf
