@@ -28,7 +28,7 @@ async function main(){
   await transaction(async tx=>{
     for(const account of [owner,second]){
       await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-worker-recovery',$1::uuid::text,'Worker fixture',true)",[account]);
-      await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[account]);
+
     }
     await tx.query(`INSERT INTO asset(owner,sha256,original_key,bytes,name,width,height,state)
       SELECT $1::uuid,md5($1::uuid::text||n::text)||md5(n::text||$1::uuid::text),$1::uuid::text||'/'||n::text,100,n::text,4000,3000,'ready' FROM generate_series(1,$2::int) n`,[owner,population]);

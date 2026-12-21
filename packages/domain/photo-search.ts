@@ -9,9 +9,7 @@ import { pool, type Tx } from "@7book/db";
 import { readAccountGallery } from "./account-gallery";
 import { readReceivedPhotos } from "./photo-access";
 import { effectivePhotoPlacement, type EffectivePlacement } from "./place-day";
-import { v2Owner } from "./photo-placement";
 import { galleryPageSize } from "@7book/contracts/photos";
-import { v22UxEnabled } from "./ux-version";
 
 type SearchRow = {
   id: string | null; owner_access: boolean; name: string; note: string; width: number | null; height: number | null;
@@ -114,8 +112,8 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
       WHERE $6 AND g.viewer=$1 AND g.owner<>$1 UNION ALL
       SELECT p.owner,p.owner=$1 AS owner_access FROM project p JOIN app_profile author ON author.id=p.owner AND author.enabled
       LEFT JOIN project_share shared ON shared.project=p.id AND shared.viewer=$1
-      WHERE p.id=$2 AND p.archived_at IS NULL AND (p.owner=$1 OR (NOT $4 AND NOT p.library_import
-        AND (shared.role='edit' OR shared.role='view' AND $3::uuid IS NULL))))`;
+      WHERE p.id=$2 AND p.archived_at IS NULL AND NOT p.conversion_draft AND NOT p.historical_archive AND (p.owner=$1 OR (NOT $4 AND NOT p.library_import
+        AND (shared.role='edit' AND NOT EXISTS(SELECT 1 FROM project_history h WHERE h.project=p.id AND h.review_required) OR shared.role IN ('view','edit') AND $3::uuid IS NULL))))`;
   const { rows } = await db.query<SearchRow & { scope_owner: string }>(`${access}
     SELECT scope.owner AS scope_owner,scope.owner_access,g.* FROM scope LEFT JOIN LATERAL (
       SELECT a.id,a.name,a.context_note AS note,a.width,a.height,CASE WHEN scope.owner_access THEN md.raw END AS raw,pa.overrides,m.title,editorial.result,
@@ -136,10 +134,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
     ) g ON true`, args);
   if (!rows.length) throw new BookError("PHOTO_SEARCH_SCOPE", "These photos are unavailable.", 404);
   const scope = rows.find((row) => row.owner_access);
-  const v2 = scope && (input.project && !input.reuse
-    ? Boolean((await db.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [input.project, scope.scope_owner])).rowCount)
-    : await v2Owner(db, scope.scope_owner));
-  const effective = new Map(v2 && scope ? (await effectivePhotoPlacement(db, scope.scope_owner,
+  const effective = new Map(scope ? (await effectivePhotoPlacement(db, scope.scope_owner,
     input.reuse ? null : input.project ?? null, rows.flatMap((row) => row.owner_access && row.id ? [row.id] : []))).map((row) => [row.asset, row]) : []);
   const needle = key(text), terms = needle.split(/[\s,]+/u).filter(Boolean);
   const suggestions = new Map<string, SearchFacet & { count: number }>();
@@ -225,8 +220,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   const recommended = (["person", "tag", "place", "date"] as const).flatMap((kind) => (byKind.get(kind) ?? []).slice(0, needle ? 4 : 2));
   const limited = Boolean(visual && ids.length > 120);
   if (limited) ids = ids.slice(0, 120);
-  const modern = v2 && v22UxEnabled(viewer);
-  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids, modern || input.after ? { after: input.after, limit: modern ? galleryPageSize : undefined } : undefined, db) : undefined;
+  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids, { after: input.after, limit: galleryPageSize }, db) : undefined;
   const received = details && sharedLibrary ? await readReceivedPhotos(viewer, undefined, ids) : undefined;
   const omitVisualIdentities = visual && (sharedLibrary || !ownerAccess);
   const personOptions = [...knownPeople.values()].sort((a, b) => a.label.localeCompare(b.label));

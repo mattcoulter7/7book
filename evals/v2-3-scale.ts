@@ -11,13 +11,13 @@ import {normalizeMetadata} from "@7book/clustering/metadata";
 
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT="1";
+
   const large=process.argv.includes("--large"), owner=randomUUID(), receipt=randomUUID(), population=large?100_000:25_000, matching=650;
   const started=performance.now();
   const raw={"ExifIFD:DateTimeOriginal":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-scale',$1::uuid::text,'Scale fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     await tx.query(`INSERT INTO asset(owner,sha256,original_key,bytes,name,width,height,state)
       SELECT $1::uuid,md5($1::uuid::text||n::text)||md5(n::text||$1::uuid::text),$1::uuid::text||'/'||n::text,100,n::text,4000,3000,'ready' FROM generate_series(1,$2::int) n`,[owner,population]);
     await tx.query(`INSERT INTO photo_capture_fact(owner,asset,local_day,instant,local_time,fingerprint)

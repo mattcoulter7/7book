@@ -1,12 +1,15 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
 import { pool } from "@7book/db";
+import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { authenticate, origin, seed } from "./wave31-fixture";
 import { googleMapsFixture, googleMapsScript, waitForPhotoImage } from "./google-maps-fixture";
 
 async function main() {
   const fixture = await seed();
+  const { rows: [{ owner }] } = await pool.query<{owner:string}>("SELECT owner FROM project WHERE id=$1", [fixture.one]);
+  const placement = async () => (await effectivePhotoPlacement(pool, owner, fixture.one, [fixture.assets[0]]))[0];
   await mkdir(".local/v050-evidence", { recursive: true });
   const browser = await chromium.launch();
   try {
@@ -24,7 +27,7 @@ async function main() {
     });
     await pool.query(`UPDATE asset_metadata SET raw=raw||'{"Composite:GPSLatitude":-37.831,"Composite:GPSLongitude":144.979}'::jsonb WHERE asset=$1`, [fixture.assets[0]]);
     const firstGallery = galleryReady();
-    await page.goto(`${origin}/projects/${fixture.one}`);
+    await page.goto(`${origin}/projects/${fixture.one}?view=photos`);
     await firstGallery;
     await page.getByRole("button", { name: "Select photo", exact: true }).tap();
     await page.getByRole("button", { name: "Set place", exact: true }).tap();
@@ -46,11 +49,14 @@ async function main() {
     for (const name of ["Use 7book map", "Search places", "Enter coordinates", "Look up pin address"]) {
       assert.equal(await dialog.getByText(name, { exact: true }).count(), 0);
     }
-    const saved = page.waitForResponse((response) => response.url().endsWith("/api/library") && response.request().method() === "POST");
+    const saved = page.waitForResponse((response) => response.url().endsWith(`/api/projects/${fixture.one}/workspace`) && response.request().method() === "POST");
     await dialog.getByRole("button", { name: "Use this place", exact: true }).tap();
     assert.equal((await saved).status(), 200);
-    const { rows: [{ overrides }] } = await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [fixture.one, fixture.assets[0]]);
-    assert.deepEqual(overrides, { latitude: -37.831, longitude: 144.979, placeLabel: "Fixture Google Café", googlePlaceId: "fixture-cafe", placeEvidence: "confirmed" });
+    const cafe = await placement();
+    assert.equal(cafe.mode, "manual");
+    assert.equal(cafe.google_place_id, "fixture-cafe");
+    assert.deepEqual([cafe.label, cafe.latitude, cafe.longitude], ["Fixture Google Café", -37.831, 144.979]);
+    assert.ok(cafe.local_day);
 
     const refreshedGallery = galleryReady();
     await page.reload();
@@ -67,7 +73,9 @@ async function main() {
     await page.getByRole("button", { name: "Search an area", exact: true }).click();
     const place = page.getByRole("combobox", { name: "Find a place" });
     await place.fill("coffee near here");
-    await place.press("Enter");
+    const areaSuggestion = page.getByRole("option", {name:/Fixture Google Café/});
+    await areaSuggestion.waitFor();
+    await areaSuggestion.tap();
     await page.getByRole("button", { name: "Search this area", exact: true }).tap();
     await page.getByText("1 photo in this map area", { exact: true }).waitFor();
     const photoMap = page.getByRole("region", { name: "Photos on Google Maps", exact: true });
@@ -85,14 +93,26 @@ async function main() {
     await viewer.getByRole("button", { name: "Change capture place" }).tap();
     await viewer.getByRole("combobox", { name: "Find a place" }).fill("Nimbo");
     await viewer.getByRole("option", { name: /Nimbo Melbourne/ }).tap();
-    const venueSaved = page.waitForResponse((response) => response.url().endsWith("/api/library") && response.request().method() === "POST");
+    const venueSaved = page.waitForResponse((response) => response.url().endsWith(`/api/projects/${fixture.one}/workspace`) && response.request().method() === "POST");
     const mapRefreshed = page.waitForResponse((response) => response.url().includes("/api/photos/map?") && response.request().method() === "GET");
     await viewer.getByRole("button", { name: "Use this place" }).tap();
     assert.equal((await venueSaved).status(), 200);
     assert.equal((await mapRefreshed).status(), 200);
-    const savedVenue = await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [fixture.one, fixture.assets[0]]);
-    assert.deepEqual(savedVenue.rows[0].overrides, { latitude: null, longitude: null, placeLabel: "", googlePlaceId: "fixture-nimbo", placeEvidence: "confirmed" });
+    const savedVenue = await placement();
+    assert.deepEqual([savedVenue.mode, savedVenue.google_place_id, savedVenue.label, savedVenue.latitude, savedVenue.longitude], ["manual", "fixture-nimbo", null, null, null]);
+    assert.equal(savedVenue.local_day, cafe.local_day);
+    assert.notEqual(savedVenue.place_id, cafe.place_id);
+    // Finish the photo-viewer journey before reloading the map. Reloading its
+    // deep link legitimately resolves the venue for the viewer as well.
+    await viewer.getByRole("button", {name:"Close photo",exact:true}).tap();
+    await viewer.waitFor({state:"hidden"});
+    await page.waitForURL(url=>!url.searchParams.has("photo"));
+    const reloadedGallery=galleryReady();
     await page.reload();
+    await reloadedGallery;
+    assert.equal(await viewer.count(),0);
+    const mapTools=page.locator("details.gallery-extra-tools");
+    if (!(await mapTools.evaluate((details:HTMLDetailsElement)=>details.open))) await mapTools.locator("summary").tap();
     await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
     await photoMap.getByText("1 photo with a location · Google Maps", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => (window as Window & { googlePlaceResolved?: number }).googlePlaceResolved), 1);
@@ -113,7 +133,7 @@ async function main() {
     await authenticate(fallback, fixture.token);
     await fallback.route(googleMapsScript, (route) => route.abort());
     const offline = await fallback.newPage();
-    await offline.goto(`${origin}/projects/${fixture.one}`);
+    await offline.goto(`${origin}/projects/${fixture.one}?view=photos`);
     await offline.getByLabel("Photo search filters", { exact: true }).click();
     await offline.getByRole("button", { name: "Search an area", exact: true }).click();
     await offline.getByText("The map is unavailable.", { exact: true }).waitFor();

@@ -9,6 +9,7 @@ import { pool, transaction } from "@7book/db";
 import { cleanFinishedUploads, photoStaging, registerPhotoUpload, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { readAccountGallery } from "@7book/domain/account-gallery";
 import { createProject } from "@7book/domain/projects";
+import { auditPlaceDayMemories } from "@7book/domain/place-day";
 import type { IngestionTask } from "@7book/domain/task-state";
 import { storagePath } from "@7book/storage";
 import { authenticate, origin, seed } from "./wave31-fixture";
@@ -57,17 +58,18 @@ async function verifyLargeReuse(page: Page, owner: string, project: string, asse
   });
   await page.goto("/photos");
   const gallery = page.getByRole("region", { name: "Photos", exact: true });
+  await gallery.getByRole("combobox", { name: "Group photos by" }).selectOption("upload");
   const group = gallery.locator(`[data-gallery-group="${batch}"]`);
   await group.getByRole("checkbox").press("Space");
   await gallery.getByText(`${assets.length} selected`, { exact: true }).waitFor();
   await gallery.getByRole("button", { name: "Add to book", exact: true }).click();
-  const action = gallery.getByRole("dialog", { name: "Change selected photos" });
-  await action.getByRole("button", { name: "Batch reuse fixture", exact: true }).click();
+  const action = gallery.getByRole("dialog", { name: `Use ${assets.length} photos`, exact: true });
+  const destination = action.getByRole("button", { name: /^Batch reuse fixture/ });
 
   async function add() {
     const result = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
       && response.request().method() === "POST");
-    await action.getByRole("button", { name: `Add ${assets.length} photos`, exact: true }).click();
+    await destination.click();
     return result;
   }
 
@@ -82,9 +84,10 @@ async function verifyLargeReuse(page: Page, owner: string, project: string, asse
   const attached = await response.json();
   assert.ok(response.ok(), JSON.stringify(attached));
   assert.deepEqual([...attached.assets].sort(), [...assets].sort());
-  const { rows: [tasks] } = await pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM processing_task
-    WHERE kind='group' AND state='pending' AND payload->>'project'=$1`, [target]);
-  assert.equal(tasks.total, assets.length);
+  const { rows: [inputs] } = await pool.query<{ total: number }>(`SELECT count(*)::int AS total FROM place_resolution_input
+    WHERE owner=$1 AND asset=ANY($2::uuid[])`, [owner, assets]);
+  assert.equal(inputs.total, assets.length, "Every attached photo has a current place-resolution input");
+  assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,target)),[],"Reusing photos cannot create invalid place-day memories");
   await gallery.getByText("Photos added to the book.", { exact: false }).waitFor();
   await gallery.getByRole("button", { name: "Undo", exact: true }).click();
   await gallery.getByText("Added photos removed from the book.", { exact: true }).waitFor();
@@ -141,9 +144,10 @@ async function check() {
       await authenticate(context, token);
       const page = await context.newPage();
       await page.goto("/photos");
+      const chooser = page.getByRole("combobox", { name: "Group photos by" });
+      await chooser.selectOption("upload");
       const group = page.locator(`[data-gallery-group="${first.id}"]`);
       await group.getByRole("heading", { name: archiveName, exact: true }).waitFor();
-      const chooser = page.getByRole("combobox", { name: "Group photos by" });
       assert.equal(await chooser.inputValue(), "upload");
       assert.equal(await group.locator("[data-gallery-photo]").count(), 2);
       for (const width of engine.name() === "chromium" ? [390, 768, 1024, 1440, 1920, 320] : [touch ? 390 : 1440]) {
@@ -185,17 +189,17 @@ async function check() {
           assert.deepEqual(violations, []);
         }
         await page.getByRole("button", { name: "Add to book", exact: true }).click();
-        const action = page.getByRole("dialog", { name: "Change selected photos" });
-        await action.getByRole("button", { name: "Empty book", exact: true }).click();
+        const action = page.getByRole("dialog", { name: "Use 2 photos", exact: true });
         const attaching = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
           && response.request().method() === "POST");
-        await action.getByRole("button", { name: "Add 2 photos", exact: true }).click();
+        await action.getByRole("button", { name: /^Empty book/ }).click();
         const response = await attaching;
         const attached = await response.json();
         assert.ok(response.ok(), JSON.stringify(attached));
         assert.deepEqual([...attached.assets].sort(), assets.slice(0, 2).sort());
         await page.getByText("Photos added to the book.", { exact: false }).waitFor();
         await page.reload();
+        await chooser.selectOption("upload");
         await group.waitFor();
         const target = await readAccountGallery(owner, empty);
         assert.deepEqual(target.photos.map(({ id }) => id), assets.slice(0, 2));

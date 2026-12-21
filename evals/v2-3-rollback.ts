@@ -8,7 +8,7 @@ import {storagePath} from "@7book/storage";
 
 async function main(){
   assert.ok(["/seven_v23_rollback_template","/seven_v23_rollback_latest"].includes(new URL(process.env.DATABASE_URL!).pathname));
-  process.env.SEVEN_V21_CONTEXT="1";
+
   const evidence=JSON.parse(await readFile(".local/v23-ingestion-evidence/result.json","utf8"));
   const owner=evidence.owner;
   const first=await readContextReceipt(owner,evidence.first);
@@ -18,7 +18,7 @@ async function main(){
   const frozen=createHash("sha256").update(await readFile(storagePath(before.artifact.key+"/book.pdf"))).digest("hex");
   assert.equal(frozen,evidence.frozen);
   const explicit=(await pool.query("SELECT count(*)::int AS n FROM photo_place_decision WHERE owner=$1 AND mode IN ('manual','clear')",[owner])).rows[0].n;
-  const paused=(await pool.query("SELECT value='true'::jsonb AS paused FROM service_setting WHERE key='v23_context_grants_disabled'")).rows[0]?.paused;
+  const paused=(await pool.query("SELECT value='true'::jsonb AS paused FROM service_setting WHERE key='context_grants_disabled'")).rows[0]?.paused;
   if(paused){
     await assert.rejects(beginContextReceipt(owner,{request:randomUUID(),files:1}),{code:"CONTEXT_UNAVAILABLE"});
   }else{

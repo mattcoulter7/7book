@@ -1,5 +1,7 @@
 ﻿# Place-day rollout and conversion
 
+> Historical rollout record for this release. For current deployment and operational controls see [latest-only operations](latest-only-operations.md). Runtime flags and cohort commands described here have been retired. This record retains its original evidence and limitations.
+
 The version gate is per book. Migrations 069 onward are additive and leave v1 projects, originals, sharing grants and snapshots intact. Fresh v2 books can be enabled for internal accounts by enrolling a fixture or authorised cohort owner:
 
 - `node --import tsx scripts/v2-place-day.ts enroll <owner-uuid>`

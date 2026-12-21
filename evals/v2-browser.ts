@@ -5,6 +5,8 @@ import { chromium, firefox, webkit, type Page } from "playwright";
 import { authenticate, origin } from "./wave31-fixture";
 import { changePhotoPlacement } from "@7book/domain/photo-placement";
 import { readBoard } from "@7book/domain/board";
+import { readBook } from "@7book/domain/books";
+import { bookOccurrences } from "@7book/book/occurrences";
 import { pool } from "@7book/db";
 
 const evidence = ".local/v2-browser-evidence";
@@ -39,6 +41,17 @@ async function verifyGeometry(page: Page) {
     for (const card of document.querySelectorAll("[data-memory-card]")) {
       const box = card.getBoundingClientRect();
       if (box.width && (box.left < 0 || box.right > document.documentElement.clientWidth + 1)) errors.push("Memory card exceeds viewport");
+      const title = card.querySelector<HTMLElement>(".board-title");
+      const name = title?.querySelector<HTMLElement>("h3 span");
+      if (innerWidth <= 760 && title && name) {
+        const range = document.createRange();
+        range.selectNodeContents(name);
+        const lines = new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size;
+        if (name.textContent && /^\S{1,8}$/u.test(name.textContent.trim()) && lines !== 1) errors.push("Short memory name wraps into fragments");
+        if (title.getBoundingClientRect().width < 72) errors.push("Memory title has insufficient reading space");
+        const actions = card.querySelector(".board-heading > .photo-actions")?.getBoundingClientRect();
+        if (actions && actions.top < title.getBoundingClientRect().bottom - 1) errors.push("Memory links squeeze the mobile title");
+      }
     }
     return errors;
   });
@@ -89,6 +102,48 @@ async function main() {
               assert.deepEqual(axe, []);
             }
             results.push({ browser: engine.name(), width: viewport.width, route, axe });
+          }
+          if (viewport.width === 390 || viewport.width === 1440) {
+            await openWorkspace(page, `/projects/${project}?view=memories`);
+            await settle(page);
+            await page.waitForFunction(()=>document.querySelectorAll("[data-memory-card]").length===3);
+            const search = page.getByRole("textbox", { name: "Search memories", exact: true });
+            // A real click focuses and hydrates the controlled search before typing.
+            // The header activity response alone can precede the board's event listeners.
+            await search.click();
+            await search.pressSequentially("no matching fixture visit",{delay:10});
+            assert.equal(await search.inputValue(),"no matching fixture visit");
+            await page.getByText("No matching memories.", { exact: true }).waitFor();
+            assert.equal(await page.locator("[data-memory-card]").count(), 0);
+            await search.fill(cafe.location!);
+            await page.locator(`[data-memory-card="${cafe.id}"]`).waitFor();
+            assert.deepEqual((await page.locator("[data-memory-card]").evaluateAll(cards => cards.map(card => card.getAttribute("data-memory-card")))).sort(),
+              initial.memories.filter(card => card.location === cafe.location).map(card => card.id).sort(),
+              "Searching a known place must retain its actual dated memories");
+            await page.screenshot({ path: `${evidence}/${engine.name()}-${viewport.width}-memory-search.png` });
+            if (viewport.width === 390) await page.getByRole("button", { name: "Clear memory search" }).tap();
+            else await search.press("Escape");
+            assert.equal(await search.inputValue(), "");
+            await page.waitForFunction(() => document.querySelectorAll("[data-memory-card]").length === 3);
+            assert.equal((await readBoard(owner, project)).memories.length, 3, "Browsing must not change memory membership");
+            await openWorkspace(page, `/projects/${project}?view=photos`);
+            await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+            const filter = page.getByLabel("Filter by photo details", { exact: true });
+            const grouping = page.getByLabel("Group photos by", { exact: true });
+            const printed = new Set(Object.keys(bookOccurrences((await readBook(owner, project))!.scene).byAsset));
+            const unprinted = (assets as string[]).filter(id => !printed.has(id)).sort();
+            await filter.selectOption("not-on-page");
+            for (const group of ["place", "memory"]) {
+              await grouping.selectOption(group);
+              assert.equal(await filter.inputValue(), "not-on-page");
+              await page.waitForFunction(expected => JSON.stringify([...document.querySelectorAll("[data-gallery-photo]")]
+                .map(node => node.getAttribute("data-gallery-photo")).sort()) === JSON.stringify(expected), unprinted);
+            }
+            await filter.selectOption("all");
+            await grouping.selectOption("date");
+            await page.waitForFunction(expected => JSON.stringify([...document.querySelectorAll("[data-gallery-photo]")]
+              .map(node => node.getAttribute("data-gallery-photo")).sort()) === JSON.stringify(expected), [...assets].sort());
+            await page.screenshot({ path: `${evidence}/${engine.name()}-${viewport.width}-gallery-filter-cleared.png` });
           }
           if (viewport.width === 390) {
             await openWorkspace(page, `/projects/${project}?view=memories`);

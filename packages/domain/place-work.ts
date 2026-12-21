@@ -3,8 +3,6 @@ import type { Tx } from "@7book/db";
 import { embeddingSpace, lock } from "@7book/ai";
 import { readableEditorialVersions, rubric } from "@7book/ai/editorial";
 import { refreshCaptureFacts } from "./place-day";
-import { v2Owner } from "./photo-placement";
-import { contextEnabled } from "./context-types";
 
 export async function dirtyPlaceWindow(tx: Tx, window: string) {
   const { rows: [row] } = await tx.query<{ owner: string; project: string | null }>(
@@ -20,8 +18,8 @@ export async function dirtyPlaceWindow(tx: Tx, window: string) {
 /** Coalesce material evidence changes into bounded local-time windows, including the old window on clock changes. */
 export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: readonly string[], force = false, project: string | null = null): Promise<Set<string>> {
   const dirty = new Set<string>();
-  if (!assets.length || !await v2Owner(tx, owner)) return dirty;
-  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft", [project, owner])).rowCount) return dirty;
+  if (!assets.length) return dirty;
+  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND historical_archive=false AND archived_at IS NULL AND NOT conversion_draft", [project, owner])).rowCount) return dirty;
   const inputTable = project ? "book_place_resolution_input" : "place_resolution_input";
   const candidateTable = project ? "book_place_resolution_candidate" : "place_resolution_candidate";
   await refreshCaptureFacts(tx, owner, assets);
@@ -40,7 +38,7 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
     a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND a.state='ready' AND ($3::uuid IS NULL OR EXISTS(
       SELECT 1 FROM project_asset pa WHERE pa.project=$3 AND pa.asset=a.id AND pa.included)) AS active,origin.batch,
     prior.window_id AS old_window,prior.fingerprint AS old_fingerprint,
-    CASE WHEN $8 AND EXISTS(SELECT 1 FROM context_import c WHERE c.owner=a.owner AND c.state='active'
+    CASE WHEN EXISTS(SELECT 1 FROM context_import c WHERE c.owner=a.owner AND c.state='active'
       AND (c.scope='library' OR c.project=$3::uuid OR c.scope='batch' AND $3::uuid IS NOT NULL AND
         EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=c.batch AND n.asset=a.id))) THEN nullif(md.raw->>'ExifIFD:SerialNumber','') END AS context_device
     FROM asset a JOIN photo_capture_fact f ON f.asset=a.id
@@ -48,7 +46,7 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
     LEFT JOIN photo_place_decision d ON d.asset=a.id AND d.project IS NOT DISTINCT FROM $3::uuid
     LEFT JOIN photo_place_decision l ON l.asset=a.id AND l.project IS NULL
     LEFT JOIN asset_derivative analysis ON analysis.asset=a.id AND analysis.purpose='analysis' AND analysis.preprocess_version=$4
-    LEFT JOIN LATERAL (SELECT (CASE WHEN $8 AND EXISTS(SELECT 1 FROM context_import c WHERE c.owner=a.owner AND c.state='active'
+    LEFT JOIN LATERAL (SELECT (CASE WHEN EXISTS(SELECT 1 FROM context_import c WHERE c.owner=a.owner AND c.state='active'
         AND (c.scope='library' OR c.project=$3::uuid OR c.scope='batch' AND $3::uuid IS NOT NULL AND
           EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=c.batch AND n.asset=a.id)))
       THEN jsonb_build_array(version,input_checksum,result->'venueText',result->'observation',result->'shotType')
@@ -59,7 +57,7 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
     LEFT JOIN LATERAL (SELECT batch FROM imported_photo_name WHERE asset=a.id ORDER BY batch LIMIT 1) origin ON true
     LEFT JOIN ${inputTable} prior ON prior.asset=a.id ${project ? "AND prior.project=$3" : ""}
     WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) ORDER BY a.id`, [owner, assets, project,
-      lock.preprocessingVersion, embeddingSpace, readableEditorialVersions, rubric, contextEnabled()]);
+      lock.preprocessingVersion, embeddingSpace, readableEditorialVersions, rubric]);
   const changedInputs:string[]=[];
   const { rows: dependants } = await tx.query<{ window_id: string }>(`SELECT DISTINCT i.window_id
     FROM place_evidence_dependency e JOIN photo_place_decision d ON d.id=e.decision
@@ -93,7 +91,7 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
       adjacent.forEach(({ id }) => dirty.add(id));
     }
   }
-  if (contextEnabled() && changedInputs.length) {
+  if (changedInputs.length) {
     // A geotagged reference can qualify a different hour of the same camera's
     // Timeline. Revisit its existing, scoped nearby days when the input changes.
     const {rows:related}=await tx.query<{window_id:string}>(`SELECT DISTINCT i.window_id FROM ${inputTable} i
@@ -120,11 +118,11 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
       UNION SELECT d.project,d.asset FROM photo_place_decision d JOIN project_asset pa ON pa.project=d.project AND pa.asset=d.asset AND pa.owner=d.owner AND pa.included
       WHERE d.owner=$1 AND d.asset=ANY($2::uuid[]) AND d.project IS NOT NULL AND (d.capture_override OR d.mode='automatic')
       UNION SELECT pa.project,pa.asset FROM project_asset pa JOIN context_import c ON c.owner=pa.owner AND c.state='active'
-      WHERE $3 AND pa.owner=$1 AND pa.asset=ANY($2::uuid[]) AND pa.included AND (c.project=pa.project OR c.scope='batch' AND
+      WHERE pa.owner=$1 AND pa.asset=ANY($2::uuid[]) AND pa.included AND (c.project=pa.project OR c.scope='batch' AND
         EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=c.batch AND n.asset=pa.asset) AND (
         EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=pa.project AND s.batch=c.batch AND s.owner=$1) OR
         EXISTS(SELECT 1 FROM import_batch b WHERE b.id=c.batch AND b.project=pa.project AND b.owner=$1)))
-      ) scoped GROUP BY project ORDER BY project`, [owner, assets, contextEnabled()]);
+      ) scoped GROUP BY project ORDER BY project`, [owner, assets]);
     for (const scope of scopes) for (const window of await schedulePlaceEvidence(tx, owner, scope.assets, force, scope.project)) dirty.add(window);
   }
   return dirty;
@@ -139,10 +137,10 @@ export async function scheduleRestoredBookEvidence(tx: Tx, owner: string, projec
   const { rows } = await tx.query<{ asset: string }>(`SELECT pa.asset FROM project_asset pa WHERE pa.project=$1 AND pa.owner=$2 AND pa.included
     AND ($3::uuid[] IS NULL OR pa.asset=ANY($3)) AND (EXISTS(SELECT 1 FROM book_place_resolution_input i WHERE i.project=pa.project AND i.asset=pa.asset)
       OR EXISTS(SELECT 1 FROM photo_place_decision d WHERE d.project=pa.project AND d.asset=pa.asset)
-      OR $4 AND EXISTS(SELECT 1 FROM context_import c WHERE c.owner=pa.owner AND c.state='active' AND
+      OR EXISTS(SELECT 1 FROM context_import c WHERE c.owner=pa.owner AND c.state='active' AND
         (c.project=pa.project OR c.scope='batch' AND EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.asset=pa.asset AND n.batch=c.batch)
           AND (EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=pa.project AND s.batch=c.batch AND s.owner=pa.owner)
-            OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=c.batch AND b.project=pa.project AND b.owner=pa.owner))))) ORDER BY pa.asset`, [project, owner, assets ?? null, contextEnabled()]);
+            OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=c.batch AND b.project=pa.project AND b.owner=pa.owner))))) ORDER BY pa.asset`, [project, owner, assets ?? null]);
   return schedulePlaceEvidence(tx, owner, rows.map(({ asset }) => asset), true, project);
 }
 

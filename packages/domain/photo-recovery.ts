@@ -18,11 +18,10 @@ export async function recoverPhotoProcessing() {
       OR (t.kind='resolve_places' AND EXISTS(SELECT 1 FROM place_resolution_window w JOIN app_profile p ON p.id=w.owner AND p.enabled
         WHERE w.id::text=t.input_key AND w.id::text=t.payload->>'window' AND w.requested_version>w.completed_version
         AND NOT EXISTS(SELECT 1 FROM account_data_request r WHERE r.owner=w.owner AND r.kind='close' AND r.state='requested')
-        AND (w.project IS NULL OR EXISTS(SELECT 1 FROM project b WHERE b.id=w.project AND b.pipeline_version=2 AND NOT b.conversion_draft AND b.archived_at IS NULL))))
+        AND (w.project IS NULL OR EXISTS(SELECT 1 FROM project b WHERE b.id=w.project AND b.historical_archive=false AND NOT b.conversion_draft AND b.archived_at IS NULL))))
       OR (a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND (
         (t.kind='prepare' AND a.state IN ('queued','failed') AND t.input_key=a.id::text||':'||$1::int::text
           AND a.issue IS DISTINCT FROM 'This file could not be opened as a supported still photo.')
-        OR (t.kind='group' AND a.state='ready' AND EXISTS(SELECT 1 FROM project p WHERE p.id::text=t.payload->>'project' AND p.pipeline_version=1))
         OR (NOT $2 AND a.state='ready' AND (
           (t.kind='vision' AND t.input_key=a.id::text||':'||$3||':'||d.checksum)
           OR (t.kind='embedding' AND t.input_key=a.id::text||':'||$4||':'||d.checksum)

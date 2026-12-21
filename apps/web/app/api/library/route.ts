@@ -6,13 +6,11 @@ import { inspectAsset, readAccountGallery, updateGallery } from "@7book/domain/a
 import { receiveSidecar } from "@7book/domain/metadata";
 import { readPersonalPlaces, readPlaceDirectory } from "@7book/domain/personal-places";
 import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
-import { changePhotoPlacement, placementAction, requirePlacementVersion, v2Owner } from "@7book/domain/photo-placement";
+import { changePhotoPlacement, placementAction, requirePlacementVersion } from "@7book/domain/photo-placement";
 import { createProject, addBatchToBook, createBookFromPhotos } from "@7book/domain/projects";
 import { approveUploadReview, finishPartialUpload } from "@7book/domain/upload-review";
 import { pool } from "@7book/db";
 import { applyGallerySelection, browseGalleryResults, createGallerySelection, galleryBrowseInput, gallerySnapshotAction, gallerySnapshotInput, gallerySelectionMembership, galleryDayInput, toggleGalleryDays, galleryNarrowInput, narrowGallerySelection } from "@7book/domain/gallery-selection";
-import { removeContextSource } from "@7book/domain/context-source";
-import { v22UxEnabled } from "@7book/domain/ux-version";
 
 const updateLimit = 220_000;
 // Each selected UUID takes 39 bytes in a compact JSON array.
@@ -38,9 +36,8 @@ export async function GET(request: Request) {
       return Response.json({ places }, { headers: { "cache-control": "private, no-store" } });
     }
     const placeAssets = place ? (await readPlaceDirectory(user.id)).find((item) => item.id === place)?.assets ?? [] : undefined;
-    const modern = v22UxEnabled(user.id) && (project ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [project, user.id])).rowCount) : await v2Owner(pool, user.id));
     const result = query.get("removed") === "1" ? await listLibraryRemovals(user.id)
-      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, modern || after ? { after, limit: modern ? galleryPageSize : undefined } : undefined);
+      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, { after, limit: galleryPageSize });
     const selection = id.optional().parse(query.get("selection") ?? undefined);
     if (selection && "photos" in result && Array.isArray(result.photos)) return Response.json({ ...result, selected: await gallerySelectionMembership(user.id, selection, project,
       query.get("reuse") === "1", result.photos.map(({ id }) => id)) }, { headers: { "cache-control": "private, no-store" } });
@@ -74,11 +71,10 @@ export async function POST(request: Request) {
       return Response.json({ selected: await gallerySelectionMembership(user.id, data.token, data.project, data.reuse, data.assets) });
     }
     if (typeof input?.op === "string" && input.op.startsWith("snapshot")) return Response.json(await applyGallerySelection(user.id, gallerySnapshotAction.parse(input)));
-    if (size > updateLimit && input?.op !== "attach" && input?.op !== "undoAttach" && input?.op !== "reassess" && input?.op !== "makeBookFromPhotos") {
+    if (size > updateLimit && input?.op !== "attach" && input?.op !== "reassess" && input?.op !== "makeBookFromPhotos") {
       throw new BookError("TOO_LARGE", "This photo update is too large.", 413);
     }
     if (input?.op === "sidecar") return Response.json(await receiveSidecar(user.id, id.parse(input.project), input));
-    if (input?.op === "removeContext") return Response.json(await removeContextSource(user.id, id.parse(input.source)));
     if (input?.op === "finishPartialUpload") return Response.json(await finishPartialUpload(user.id, id.parse(input.batch)));
     if (input?.op === "approveUpload") {
       const data = z.object({ batch: id, project: id, key: z.string().regex(/^[a-f0-9]{64}$/u) }).parse(input);

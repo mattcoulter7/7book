@@ -13,7 +13,7 @@ import { createBookFromPhotos } from "@7book/domain/projects";
 import { headBlob } from "@7book/storage";
 import { authenticate, origin } from "./wave31-fixture";
 
-const evidence = process.env.SEVEN_V22_EVIDENCE ?? ".local/v22-ingestion-evidence";
+const evidence = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const readJob = async (id: string) => (await pool.query<{ state: string; snapshot: string; attempt: number; artifact: unknown; issue: string | null }>(
   "SELECT state,snapshot,attempt,artifact,issue FROM export_job WHERE id=$1", [id])).rows[0];

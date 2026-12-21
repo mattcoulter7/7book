@@ -2,10 +2,10 @@
 import { distanceKm } from "./index";
 import type { Place } from "./metadata";
 
-export type ResolutionRule = "gps-sign" | "calendar-sign" | "variant" | "bracket" | "continuity" | "context-sign";
+export type ResolutionRule = "gps-sign" | "variant" | "bracket" | "continuity" | "context-sign";
 export type PlaceCandidate = {
   id: string; label: string; point: Place | null; source: string;
-  signals: { kind: "pin" | "sign" | "calendar" | "personal" | "site" | "context-hint" | "context-presence"; origin: string }[];
+  signals: { kind: "pin" | "sign" | "personal" | "site" | "context-hint" | "context-presence"; origin: string }[];
   contradictions?: string[];
   contextOnly?: boolean;
   contextReferences?: string[];
@@ -38,7 +38,6 @@ function independentRule(candidate: PlaceCandidate): ResolutionRule | undefined 
   if (!sign) return;
   if (candidate.contextOnly) return candidate.signals.some((item) => item.kind === "context-presence") ? "context-sign" : undefined;
   if (candidate.signals.some((item) => (item.kind === "pin" || item.kind === "site") && item.origin !== sign.origin)) return "gps-sign";
-  if (candidate.signals.some((item) => item.kind === "calendar" && item.origin !== sign.origin)) return "calendar-sign";
   if (candidate.signals.some((item) => item.kind === "context-presence")) return "context-sign";
 }
 

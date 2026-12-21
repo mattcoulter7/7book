@@ -1,6 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pool, transaction } from "./index";
+import { migrateHistoricalAssessments } from "./historical-assessments";
+import { migrateHistoricalBooks } from "./historical-books";
 
 async function migrate() {
   const directory = new URL("./migrations/", import.meta.url);
@@ -27,5 +29,7 @@ async function migrate() {
       console.log("Applied " + name);
     }
   });
+  await migrateHistoricalBooks();
+  await migrateHistoricalAssessments();
 }
 migrate().finally(() => pool.end()).catch((error) => { console.error(error); process.exitCode = 1; });

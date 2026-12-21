@@ -15,13 +15,13 @@ const validation = z.strictObject({ candidate: z.string(), evidence: z.enum(["vi
 
 /** Optional second image pass. Requires operator enablement and explicit owner permission. */
 export async function selectivePlaceVision(owner: string, asset: string, candidates: ProviderPlace[], task: IngestionTask, signal: AbortSignal) {
-  if (process.env.SEVEN_V2_SELECTIVE_VISION !== "1") return null;
+  if (process.env.PLACE_SELECTIVE_VISION !== "1") return null;
   const publicCandidates = candidates.filter(({ source }) => source !== "personal").sort((a, b) => a.id.localeCompare(b.id)).slice(0, 5);
   if (!publicCandidates.length || candidates.length > 5) return null;
   const { rows: [image] } = await pool.query<{ checksum: string; storage_key: string }>(`SELECT d.checksum,d.storage_key
     FROM asset a JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$3
     JOIN app_profile p ON p.id=a.owner AND p.enabled WHERE a.id=$1 AND a.owner=$2 AND a.state='ready' AND a.deleted_at IS NULL
-      AND a.processing_canceled_at IS NULL AND EXISTS(SELECT 1 FROM service_setting WHERE key='v2_vision_owners' AND value->>($2::uuid::text)='true')
+      AND a.processing_canceled_at IS NULL AND EXISTS(SELECT 1 FROM service_setting WHERE key='place_vision_consented_owners' AND value->>($2::uuid::text)='true')
       AND (NOT $4 OR a.assessment_approval IS NOT NULL AND EXISTS(SELECT 1 FROM billing_account WHERE owner=a.owner AND NOT frozen AND inactive_at IS NULL))
       AND NOT EXISTS(SELECT 1 FROM account_data_request WHERE owner=a.owner AND kind='close' AND state='requested')`,
   [asset, owner, lock.preprocessingVersion, hosted]);
@@ -45,7 +45,7 @@ export async function selectivePlaceVision(owner: string, asset: string, candida
   async function approved() {
     return Boolean((await pool.query(`SELECT 1 FROM asset a JOIN app_profile p ON p.id=a.owner AND p.enabled
       WHERE a.id=$1 AND a.owner=$2 AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
-      AND EXISTS(SELECT 1 FROM service_setting WHERE key='v2_vision_owners' AND value->>($2::uuid::text)='true')
+      AND EXISTS(SELECT 1 FROM service_setting WHERE key='place_vision_consented_owners' AND value->>($2::uuid::text)='true')
       AND EXISTS(SELECT 1 FROM processing_task WHERE id=$3 AND state='running' AND lease_token=$4 AND lease_until>now())
       AND (NOT $5 OR a.assessment_approval IS NOT NULL AND EXISTS(SELECT 1 FROM billing_account WHERE owner=a.owner AND NOT frozen AND inactive_at IS NULL))
       AND NOT EXISTS(SELECT 1 FROM account_data_request WHERE owner=a.owner AND kind='close' AND state='requested')`,
@@ -72,7 +72,7 @@ export async function selectivePlaceVision(owner: string, asset: string, candida
     const selected = numbered.find(({ id }) => id === proof.candidate);
     const result = { sign, candidate: selected?.place ?? "none", evidence: selected ? proof.evidence : "none" };
     const saved = await pool.query(`UPDATE place_vision_cache SET result=$3 WHERE owner=$1 AND key=$2 AND result->>'token'=$5 AND EXISTS(
-      SELECT 1 FROM service_setting WHERE key='v2_vision_owners' AND value->>($1::uuid::text)='true')
+      SELECT 1 FROM service_setting WHERE key='place_vision_consented_owners' AND value->>($1::uuid::text)='true')
       AND EXISTS(SELECT 1 FROM asset WHERE id=$4 AND owner=$1 AND deleted_at IS NULL AND processing_canceled_at IS NULL)
       `, [owner, key, result, asset, token]);
     return saved.rowCount ? { ...result, calls } : null;

@@ -16,7 +16,7 @@ async function exercise(activationFirst:boolean){
   const raw={"ExifIFD:DateTimeOriginal":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-race',$1::uuid::text,'Race fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'Race photo',4000,3000,'ready')",[asset,owner,contextHash(asset)]);
     await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",[asset,raw,normalizeMetadata(raw)]);
     await schedulePlaceEvidence(tx,owner,[asset]);
@@ -56,7 +56,7 @@ async function readinessRace(){
   const raw={"ExifIFD:DateTimeOriginal":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-race',$1::uuid::text,'Readiness race',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'In-flight photo',4000,3000,'queued')",[asset,owner,contextHash(asset)]);
     await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",[asset,raw,normalizeMetadata(raw)]);
     await tx.query("INSERT INTO context_import_receipt(id,owner,expected_files,state,confirmed_at,consent) VALUES($1,$2,1,'confirmed',now(),$3)",[receipt,owner,{scope:"library",products:["calendar"],activity:false}]);
@@ -87,7 +87,7 @@ async function readinessRace(){
 }
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT="1";
+
   console.log(JSON.stringify({races:[await exercise(true),await exercise(false),await readinessRace()]}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>pool.end());

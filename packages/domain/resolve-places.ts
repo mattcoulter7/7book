@@ -6,14 +6,12 @@ import { readableEditorialVersions, rubric } from "@7book/ai/editorial";
 import { distanceKm } from "@7book/clustering";
 import { matchingSign, normalizedVenue, resolvePlacePhotos, type PlacePhoto, type PlaceCandidate, type ResolutionRule } from "@7book/clustering/place-resolution";
 import { normalizeMetadata, type RawMetadata, type Place } from "@7book/clustering/metadata";
-import { calendarCandidates, calendarWindow, sameVenue } from "./calendar-place-evidence";
-import { calendarEventsForDay, googleCalendarEnabled, calendarRetired, type CalendarConnection, type CalendarEvent } from "./google-calendar";
 import { commitAutomaticPlaces, type AutomaticPlacePatch } from "./photo-placement";
 import { geoapifyPlaceProvider, personalPlaceProvider, spatialPlaceProvider, type PlaceProvider, type ProviderPlace } from "./place-providers";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { selectivePlaceVision } from "./place-vision";
 import { hosted } from "./credits";
-import { calendarFileOnly, contextAutomatic, contextEnabled, contextPolicyVersion } from "./context-types";
+import { contextPolicyVersion } from "./context-types";
 import { contextEpoch, lockOwnerContext } from "./context-epoch";
 import { contextCandidates, loadContextWindow,contextCameraDevice } from "./context-retrieval";
 import { contextReceiptAttribution } from "./context-backfill";
@@ -26,11 +24,11 @@ type Input = {
   sign: string | null; observation: string | null; shot_type: string | null; raw: RawMetadata; vector: string | null; target: boolean;
   rejected_ids: string[] | null; prior_fingerprint: string | null; public_approved: boolean;
 };
-const allRules: ResolutionRule[] = ["gps-sign", "calendar-sign", "variant", "bracket", "continuity", "context-sign"];
-const enabledRules = () => new Set<ResolutionRule>(allRules.filter((rule) => (process.env.SEVEN_V2_PLACE_RULES ?? "").split(",").includes(rule)));
+const allRules: ResolutionRule[] = ["gps-sign", "variant", "bracket", "continuity", "context-sign"];
+const enabledRules = () => new Set<ResolutionRule>(allRules);
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const pageSize = 256;
-type ResolverOptions = { providers?: PlaceProvider[]; rules?: ReadonlySet<ResolutionRule>; shadow?: boolean; calendar?: CalendarEvent[] };
+type ResolverOptions = { providers?: PlaceProvider[]; rules?: ReadonlySet<ResolutionRule>; shadow?: boolean };
 
 async function windowInputs(window: Window, after: string | null) {
   const inputTable = window.project ? "book_place_resolution_input" : "place_resolution_input";
@@ -89,30 +87,22 @@ async function windowInputs(window: Window, after: string | null) {
   return rows;
 }
 
-async function calendarForWindow(window: Window, signal: AbortSignal) {
-  if (!window.local_day || contextEnabled() || calendarFileOnly() || !googleCalendarEnabled() || await calendarRetired()) return { connection: null, events: [] as CalendarEvent[] };
-  const { rows: [connection] } = await pool.query<CalendarConnection>(
-    "SELECT owner,id AS connection,refresh_secret FROM google_calendar_connection WHERE owner=$1 AND NOT needs_reconnect", [window.owner]);
-  if (!connection) return { connection: null, events: [] as CalendarEvent[] };
-  return { connection: connection.connection, events: await calendarEventsForDay(connection, window.local_day, signal) };
-}
-
 export async function runPlaceResolution(task: IngestionTask, signal: AbortSignal, options: ResolverOptions = {}) {
   const { window: id } = z.object({ window: z.uuid() }).parse(task.payload);
   const { rows: [window] } = await pool.query<Window>(`SELECT w.id,w.owner,w.project,w.requested_version,w.local_day::text,w.hour_bucket
     FROM place_resolution_window w JOIN app_profile p ON p.id=w.owner AND p.enabled
     WHERE w.id=$1 AND NOT EXISTS (SELECT 1 FROM account_data_request r WHERE r.owner=w.owner AND r.kind='close' AND r.state='requested')`, [id]);
   if (!window) return transaction((tx) => finishIngestionTask(tx, task));
-  if (window.project && !(await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND pipeline_version=2 AND NOT conversion_draft", [window.project, window.owner])).rowCount)
+  if (window.project && !(await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND historical_archive=false AND NOT conversion_draft", [window.project, window.owner])).rowCount)
     return transaction((tx) => finishIngestionTask(tx, task));
   const inputTable = window.project ? "book_place_resolution_input" : "place_resolution_input";
   const candidateTable = window.project ? "book_place_resolution_candidate" : "place_resolution_candidate";
   const started = performance.now();
-  const disabled = Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount);
-  const shadow = options.shadow ?? (disabled || process.env.SEVEN_V2_AUTOMATIC !== "1");
-  const contextPaused = process.env.SEVEN_V23_CONTEXT_WRITES==="0" || Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v23_context_writes_disabled' AND value='true'::jsonb")).rowCount);
-  const contextWrites = !contextPaused && contextAutomatic() && (options.rules ?? enabledRules()).has("context-sign") && !(await pool.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount;
-  const epoch = contextEnabled() ? await contextEpoch(pool, window.owner) : null;
+  const disabled = Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='place_automatic_disabled' AND value='true'::jsonb")).rowCount);
+  const shadow = options.shadow ?? disabled;
+  const contextPaused = Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='context_writes_disabled' AND value='true'::jsonb")).rowCount);
+  const contextWrites = !contextPaused && (options.rules ?? enabledRules()).has("context-sign");
+  const epoch = await contextEpoch(pool, window.owner);
   const contextRefresh = epoch !== null && Boolean((await pool.query(`SELECT 1 FROM place_resolution_window
     WHERE id=$1 AND context_requested_version>completed_version`,[id])).rowCount);
   if(contextPaused&&contextRefresh&&!options.shadow){await releaseIngestionTask(task,120,false);return;}
@@ -123,8 +113,6 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
   let providerCalls = 0, assetCount = 0, assignments = 0, visionFrames = 0;
   let requiresVisionConsent = false;
   let retry = false;
-  let calendar: { connection: string | null; events: CalendarEvent[] } = { connection: null, events: options.calendar ?? [] };
-  if (!options.calendar) try { calendar = await calendarForWindow(window, signal); } catch { retry = true; }
   const cache = new Map<string, Promise<ProviderPlace[]>>();
   const byIdentity = new Map<string, ProviderPlace>();
   let after: string | null = null;
@@ -137,7 +125,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
     after = targets.at(-1)!.asset;
     const photos: PlacePhoto[] = [];
     const fingerprints = new Map<string, string>();
-    const context = contextEnabled() && (contextWrites || shadow) ? await loadContextWindow(window, inputs) : null;
+    const context = (contextWrites || shadow) ? await loadContextWindow(window, inputs) : null;
     if(context?.incomplete)retry=true;
     for (const row of inputs) {
       signal.throwIfAborted();
@@ -166,7 +154,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         }
       }
       if (!options.providers && !contextRefresh && row.target && !sign && point && venues.length && visionFrames < 3
-        && venues.some((venue) => venue.source !== "personal") && process.env.SEVEN_V2_SELECTIVE_VISION === "1") {
+        && venues.some((venue) => venue.source !== "personal") && process.env.PLACE_SELECTIVE_VISION === "1") {
         visionFrames++;
         try {
           const proof = await selectivePlaceVision(window.owner, row.asset, venues, task, signal);
@@ -194,7 +182,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
       const contextual=gathered.matches;
       const qualified = contextual.filter((match) => match.verified);
       if (!options.providers && !contextRefresh && row.target && sign && !premises && qualified.length && visionFrames < 3 &&
-        process.env.SEVEN_V2_SELECTIVE_VISION === "1") {
+        process.env.PLACE_SELECTIVE_VISION === "1") {
         visionFrames++;
         try {
           const proof = await selectivePlaceVision(window.owner, row.asset, qualified.map(({ venue }) => venue), task, signal);
@@ -209,8 +197,6 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
       const meta = normalizeMetadata({ ...row.raw, "7book:Corrections": {} });
       const capture = { ...meta, localDate: row.local_day, instant: row.instant, localDateTime: row.local_time, dateConflict: !row.local_day };
       const at = row.instant ? Date.parse(row.instant) : row.local_time ? Date.parse(row.local_time + "Z") : null;
-      const windowForPhoto = calendarWindow(capture);
-      const events = windowForPhoto ? calendarCandidates(calendar.events, windowForPhoto, row.local_time) : [];
       const candidates: PlaceCandidate[] = [];
       // Resolve known provider aliases before comparing independent evidence. Distinct
       // provider IDs remain separate until an owner-scoped identity has been recorded.
@@ -228,11 +214,6 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         if (pinFits) signals.push({ kind: "pin", origin: "gps:" + row.asset });
         if (point && venue.contained) signals.push({ kind: "site", origin: "gps:" + row.asset });
         if (matchingSign(sign, venue.label)) signals.push({ kind: "sign", origin: "sign:" + row.asset });
-        for (const event of events.filter((event) => event.inside && sameVenue(event.location.split(",")[0], venue.label) &&
-          (point || venue.source === "personal" || venue.address && normalizedVenue(event.location).length > normalizedVenue(venue.label).length + 5 &&
-            normalizedVenue(venue.address).includes(normalizedVenue(event.location))))) {
-          signals.push({ kind: "calendar", origin: "calendar:" + sha([calendar.connection, event.start, event.location]) });
-        }
         const contextMatches = contextual.filter((match) => match.venue.source === venue.source && match.venue.externalId === venue.externalId);
         const partial = contextMatches.length && sign && normalizedVenue(sign).length >= 4 && normalizedVenue(venue.label).includes(normalizedVenue(sign));
         const contradictions = point && venue.point && !pinFits && !venue.contained ? ["Camera coordinates disagree"]
@@ -291,7 +272,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
       if (shadow || decision.outcome === "manual" || (retry||context?.incomplete) && decision.outcome !== "automatic") return [];
       if (!contextWrites && (row.source === "context-sign" || row.source === "context-conflict")) return [];
       // Disconnect removes new Calendar evidence, while saved placements remain available.
-      if (!calendar.connection && !options.calendar && row.source === "calendar-sign" && decision.outcome !== "automatic") return [];
+      if (row.source === "calendar-sign" && decision.outcome !== "automatic") return [];
       const conflicts = decision.outcome !== "automatic" ? scopedConflicts.get(row.asset) : undefined;
       return [{ asset: row.asset, expectedRevision: row.revision, fingerprint: row.capture_fingerprint,
         place: decision.place ? byIdentity.get(decision.place) ?? null : null, rule: decision.rule,
@@ -306,13 +287,12 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         // Locks are taken after project and asset locks by the shared commit command.
         if (!(await tx.query("SELECT 1 FROM place_resolution_window WHERE id=$1 AND requested_version=$2 FOR UPDATE", [id, window.requested_version])).rowCount) return false;
         if (!await lockIngestionTask(tx, task) || !(await tx.query("SELECT 1 FROM processing_task WHERE id=$1 AND lease_until>now()", [task.id])).rowCount) return false;
-        if (requiresVisionConsent && !(await tx.query("SELECT 1 FROM service_setting WHERE key='v2_vision_owners' AND value->>($1::text)='true'", [window.owner])).rowCount) return false;
+        if (requiresVisionConsent && !(await tx.query("SELECT 1 FROM service_setting WHERE key='place_vision_consented_owners' AND value->>($1::text)='true'", [window.owner])).rowCount) return false;
         if (hosted && (await tx.query(`SELECT 1 FROM asset a WHERE a.id=ANY($1::uuid[]) AND
           (a.assessment_approval IS NULL OR a.awaiting_assessment_approval OR NOT EXISTS(SELECT 1 FROM billing_account WHERE owner=a.owner AND NOT frozen AND inactive_at IS NULL)) LIMIT 1`,
         [inputs.filter(({ public_approved }) => public_approved).map(({ asset }) => asset)])).rowCount) return false;
-        if (calendar.connection && (await calendarRetired() || !(await tx.query("SELECT 1 FROM google_calendar_connection WHERE id=$1 AND owner=$2 AND NOT needs_reconnect", [calendar.connection, window.owner])).rowCount)) return false;
         if (context) {
-          if (contextWrites && (await tx.query("SELECT 1 FROM service_setting WHERE key IN ('v21_context_writes_disabled','v23_context_writes_disabled') AND value='true'::jsonb")).rowCount) return false;
+          if (contextWrites && (await tx.query("SELECT 1 FROM service_setting WHERE key='context_writes_disabled' AND value='true'::jsonb")).rowCount) return false;
           if ((await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb) x(id uuid,revision bigint)
             LEFT JOIN context_import c ON c.id=x.id AND c.owner=$2 AND c.state='active' WHERE c.revision IS DISTINCT FROM x.revision LIMIT 1`,
           [JSON.stringify(context.versions), window.owner])).rowCount) return false;
@@ -364,7 +344,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         if (saved.rowCount && !changed.includes(row.asset)) questionChanges.push(row.asset);
       }
       if (questionChanges.length && !shadow) await tx.query(`UPDATE project p SET revision=revision+1,updated_at=now()
-        WHERE p.owner=$1 AND p.pipeline_version=2 AND p.archived_at IS NULL AND ($4::uuid IS NULL OR p.id=$4) AND EXISTS(
+        WHERE p.owner=$1 AND p.historical_archive=false AND p.archived_at IS NULL AND ($4::uuid IS NULL OR p.id=$4) AND EXISTS(
           SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.included AND pa.asset=ANY($2::uuid[]))
         AND NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.included AND pa.asset=ANY($3::uuid[]))`,
       [window.owner, questionChanges, changed, window.project]);

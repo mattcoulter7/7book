@@ -12,7 +12,9 @@ import { runPlaceResolution } from "@7book/domain/resolve-places";
 import { personalPlaceProvider, type PlaceProvider } from "@7book/domain/place-providers";
 import { decidePlaceGroup, readPlaceQuestions } from "@7book/domain/place-questions";
 import type { IngestionTask } from "@7book/domain/task-state";
-import type { CalendarEvent } from "@7book/domain/google-calendar";
+import { mkdir, writeFile } from "node:fs/promises";
+import { parseContextFile } from "@7book/domain/context-parsers";
+import { activateContextFiles } from "@7book/domain/context-source";
 
 async function run() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_test");
@@ -25,8 +27,6 @@ async function run() {
     ...(index === 1 || index === 2 ? { "7book:Sidecars": { fixture: { source: "Google Photos", variantKey: "verified-capture" } } } : {}) }));
   await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'fixture',$1::uuid::text,'Resolver fixture',true)", [owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
     await tx.query("INSERT INTO project(id,owner,title,library_import) VALUES ($1,$2,'Fixture library',true)", [library, owner]);
     await tx.query("INSERT INTO import_batch(id,project,owner,client_key,closed_at) VALUES ($1,$2,$3,'resolver',now())", [batch, library, owner]);
     for (const [index, asset] of assets.entries()) {
@@ -54,11 +54,31 @@ async function run() {
   const museum = reference.placement[0].place_id!;
   const project = await createProject(owner, { title: "Resolver weekend", batches: [batch] });
   const other = await createProject(owner, { title: "Other copy", batches: [batch] });
-  const calendar: CalendarEvent[] = [{ location: "Museum", start: { dateTime: "2025-02-01T13:00:00+11:00" }, end: { dateTime: "2025-02-01T14:00:00+11:00" } },
-    { location: "Museum", status: "cancelled", start: { dateTime: "2025-02-01T16:00:00+11:00" }, end: { dateTime: "2025-02-01T17:00:00+11:00" } }];
+  // Calendar is a local imported plan, not proof of physical presence.
+  // An active event can supply a candidate; a cancelled event supplies none.
+  const calendar = [
+    "BEGIN:VCALENDAR","VERSION:2.0",
+    "BEGIN:VEVENT","UID:resolver-active","DTSTART:20250201T020000Z","DTEND:20250201T030000Z","LOCATION:Museum","END:VEVENT",
+    "BEGIN:VEVENT","UID:resolver-cancelled","DTSTART:20250201T050000Z","DTEND:20250201T060000Z","LOCATION:Museum","STATUS:CANCELLED","END:VEVENT",
+    "END:VCALENDAR"
+  ].join("\r\n");
+  const calendarPath = ".local/resolver-fixture/" + owner + "/Calendar.ics";
+  await mkdir(".local/resolver-fixture/" + owner,{recursive:true});
+  await writeFile(calendarPath,calendar);
+  const fingerprint = createHash("sha256").update(calendar).digest("hex");
+  const parsed = await parseContextFile("calendar",calendarPath,"Calendar.ics",fingerprint);
+  assert.equal(parsed.observations.length,2);
+  await transaction(tx=>activateContextFiles(tx,owner,null,null,{scope:"library",activity:false},
+    [{...parsed,path:"Calendar.ics",fingerprint}]));
   let calls = 0;
-  const provider: PlaceProvider = { async lookup(query, signal) { calls++; return personalPlaceProvider.lookup(query, signal); } };
-  const rules = new Set(["gps-sign", "calendar-sign", "variant", "bracket"] as const);
+  const provider: PlaceProvider = { async lookup(query, signal) {
+    calls++;
+    if (query.context) return query.sign?.toLowerCase()==="museum" ? [{
+      id:"overture:resolver-museum",externalId:"resolver-museum",source:"overture",label:"Museum",kind:"venue",point
+    }] : [];
+    return personalPlaceProvider.lookup(query, signal);
+  } };
+  const rules = new Set(["gps-sign", "context-sign", "variant", "bracket"] as const);
   async function claim(scope: string | null) {
     const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task t SET state='running',attempt=attempt+1,
       lease_token=gen_random_uuid(),lease_until=now()+interval '5 minutes' WHERE t.id=(SELECT t.id FROM processing_task t
@@ -70,7 +90,7 @@ async function run() {
     for (let run = 0; run < 20; run++) {
       const task = await claim(scope);
       if (!task) return;
-      await runPlaceResolution(task, new AbortController().signal, { providers: [provider], rules, shadow, calendar });
+      await runPlaceResolution(task, new AbortController().signal, { providers: [provider], rules, shadow });
     }
     throw new Error("Resolution failed to converge");
   }
@@ -82,7 +102,11 @@ async function run() {
   assert.deepEqual(await effectivePhotoPlacement(pool, owner, project, assets), original);
   await transaction((tx) => schedulePlaceEvidence(tx, owner, assets, true));
   await drain(null);
-  for (const index of [0, 1, 2, 3, 4]) assert.equal((await current(project, assets[index])).place_id, museum, `Expected photo ${index} to resolve`);
+  for (const index of [0, 1, 2]) assert.equal((await current(project, assets[index])).place_id, museum, `Expected photo ${index} to resolve`);
+  // An imported reservation or calendar plan alone does not locate a photo.
+  for (const index of [3,4]) assert.equal((await current(project, assets[index])).place_id,null);
+  assert.ok((await pool.query("SELECT count(*)::int AS n FROM context_candidate_dependency WHERE asset=ANY($1::uuid[])",[[assets[3],assets[4]]])).rows[0].n>0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM context_candidate_dependency WHERE asset=ANY($1::uuid[])",[[assets[5],assets[6]]])).rows[0].n,0);
   assert.equal((await current(project, assets[5])).place_id, null);
   assert.equal((await current(project, assets[6])).place_id, null);
   assert.equal((await current(project, assets[7])).place_id, null);
@@ -102,13 +126,24 @@ async function run() {
   assert.equal((await readPlaceQuestions(owner, project)).some(({ id }) => id === group.id), false);
   const otherGroup = (await readPlaceQuestions(owner, other)).find(({ assets: members }) => members.includes(assets[5]))!;
   assert.ok(otherGroup);
-  const use = { group: otherGroup.id, request: randomUUID(), excluded: [assets[6]], decision: "use" as const, candidate: otherGroup.options[0].id };
+  const personalChoice = otherGroup.options.find(option => option.id === museum);
+  assert.ok(personalChoice, "The known private place is available alongside imported candidates");
+  const use = { group: otherGroup.id, request: randomUUID(), excluded: [assets[6]], decision: "use" as const, candidate: personalChoice.id };
   assert.deepEqual(await decidePlaceGroup(owner, other, use), await decidePlaceGroup(owner, other, use));
   assert.equal((await current(other, assets[5])).place_id, museum);
   assert.equal((await current(other, assets[6])).place_id, null);
   await assert.rejects(decidePlaceGroup(owner, other, { ...use, request: randomUUID() }), { code: "PLACE_CHANGED" });
-  const remaining = (await readPlaceQuestions(owner, other)).find(({ assets: members }) => members.includes(assets[6]))!;
-  await decidePlaceGroup(owner, other, { group: remaining.id, request: randomUUID(), excluded: [], decision: "reject", candidate: remaining.options[0].id });
+  // A group remains useful until all of its distinct candidates have been rejected.
+  let remaining = (await readPlaceQuestions(owner, other)).find(({ assets: members }) => members.includes(assets[6]));
+  assert.ok(remaining);
+  const offered = remaining.options.length;
+  assert.ok(offered > 0);
+  for (let option = 0; option < offered && remaining; option++) {
+    const rejected = remaining.options[0].id;
+    await decidePlaceGroup(owner, other, { group: remaining.id, request: randomUUID(), excluded: [], decision: "reject", candidate: rejected });
+    remaining = (await readPlaceQuestions(owner, other)).find(({ assets: members }) => members.includes(assets[6]));
+    assert.ok(!remaining?.options.some(candidate => candidate.id === rejected));
+  }
   assert.equal((await readPlaceQuestions(owner, other)).some(({ assets: members }) => members.includes(assets[6])), false);
   const correction = await changePhotoPlacement(owner, project, { op: "correctCapture", day: "2025-02-02", assets: [assets[1]], request: randomUUID() });
   assert.equal((await current(project, assets[1])).place_id, museum);
@@ -130,7 +165,7 @@ async function run() {
   const gathering = new Promise<void>((resolve) => { entered = resolve; });
   const waiting = new Promise<void>((resolve) => { release = resolve; });
   const slow: PlaceProvider = { async lookup(query, signal) { entered(); await waiting; return provider.lookup(query, signal); } };
-  const running = runPlaceResolution(task, new AbortController().signal, { providers: [slow], rules, shadow: false, calendar });
+  const running = runPlaceResolution(task, new AbortController().signal, { providers: [slow], rules, shadow: false });
   await gathering;
   await changePhotoPlacement(owner, null, { op: "namePlace", assets: [assets[1]], place: { label: "Other venue" }, request: randomUUID() });
   release();
@@ -160,22 +195,22 @@ async function run() {
   });
   const expired = await claim(null);
   await pool.query("UPDATE processing_task SET lease_until=now()-interval '1 second' WHERE id=$1", [expired.id]);
-  await runPlaceResolution(expired, new AbortController().signal, { providers: [provider], rules, shadow: false, calendar });
+  await runPlaceResolution(expired, new AbortController().signal, { providers: [provider], rules, shadow: false });
   assert.equal((await current(null, assets[7])).place_id, null);
   assert.equal((await pool.query("SELECT state FROM processing_task WHERE id=$1", [expired.id])).rows[0].state, "pending");
-  const prior = (await pool.query("SELECT value FROM service_setting WHERE key='v2_automatic_disabled'")).rows[0];
+  const prior = (await pool.query("SELECT value FROM service_setting WHERE key='place_automatic_disabled'")).rows[0];
   try {
-    await pool.query("INSERT INTO service_setting(key,value) VALUES('v2_automatic_disabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+    await pool.query("INSERT INTO service_setting(key,value) VALUES('place_automatic_disabled','true') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     await drain(null);
     assert.equal((await current(null, assets[7])).place_id, null);
   } finally {
-    if (prior) await pool.query("UPDATE service_setting SET value=$1 WHERE key='v2_automatic_disabled'", [JSON.stringify(prior.value)]);
-    else await pool.query("DELETE FROM service_setting WHERE key='v2_automatic_disabled'");
+    if (prior) await pool.query("UPDATE service_setting SET value=$1 WHERE key='place_automatic_disabled'", [JSON.stringify(prior.value)]);
+    else await pool.query("DELETE FROM service_setting WHERE key='place_automatic_disabled'");
   }
   await transaction((tx) => schedulePlaceEvidence(tx, owner, [assets[7]], true));
   await drain(null);
   assert.equal((await current(null, assets[7])).place_id, museum);
-  console.log(JSON.stringify({ scenario: "scope, shadow, replay, calendar, stale worker, late metadata", assets: assets.length, initialPlaced: 5, unchangedCalls: 0, adapterCalls: calls }));
+  console.log(JSON.stringify({ scenario: "scope, shadow, replay, imported plan, stale worker, late metadata", assets: assets.length, initialPlaced: 3, unchangedCalls: 0, adapterCalls: calls }));
 }
 
 run().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

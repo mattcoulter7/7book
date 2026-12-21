@@ -1,4 +1,4 @@
-﻿/** Translate the existing picker and date controls to the scoped v2 command. */
+﻿/** Translate the existing picker and date controls to the shared scoped placement command. */
 export function photoPlacementInput(fields: Record<string, unknown>, selection: Record<string, unknown>) {
   let input: Record<string, unknown>;
   if (typeof fields.capture === "string" || typeof fields.day === "string") {

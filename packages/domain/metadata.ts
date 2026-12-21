@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { BookError, id } from "@7book/contracts";
 import { googlePhotoUrl, normalizeMetadata, parseCapture, point } from "@7book/clustering/metadata";
 import { pool, transaction, type Tx } from "@7book/db";
-import { queueGrouping } from "./memory-grouping";
+import { syncPlaceDayMemories } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
 
 const sidecarName = /\.(?:json|xmp)$/iu;
@@ -114,15 +114,12 @@ export function parseSidecar(filename: string, text: string) {
     ...point(coordinate(tag("exif:GPSLatitude")), coordinate(tag("exif:GPSLongitude"))) };
 }
 
-export async function regroupAsset(tx: Tx, asset: string, owner: string) {
+export async function refreshAssetPlacement(tx: Tx, asset: string, owner: string) {
   await schedulePlaceEvidence(tx, owner, [asset]);
   const { rows } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
-    WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import
-      AND (p.pipeline_version=2 OR (NOT EXISTS (SELECT 1 FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=pa.project AND ma.asset=pa.asset
-        AND (ma.provenance<>'suggested' OR ma.excluded OR ma.focal_x<>0.5 OR ma.focal_y<>0.5 OR m.protected OR m.context_note<>'' OR NOT m.automatic_picks OR NOT m.included))
-      AND NOT EXISTS (SELECT 1 FROM clustering_exception e WHERE e.project=pa.project AND e.asset=pa.asset AND e.resolution IS NOT NULL)))
+    WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import AND NOT p.conversion_draft AND NOT p.historical_archive
     ORDER BY pa.project`, [asset, owner]);
-  for (const { project } of rows) await queueGrouping(tx, project, asset);
+  for (const { project } of rows) await syncPlaceDayMemories(tx, project, [asset]);
 }
 
 export const extractorVersion = 2;
@@ -152,7 +149,7 @@ export async function reextractMetadata(limit: number, after: string | null, wri
         const changed = !isDeepStrictEqual(normalized, normalizeMetadata(record.raw));
         if (write) {
           await tx.query("UPDATE asset_metadata SET extractor_version=$2,raw=$3,normalized=$4 WHERE asset=$1", [asset.id, extractorVersion, raw, normalized]);
-          if (changed) await regroupAsset(tx, asset.id, asset.owner);
+          if (changed) await refreshAssetPlacement(tx, asset.id, asset.owner);
         }
         if (changed) report.changed++; else report.unchanged++;
         if (normalized.dateConflict || normalized.placeConflict) report.conflicted++;
@@ -249,7 +246,7 @@ export async function reconcileSidecars(tx: Tx, batch: string, owner: string, di
   }
   for (const asset of [...patches.keys()].sort()) {
     if (await refreshMetadata(tx, asset, patches.get(asset))) {
-      await regroupAsset(tx, asset, owner);
+      await refreshAssetPlacement(tx, asset, owner);
       await tx.query(`UPDATE memory SET refresh_picks_at=now() WHERE id IN (SELECT memory FROM memory_asset WHERE asset=$1)`, [asset]);
     }
   }

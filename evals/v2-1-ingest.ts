@@ -35,7 +35,7 @@ async function main(){
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded,timezone) VALUES($1::uuid,'fixture',$1::uuid::text,'Takeout fixture',true,'Australia/Sydney')",[owner]);
     await tx.query('INSERT INTO "user" VALUES($1,$2,$3,false,null,now(),now())',[owner,"Takeout fixture",owner+"@example.test"]);
     await tx.query(`INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$1,now()+interval '3 hours',now(),now())`,[owner,token]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
   });
   await saveAssessmentPrice(owner,{currency:"AUD",inputRate:0,outputRate:0});
   const library=await libraryImport(owner);

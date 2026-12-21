@@ -10,6 +10,8 @@ import { pool, transaction } from "@7book/db";
 import { editPhoto, runAutomaticRotation } from "@7book/domain/photo-edit";
 import type { IngestionTask } from "@7book/domain/task-state";
 import { editBook, readBook } from "@7book/domain/books";
+import { applyPlacement } from "@7book/domain/photo-placement";
+import { effectivePhotoPlacement, syncPlaceDayMemories, refreshCaptureFacts } from "@7book/domain/place-day";
 import { authenticate, origin, seed } from "./wave31-fixture";
 import { googleMapsFixture, googleMapsScript, waitForPhotoImage } from "./google-maps-fixture";
 
@@ -27,16 +29,20 @@ async function main() {
   const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
   await transaction(async (tx) => {
     await tx.query("UPDATE project_asset SET included=false WHERE project=$1 AND NOT asset=ANY($2::uuid[])", [project, assets.slice(0, 45)]);
+    await syncPlaceDayMemories(tx,project);
     await tx.query("UPDATE project SET map=true WHERE id=$1", [project]);
-    await tx.query("UPDATE memory SET location_confirmed=true,location='Fixture Google Café',latitude=-37.83,longitude=144.98 WHERE id=$1", [memories[0]]);
-    await tx.query(`UPDATE asset_metadata SET raw=raw||$2 WHERE asset IN (SELECT asset FROM memory_asset WHERE memory=$1)`,
-      [memories[0], { "ExifIFD:DateTimeOriginal": "2025:05:26 12:00:00" }]);
+    await applyPlacement(tx, owner, project, { op: "namePlace", assets: [cover], request: randomUUID(),
+      place: { label: "Fixture Google Café", point: { latitude: -37.83, longitude: 144.98 } } });
+    await tx.query("UPDATE memory SET accent=0 WHERE id=(SELECT memory FROM memory_asset WHERE project=$1 AND asset=$2)",[project,cover]);
+    await applyPlacement(tx, owner, project, { op: "namePlace", assets: [northern], request: randomUUID(),
+      place: { label: "Northern coast", point: { latitude: -37.48, longitude: 144.98 } } });
     for (const [asset, people, latitude] of [[cover, ["Matt Sample", "Kate Sample"], -37.83], [northern, ["Kate Sample"], -37.48]] as const) {
       await tx.query("UPDATE asset_metadata SET raw=raw||$2::jsonb WHERE asset=$1", [asset, {
         "7book:Sidecars": { fixture: { source: "Google Photos", people } },
         "Composite:GPSLatitude": latitude, "Composite:GPSLongitude": 144.98,
       }]);
     }
+    await refreshCaptureFacts(tx,owner,[cover,northern]);
     await tx.query("INSERT INTO photo_person_profile(owner,person,profile) VALUES ($1,'Matt Sample',$1)", [owner]);
     for (const [asset, score] of [[cover, 91], [standout, 84]] as const) {
       await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
@@ -44,6 +50,21 @@ async function main() {
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
         SELECT asset,$2,$3,checksum,$4,0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis'`, [asset, rubric, editorialVersion, { score }]);
     }
+    // Retain at least one explicitly picked, attached photo for every eligible visit.
+    // This synthetic fixture has no running assessment worker; the export uses real frames.
+    await tx.query(`UPDATE memory m SET hero=NULL WHERE m.project=$1 AND m.hero IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=m.project AND pa.asset=m.hero AND pa.included)`,[project]);
+    await tx.query(`DELETE FROM selection_item i USING memory m WHERE i.memory=m.id AND m.project=$1
+      AND NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=m.project AND pa.asset=i.asset AND pa.included)`,[project]);
+    const {rows:missing}=await tx.query<{memory:string;asset:string;stack:string}>(`SELECT DISTINCT ON (m.id) m.id AS memory,ma.asset,ma.stack
+      FROM memory m JOIN memory_asset ma ON ma.memory=m.id JOIN project_asset pa ON pa.project=m.project AND pa.asset=ma.asset AND pa.included
+      WHERE m.project=$1 AND m.included AND NOT EXISTS(SELECT 1 FROM selection_item i WHERE i.memory=m.id) ORDER BY m.id,ma.asset`,[project]);
+    for(const item of missing){
+      await tx.query("INSERT INTO selection_item(memory,asset,stack,position,pinned) VALUES($1,$2,$3,1,true)",[item.memory,item.asset,item.stack]);
+      await tx.query("UPDATE memory SET hero=$2 WHERE id=$1",[item.memory,item.asset]);
+    }
+    await tx.query(`UPDATE memory m SET automatic_picks=false,selection_accepted=true WHERE m.project=$1
+      AND EXISTS(SELECT 1 FROM selection_item i WHERE i.memory=m.id)`,[project]);
   });
   const path = origin + "/projects/" + project;
   const browser = await chromium.launch();
@@ -59,6 +80,7 @@ async function main() {
     await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
     await page.reload();
     await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
+    await page.locator("#book-settings > summary").click();
     await page.getByText("Audience", { exact: true }).click();
     await page.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
     await page.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
@@ -86,40 +108,33 @@ async function main() {
     assert.equal((await pool.query(`SELECT 1 FROM snapshot_asset sa JOIN export_job e ON e.snapshot=sa.snapshot
       WHERE e.id=$1 AND sa.asset=$2`, [job, cover])).rowCount, 1);
 
-    await page.goto(path + "?view=review&section=standouts");
-    const score = page.getByRole("slider", { name: /Minimum score/ });
-    await score.press("End");
-    await page.getByText("No unpicked photos rated 100 or above.", { exact: true }).waitFor();
-    await score.press("Home");
-    const standoutImage = `.standout-photos img[src="/api/photos/${standout}/thumbnail"]`;
-    await page.locator(standoutImage).scrollIntoViewIfNeeded();
-    await waitForPhotoImage(page, standoutImage);
-    assert.equal(await page.locator(`.standout-photos img[src="/api/photos/${cover}/thumbnail"]`).count(), 0);
-    await capture(page, "standout-score-1440");
+    await page.goto(path + "?view=photos&section=standouts");
+    await page.getByLabel("Filter by photo details").selectOption("unpicked-standouts");
+    await page.locator(`[data-gallery-photo="${standout}"]`).waitFor();
+    assert.equal(await page.locator(`[data-gallery-photo="${cover}"]`).count(), 0);
+    await capture(page, "standouts-1440");
 
-    await page.goto(path + "?photo=" + subject);
+    const priorPlace = (await effectivePhotoPlacement(pool, owner, project, [subject]))[0];
+    await transaction(tx => applyPlacement(tx, owner, project, { op: "namePlace", assets: [subject], request: randomUUID(),
+      place: { label: "Fixture Google Café", point: { latitude: -37.83, longitude: 144.98 } } }));
+    const corrected = (await effectivePhotoPlacement(pool, owner, project, [subject]))[0];
+    assert.notEqual(corrected.place_id, priorPlace.place_id);
+    assert.equal(corrected.local_day, priorPlace.local_day);
+    await page.goto(path + "?view=photos&photo=" + subject);
     const viewer = page.getByRole("dialog", { name: "Photo viewer" });
-    const suggestions = viewer.getByRole("link", { name: /suggestion/ });
-    await suggestions.waitFor();
-    await waitForPhotoImage(page, ".lightbox-frame img");
-    await capture(page, "photo-suggestions-1440");
-    await suggestions.click();
-    await page.getByRole("heading", { name: "Fixture Google Café", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Apply suggestion" }).click();
-    await page.getByRole("link", { name: "Review other photos" }).waitFor();
-    await page.goto(path + "?photo=" + subject);
     await viewer.getByRole("button", { name: "Photo information" }).click();
     await viewer.getByText(/Edit history/).click();
-    await viewer.getByText(/Capture place corrected/).waitFor();
+    await viewer.getByText(/Capture place corrected/).first().waitFor();
     await waitForPhotoImage(page, ".lightbox-frame img");
     await capture(page, "history-1440");
-    await viewer.getByRole("button", { name: "Undo capture place corrected", exact: true }).click();
+    await viewer.getByRole("button", { name: "Undo capture place corrected", exact: true }).first().click();
     await viewer.getByText("Change undone.", { exact: true }).waitFor();
-    assert.ok((await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [project, subject])).rows[0].overrides.placeLabel === undefined);
+    assert.equal((await effectivePhotoPlacement(pool, owner, project, [subject]))[0].place_id, priorPlace.place_id);
 
     if (process.env.GOOGLE_MAPS_BROWSER_KEY) {
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(path);
+      await page.goto(path + "?view=photos");
+      await page.locator("details.gallery-extra-tools > summary").click();
       await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).click();
       const map = page.getByRole("region", { name: "Photos on Google Maps" });
       const place = map.getByRole("searchbox", { name: "Find a place" });
@@ -136,9 +151,9 @@ async function main() {
       await page.locator(`[data-gallery-photo="${northern}"]`).waitFor();
       await capture(page, "map-viewport-390");
     }
-    await page.goto(path + "?photo=" + cover);
-    await viewer.getByRole("link", { name: "30 May 2025", exact: true }).click();
-    await page.waitForURL(/\/photos\?day=/u);
+    await page.goto(path + "?view=photos&photo=" + cover);
+    await viewer.getByRole("button", { name: "30 May 2025", exact: true }).click();
+    await page.waitForURL(url=>url.pathname===`/projects/${project}`&&url.searchParams.get("day")==="2025-05-30");
     await page.getByRole("button", { name: /Remove date/ }).waitFor();
   } finally { await browser.close(); }
 

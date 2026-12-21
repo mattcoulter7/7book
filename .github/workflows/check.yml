@@ -15,6 +15,8 @@ jobs:
           node-version: 22.22.0
           cache: npm
       - run: npm ci
+      - run: node scripts/check-latest-only.mjs --self-test
+      - run: node scripts/check-latest-only.mjs
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -38,13 +40,9 @@ jobs:
       APP_ORIGIN: http://127.0.0.1:3000
       MAP_REVERSE_GEOCODER_URL: http://127.0.0.1:43150/reverse
       IMAGE_SERVICE_URL: http://127.0.0.1:43151
-      GOOGLE_CALENDAR_CLIENT_ID: calendar-browser-fixture
-      GOOGLE_CALENDAR_CLIENT_SECRET: calendar-browser-fixture-secret
-      GOOGLE_CALENDAR_ENCRYPTION_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
       BETTER_AUTH_SECRET: 7book-wave31-ephemeral-ci-browser-fixture
       STORAGE_ROOT: ${{ github.workspace }}/.local/wave31-blobs
       WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
-      SEVEN_V23_UX: '0'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -68,18 +66,14 @@ jobs:
       - run: |
           npm run start -- --hostname 127.0.0.1 > .local/wave31-next.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
-          # Exercise session renewal before the other suites share the loopback rate-limit window.
-          node --import tsx evals/v060-review.ts
           node --import tsx evals/wave31.ts
           node --import tsx evals/ux-hardening.ts
+          node --import tsx evals/activity-cancellation.ts
           node --import tsx evals/upload-batches.ts
           node --import tsx evals/v050.ts
-          node --import tsx evals/v050-calendar.ts
-          node --import tsx evals/v050-themes.ts
           node --import tsx evals/v050-search.ts
           node --import tsx evals/v060-sharing.ts
           node --import tsx evals/assessment-provider-switch.ts
-          node --import tsx evals/review-and-spreads.ts
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/book-review-image.log 2>&1 &
           image_pid=$!
           curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
@@ -87,40 +81,27 @@ jobs:
           kill "$image_pid"
           node --import tsx evals/photobook-formats.ts --renderer
           node --import tsx evals/photobook-render.ts
-          node --import tsx evals/book-workspace.ts
           node --import tsx evals/drive-and-book-spreads.ts
-          node --import tsx evals/processing-review.ts
           node --import tsx evals/geoapify.ts
-          node --import tsx evals/background-photo-review.ts
           node --import tsx evals/drive-oauth-reuse.ts
           node --import tsx evals/upload-place-followup.ts --browser
           SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
           python evals/pdf-size-limit.py
-          test -s .local/wave31-evidence/board-interactions.webm
-      - name: Check Google Maps and the shared Calendar project mode
+          test -s .local/wave31-evidence/chromium.zip
+          test -s .local/wave31-evidence/gallery-viewer-accessibility.json
+      - name: Check Google Maps place selection
         env:
           APP_ORIGIN: http://127.0.0.1:3001
           GOOGLE_MAPS_BROWSER_KEY: browser-sdk-fixture
-          GOOGLE_CALENDAR_SHARED_PROJECT: '1'
         run: |
           npm run start -- --hostname 127.0.0.1 --port 3001 > .local/v050-google.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
           node --import tsx evals/v050-google-maps.ts
-          node --import tsx evals/location-review.ts
-          node --import tsx evals/saved-place-review.ts
-          node --import tsx evals/memory-venues.ts
-          node --import tsx evals/trips-places.ts
-          node --import tsx evals/audience-map-history.ts
-          node --import tsx evals/v050-calendar.ts
-      - name: Check saved places and location conflicts
-        env:
-          APP_ORIGIN: http://127.0.0.1:3002
-          MAP_PLACE_PROVIDER: geoapify
-          GEOAPIFY_API_KEY: fixture-place-review
-        run: |
-          npm run start -- --hostname 127.0.0.1 --port 3002 > .local/place-conflict-next.log 2>&1 &
-          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3002/ > /dev/null
-          node --import tsx evals/place-conflicts.ts
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/audience-image.log 2>&1 &
+          image_pid=$!
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
+          node --import tsx evals/audience-map-history.ts --image-service
+          kill "$image_pid"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -130,23 +111,18 @@ jobs:
             .local/ux-hardening/evidence/
             .local/upload-batch-evidence/
             .local/v050-evidence/
-            .local/review-and-spreads-evidence/
-            .local/location-review-evidence/
             .local/saved-place-evidence/
             .local/memory-venue-evidence/
             .local/book-review-evidence/
             .local/audience-map-history-evidence/
             .local/v060-evidence/
             .local/photobook-formats-evidence/*.png
-            .local/workspace-evidence/
             .local/drive-spreads-evidence/
-            .local/processing-review-evidence/
             .local/upload-place-evidence/
-            .local/trips-places-evidence/
             .local/place-conflict-evidence/
           include-hidden-files: true
           retention-days: 7
-  v2-place-day:
+  place-day:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     services:
@@ -181,10 +157,8 @@ jobs:
       STORAGE_ROOT: ${{ github.workspace }}/.local/v2-isolated-blobs
       IMAGE_SERVICE_URL: http://127.0.0.1:58000
       SEVEN_DEPLOYMENT_MODE: self-hosted
-      SEVEN_V2_AUTOMATIC: '1'
-      SEVEN_V2_PLACE_RULES: gps-sign,variant,bracket,calendar-sign
-      SEVEN_V2_PUBLIC_LOOKUP: '0'
-      SEVEN_V2_SPATIAL_LOOKUP: '0'
+      PLACE_PUBLIC_LOOKUP: '0'
+      PLACE_SPATIAL_LOOKUP: '0'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -200,13 +174,78 @@ jobs:
       - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
       - run: python -c "import duckdb; duckdb.connect().execute('INSTALL spatial')"
       - run: python -m evals.v2-spatial
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Upgrade the released database with preserved original books
+        run: |
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" seven_latest_upgrade
+          export DATABASE_URL="${DATABASE_URL%/*}/seven_latest_upgrade"
+          git fetch --depth=1 origin refs/tags/v2.3.0:refs/tags/v2.3.0
+          previous="$RUNNER_TEMP/seven-released-schema"
+          git worktree add --detach "$previous" v2.3.0
+          ln -s "$PWD/node_modules" "$previous/node_modules"
+          (cd "$previous" && npm run migrate)
+          for test_db in seven_programme_settings_upgrade seven_programme_settings_collision; do
+            createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_latest_upgrade "$test_db"
+            (
+              export DATABASE_URL="${DATABASE_URL%/*}/$test_db"
+              node --import tsx evals/latest-only-settings-upgrade.ts seed
+              npm run migrate
+              node --import tsx evals/latest-only-settings-upgrade.ts verify
+              npm run migrate
+              node --import tsx evals/latest-only-settings-upgrade.ts verify
+            )
+          done
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_latest_upgrade seven_programme_assessment_upgrade
+          (
+            export DATABASE_URL="${DATABASE_URL%/*}/seven_programme_assessment_upgrade"
+            # Recreate the pre-099 schema exactly, including the migration journal.
+            for file in packages/db/migrations/097_*.sql packages/db/migrations/098_*.sql; do
+              checksum=$(sha256sum "$file" | cut -d' ' -f1)
+              name=$(basename "$file")
+              psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 --single-transaction --file="$file" \
+                --command="INSERT INTO schema_migration(name,checksum) VALUES ('$name','$checksum')"
+            done
+            node --import tsx evals/latest-only-assessment-upgrade.ts seed
+            npm run migrate
+            node --import tsx evals/latest-only-assessment-upgrade.ts verify
+          )
+          mkdir -p "$STORAGE_ROOT"
+          cp evals/latest-only-seed-legacy.ts "$previous/evals/latest-only-seed-legacy.ts"
+          (cd "$previous" && exec python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000) > .local/upgrade-original-image.log 2>&1 &
+          original_image_pid=$!
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          (cd "$previous" && exec node --import tsx apps/renderer/main.ts) > .local/upgrade-original-renderer.log 2>&1 &
+          original_renderer_pid=$!
+          (cd "$previous" && node --import tsx evals/latest-only-seed-legacy.ts)
+          kill "$original_renderer_pid" "$original_image_pid"
+          wait "$original_renderer_pid" "$original_image_pid" || true
+          rm "$previous/evals/latest-only-seed-legacy.ts"
+          node --import tsx evals/latest-only-upgrade.ts --before
+          npm run migrate
+          node --import tsx evals/latest-only-upgrade.ts --after
+          npm run migrate
+          node --import tsx evals/latest-only-upgrade.ts --after
+          current_dump="$RUNNER_TEMP/seven-current-upgrade.sql"
+          pg_dump --no-owner --no-acl --file="$current_dump" "$DATABASE_URL"
+          sha256sum "$current_dump" > .local/latest-only-upgrade/restore-digest.txt
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" seven_latest_upgrade_restore
+          (
+            export DATABASE_URL="${DATABASE_URL%/*}/seven_latest_upgrade_restore"
+            psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 --file="$current_dump" > .local/latest-only-upgrade/restore.log
+            mkdir -p .local/latest-only-upgrade/seven_latest_upgrade_restore
+            cp .local/latest-only-upgrade/seven_latest_upgrade/{baseline,after}.json .local/latest-only-upgrade/seven_latest_upgrade_restore/
+            node --import tsx evals/latest-only-upgrade.ts --after | tee -a .local/latest-only-upgrade/restore.log
+          )
+          rm "$current_dump"
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_latest_upgrade seven_latest_upgrade_browser
+          unlink "$previous/node_modules"
+          git worktree remove "$previous"
       - run: npm run migrate
       - run: node --import tsx evals/v2-batch.ts
       - run: node --import tsx evals/v2-conversion.ts
+      - run: node --import tsx evals/latest-print-replacement.ts
       - run: node --import tsx evals/v2-resolution.ts
       - run: node --import tsx evals/v2-scale.ts
-      - run: node --import tsx evals/v2-legacy-baseline.ts
-      - run: node --import tsx evals/v2-rollout.ts
       - run: node --import tsx evals/v2-1-context.ts
       - run: node --import tsx evals/v2-2-receipts.ts
       - run: node --import tsx evals/v2-3-context.ts
@@ -218,24 +257,24 @@ jobs:
       - run: node --import tsx evals/v2-3-scale.ts
       - run: node --import tsx evals/v2-3-race.ts
       - run: |
-          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v2_test seven_v21_cutover
-          DATABASE_URL="${DATABASE_URL%/*}/seven_v21_cutover" node --import tsx evals/v2-1-cutover.ts
-      - run: |
           createdb --maintenance-db="$DATABASE_URL" seven_v2_e2e
           export DATABASE_URL=postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_e2e
           npm run migrate
           mkdir -p .local/wave31-axe .local/v2-isolated-blobs
           npm pack axe-core@4.10.3 --pack-destination .local --silent
           tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
-          npx playwright install --with-deps chromium firefox webkit
           npm run build
+          DATABASE_URL="${DATABASE_URL%/*}/seven_latest_upgrade_browser" APP_ORIGIN=http://127.0.0.1:5304 npm run start -- --hostname 127.0.0.1 --port 5304 > .local/latest-workspace-web.log 2>&1 &
+          upgrade_pid=$!
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5304/ > /dev/null
+          DATABASE_URL="${DATABASE_URL%/*}/seven_latest_upgrade_browser" APP_ORIGIN=http://127.0.0.1:5304 node --import tsx evals/latest-workspace.ts
+          kill "$upgrade_pid"
           python -m evals.v2-1-assets .local/v21-index
           export PLACE_INDEX_DIRECTORY="$PWD/.local/v21-index"
           setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 > .local/v2-image.log 2>&1 &
           image_pid=$!
           npm run renderer > .local/v2-renderer.log 2>&1 &
-          export SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0
-          SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
+          npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
@@ -265,8 +304,7 @@ jobs:
           node --import tsx evals/v2-2-selection-days.ts
           test -s .local/v2-browser-evidence/active-cross-day-drag.png
           test -s .local/v2-browser-evidence/cross-day-drag.zip
-          export SEVEN_V21_CONTEXT=1 SEVEN_V21_CONTEXT_AUTOMATIC=1 SEVEN_V21_CALENDAR_FILE_ONLY=1
-          export SEVEN_V2_SPATIAL_LOOKUP=1 SEVEN_V2_PLACE_RULES=gps-sign,variant,bracket,context-sign
+          export PLACE_SPATIAL_LOOKUP=1
           export LITELLM_URL=http://127.0.0.1:9 LITELLM_KEY=
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
           worker_pid=$!
@@ -287,24 +325,12 @@ jobs:
           setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 >> .local/v2-image.log 2>&1 &
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           node --import tsx evals/v2-2-export-recovery.ts --retry
-          SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0 SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 npm run start -- --hostname 127.0.0.1 --port 5301 > .local/v22-rollback-web.log 2>&1 &
-          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5301/ > /dev/null
-          SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 node --import tsx evals/v2-2-rollback.ts
-          # Keep the historical browser contracts above and exercise the current
-          # shell and ingestion on separately authorised fixture accounts.
-          export SEVEN_V23_UX=1 SEVEN_V23_CONTEXT=1
-          APP_ORIGIN=http://127.0.0.1:5302 node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5302 > .local/v23-web.log 2>&1 &
-          v23_web=$!
-          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5302/ > /dev/null
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-shell.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-surfaces.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-gallery-layout.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-browser.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-2-navigation.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-edit-comparison.ts
-          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-receipt-history.ts
-          kill "$v23_web"
-          wait "$v23_web" || true
+          # Exercise current shared components on the same seeded fixture accounts.
+          node --import tsx evals/v2-3-shell.ts
+          node --import tsx evals/v2-3-surfaces.ts
+          node --import tsx evals/v2-3-gallery-layout.ts
+          node --import tsx evals/v2-3-edit-comparison.ts
+          node --import tsx evals/v2-3-receipt-history.ts
           createdb --maintenance-db="$DATABASE_URL" seven_v23_e2e
           export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_e2e"
           export APP_ORIGIN=http://127.0.0.1:5303 KAFKA_GROUP_ID=seven-v23-ci
@@ -321,8 +347,8 @@ jobs:
           node --import tsx evals/v2-3-removal-browser.ts
           node --import tsx evals/v2-3-report-links.ts
           node --import tsx evals/v2-3-shared-proof.ts
-          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-2-ingestion.ts
-          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-3-reuse.ts
+          BOOK_INGESTION_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-2-ingestion.ts
+          BOOK_INGESTION_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-3-reuse.ts
           node --import tsx evals/v2-3-download-focus.ts
           kill "$v23_worker"
           wait "$v23_worker" || true
@@ -331,16 +357,22 @@ jobs:
           wait "$v23_web" "$v23_renderer" || true
           createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v23_e2e seven_v23_rollback_template
           export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_rollback_template"
-          node --import tsx scripts/v2-3-context.ts pause
+          node --import tsx scripts/context-details.ts pause
           node --import tsx evals/v2-3-rollback.ts
-          node --import tsx scripts/v2-3-context.ts resume
+          node --import tsx scripts/context-details.ts resume
           node --import tsx evals/v2-3-rollback-receipt.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v2-place-day-evidence
+          name: place-day-evidence
           include-hidden-files: true
           path: |
+            .local/latest-only-upgrade/
+            .local/latest-only-assessment-fixture.json
+            .local/latest-only-settings-*.json
+            .local/latest-only-workspace/
+            .local/upgrade-original-*.log
+            .local/latest-workspace-web.log
             .local/v2-browser-evidence/
             .local/v21-browser-evidence/
             .local/v22-navigation-evidence/
@@ -348,7 +380,6 @@ jobs:
             .local/v22-panorama-evidence/panorama-crop.png
             .local/v22-account-evidence/
             .local/v22-day-selection-evidence/
-            .local/v22-rollback-evidence/
             .local/v23-ui-evidence/
             .local/v23-ingestion-evidence/
             .local/v23-mixed-evidence/

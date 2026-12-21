@@ -1,5 +1,7 @@
 # Upload review, processing reports and PDF limits
 
+Historical verification record. [Current product guidance](PRODUCT-STANDARD.md) and [AGENTS.md](../../AGENTS.md) govern the single current shell, automatic processing and export workflow.
+
 **Status: PASS for the changed journeys in local fixtures**
 
 Scope includes the photo library, Add photos, Activity, Reports, the enlarged photo viewer, Action required and Print & export. The checks cover UX-005, UX-007, UX-014, UX-021, UX-024, UX-027, UX-029, UX-030 and UX-034.

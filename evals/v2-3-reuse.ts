@@ -11,7 +11,7 @@ import {authenticate,origin} from "./wave31-fixture";
 
 async function main(){
   assert.ok(["/seven_v2_e2e","/seven_v23_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname));
-  const {owner,project}=JSON.parse(await readFile(`${process.env.SEVEN_V22_EVIDENCE??".local/v22-ingestion-evidence"}/fixture.json`,"utf8"));
+  const {owner,project}=JSON.parse(await readFile(`${process.env.BOOK_INGESTION_EVIDENCE??".local/v22-ingestion-evidence"}/fixture.json`,"utf8"));
   const proof=(await readBook(owner,project))!;
   const asset=Object.values(bookOccurrences(proof.scene).byAsset).flat().find(item=>item.role==="interior")!.asset;
   const token=randomUUID(),folder=".local/v23-ui-evidence/reuse",results=[];

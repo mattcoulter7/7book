@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeMetadata } from "../clustering/metadata";
-import { compareVenues, venuePairKey } from "../clustering/venue";
 import { layoutBook } from "../book/layout";
 import { staticMapRequest } from "./book-map-artwork";
 import type { Story } from "../book/types";
@@ -24,10 +23,9 @@ test("detailed map request covers a facing spread and preserves its Web Mercator
   assert.equal(staticMapRequest({ ...scene, revision: 2 })!.key, request.key);
 });
 
-test("migrated places retain reviewed relationships without an active Google ID", () => {
+test("migrated places retain a physical point independently of an active Google ID", () => {
   const a = normalizeMetadata({}, { googlePlaceId: null, placeIdentity: "legacy-a", placeLabel: "Cafe", placeDetails: { latitude: -37.8, longitude: 144.9 } });
-  const b = normalizeMetadata({}, { googlePlaceId: null, placeIdentity: "legacy-b", placeLabel: "Other label" });
   assert.equal(a.googlePlaceId, null);
   assert.ok(a.venuePoint);
-  assert.equal(compareVenues(a, b, new Map([[venuePairKey("legacy-a", "legacy-b"), "same"]])), "same");
+  assert.equal(a.placeIdentity, "legacy-a");
 });

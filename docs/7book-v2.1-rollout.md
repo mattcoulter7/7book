@@ -1,5 +1,7 @@
 # Takeout context rollout and Calendar cutover
 
+> Historical rollout record for this release. For current deployment and operational controls see [latest-only operations](latest-only-operations.md). Runtime flags and cohort commands described here have been retired. This record retains its original evidence and limitations.
+
 The additive migrations are `078_takeout_context.sql` and `079_context_candidate_dependencies.sql`. Existing v1 and v2 books, originals, placement history, sharing and frozen exports remain available. There is no data conversion of existing books. Run migration tooling against an authorised database before starting new binaries. Keep the v2 migration and conversion instructions in [7book-v2-rollout.md](7book-v2-rollout.md).
 
 ## Staged configuration

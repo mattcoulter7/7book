@@ -1,19 +1,13 @@
 import { z } from "zod";
-import { readableEditorialVersions, legacyEditorialVersion, readVenueText } from "@7book/ai/editorial";
-import { distanceKm } from "@7book/clustering";
+import { readableEditorialVersions, legacyEditorialVersion } from "@7book/ai/editorial";
 import { lock } from "@7book/ai";
 import { BookError, id, revision } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
 import { memoryEvidence, summarizeMemory, type MemoryPosition } from "./memory-order";
-import { normalizeMetadata, point } from "@7book/clustering/metadata";
-import { renderContactCard } from "./contact-card";
-import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
+import { normalizeMetadata } from "@7book/clustering/metadata";
+import { finishIngestionTask, lockIngestionTask, type IngestionTask } from "./task-state";
 import { hosted, takeHostedUsage } from "./credits";
-import { resolvePhotoPlace, searchPhotoPlaces } from "./photo-place";
-import { matchPersonalPlaces, readPersonalPlaces } from "./personal-places";
-import { usesGeoapify } from "./geoapify";
-import { takeHostedProviderBudget } from "./hosted-processing";
 
 export const storyAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("request"), revision, context: z.string().trim().max(2600).optional() }),
@@ -49,8 +43,8 @@ export async function editStory(owner: string, project: string, memory: string, 
         SET state='cancelled',applied_revision=NULL WHERE memory=$1 AND id=$2 AND state='applied' AND applied_revision=$3 AND previous_text IS NOT NULL
         RETURNING previous_text`, [memory, data.draft, record.revision]);
       if (!restored) throw new BookError("STORY_UNDO_STALE", "The story has newer changes.", 409);
-      const { title, description, location } = restored.previous_text;
-      await tx.query("UPDATE memory SET title=$2,description=$3,location=coalesce($4,location),revision=revision+1 WHERE id=$1", [memory, title, description, location ?? null]);
+      const { title, description } = restored.previous_text;
+      await tx.query("UPDATE memory SET title=$2,description=$3,revision=revision+1 WHERE id=$1", [memory, title, description]);
       await touchBook(tx, project);
       return { revision: record.revision + 1 };
     }
@@ -71,12 +65,12 @@ export async function editStory(owner: string, project: string, memory: string, 
 }
 
 type StoryRecord = MemoryPosition & { revision: number; title: string; description: string; book: string; context_note: string;
-  context_revision: number; title_manual: boolean; grouping: string | null };
+  context_revision: number; title_manual: boolean };
 const storyFields = `m.id,m.position,m.revision,m.title,m.description,m.context_note,m.context_revision,m.location,m.location_confirmed,
-  m.start_date::text,m.end_date::text,m.date_confirmed,m.latitude,m.longitude,m.title_manual,m.grouping,p.title AS book`;
+  m.start_date::text,m.end_date::text,m.date_confirmed,m.latitude,m.longitude,m.title_manual,m.place_id,m.google_place_id,m.place_regions,p.title AS book`;
 
-async function queueStory(tx: Tx, owner: string, project: string, record: StoryRecord, context = record.context_note, automatic = false) {
-  if (record.title_manual || record.grouping === "theme") return false;
+async function queueStory(tx: Tx, owner: string, project: string, record: StoryRecord, context = record.context_note) {
+  if (record.title_manual) return false;
   const { rows } = await tx.query<{ observation: string | null; venueText: string | null; note: string; thumbnail: string | null;
     raw: Record<string, unknown> | null; overrides: Record<string, unknown> }>(`SELECT
       aa.result->>'observation' AS observation,aa.result->>'venueText' AS "venueText",
@@ -101,7 +95,7 @@ async function queueStory(tx: Tx, owner: string, project: string, record: StoryR
   const thumbnails = rows.map((photo) => photo.thumbnail);
   const namedPlace = evidence.places.find(({ name }) => name);
   const savedName = namedPlace?.name ?? evidence.destinations.find(({ name }) => name)?.name;
-  const input = { promptVersion: 5, automatic, project: record.book, title: record.title, existingStory: "",
+  const input = { promptVersion: 5, project: record.book, title: record.title, existingStory: "",
     dates: [evidence.day, evidence.end !== evidence.day ? evidence.end : null].filter(Boolean).join(" to ") || null,
     location: evidence.location || null, place: evidence.place, confirmedPlace: record.location_confirmed && Boolean(evidence.location),
     leadingVenue: savedName ? { name: savedName, regions: namedPlace?.regions ?? [] } : null,
@@ -126,125 +120,29 @@ export async function regenerateNames(owner: string, project: string, memories: 
   });
 }
 
-export async function queueAutomaticStories() {
-  const { rows } = await pool.query<{ id: string; project: string; owner: string }>(`SELECT m.id,m.project,p.owner
-    FROM memory m JOIN project p ON p.id=m.project JOIN app_profile a ON a.id=p.owner AND a.enabled
-    WHERE p.pipeline_version=1 AND m.included AND m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.automatic_title_attempted AND m.title='Untitled memory'
-      AND m.description='' AND p.archived_at IS NULL AND m.refresh_picks_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
-        AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
-        AND t.created_at>now()-interval '5 minutes')
-    AND EXISTS (SELECT 1 FROM selection_item s WHERE s.memory=m.id)
-    ORDER BY m.project,m.position LIMIT 10`);
-  for (const row of rows) await transaction(async (tx) => {
-    const locked = await tx.query("SELECT id FROM project WHERE id=$1 AND archived_at IS NULL FOR UPDATE", [row.project]);
-    if (!locked.rowCount) return;
-    const { rows: [record] } = await tx.query<StoryRecord>(`SELECT ${storyFields} FROM memory m JOIN project p ON p.id=m.project
-      WHERE m.id=$1 AND m.included AND m.automatic_picks AND NOT m.protected AND NOT m.title_manual AND NOT m.automatic_title_attempted
-        AND m.title='Untitled memory' AND m.description='' AND m.refresh_picks_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='suggest' AND t.payload ? 'snapshot'
-          AND t.payload->>'memory'=m.id::text AND t.state IN ('pending','running')
-          AND t.created_at>now()-interval '5 minutes')`, [row.id]);
-    if (record) await queueStory(tx, row.owner, row.project, record, record.context_note, true);
-  });
-}
-
 export async function runStory(task: IngestionTask) {
   const { draft } = z.object({ draft: id }).parse(task.payload);
   const { rows: [record] } = await pool.query<{ input: { thumbnails?: string[]; automatic?: boolean; location?: string | null;
     place?: { latitude: number; longitude: number }; confirmedPlace?: boolean; photos?: { venueText?: string | null }[];
-    leadingVenue?: { name: string; regions: string[] } | null }; project: string; owner: string; pipeline_version: number }>(`SELECT d.input,m.project,p.owner,p.pipeline_version
-    FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
+    leadingVenue?: { name: string; regions: string[] } | null }; project: string; owner: string }>(`SELECT d.input,m.project,p.owner
+    FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending' AND NOT p.historical_archive`, [draft]);
   if (!record) return transaction((tx) => finishIngestionTask(tx, task));
-  const cancelled = new AbortController();
-  const watch = setInterval(() => {
-    void pool.query("SELECT 1 FROM memory_story_draft WHERE id=$1 AND state='pending'", [draft])
-      .then(({ rowCount }) => { if (!rowCount) cancelled.abort(); }).catch(() => {});
-  }, 2000);
-  let title: string | null = null;
-  let regions: string[] = [];
-  const coordinate = record.input.place && point(record.input.place.latitude, record.input.place.longitude, true);
-  let resolved: Awaited<ReturnType<typeof resolvePhotoPlace>> = null;
-  try {
-    if (record.pipeline_version === 2) title = record.input.location ?? record.input.leadingVenue?.name ?? null;
-    else if (record.input.confirmedPlace && record.input.location) title = record.input.location;
-    else if (record.input.leadingVenue?.name) {
-      title = record.input.leadingVenue.name;
-      regions = record.input.leadingVenue.regions;
-    }
-    else if (usesGeoapify() && record.input.location) title = record.input.location;
-    else if (coordinate && usesGeoapify()) {
-      const saved = matchPersonalPlaces(await readPersonalPlaces(record.owner), undefined, coordinate, true);
-      if (saved.length === 1) { title = saved[0].placeLabel; regions = saved[0].regions; }
-    }
-    else if (coordinate && !usesGeoapify()) {
-      resolved = await resolvePhotoPlace(coordinate, cancelled.signal, true);
-      regions = resolved?.regions ?? [];
-      const findVenue = async (name: string) => {
-        const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-        const matches = await searchPhotoPlaces(name, coordinate, cancelled.signal);
-        const venue = matches.find((match) => match.specific && normalize(match.placeLabel) === normalize(name) && distanceKm(match, coordinate) <= .35);
-        if (venue?.regions?.length) regions = venue.regions;
-        return venue?.placeLabel ?? null;
-      };
-      if (!title) {
-        const signs = [...new Set(record.input.photos?.flatMap((photo) => photo.venueText ?? []))].slice(0, 3);
-        for (const sign of signs) {
-          title = await findVenue(sign);
-          if (title) break;
-        }
-      }
-      if (!title && resolved?.specific) title = resolved.name;
-      if (!title && resolved?.address && record.input.thumbnails?.length) {
-        const card = await renderContactCard(record.input.thumbnails, cancelled.signal);
-        if (card) {
-          if (!await takeHostedProviderBudget(task)) return releaseIngestionTask(task, 300, false);
-          const sign = await readVenueText(card, { locality: resolved.locality, address: resolved.address }, cancelled.signal);
-          if (sign) title = await findVenue(sign);
-        }
-      }
-    }
-  } catch (error) {
-    if (cancelled.signal.aborted) return transaction((tx) => finishIngestionTask(tx, task));
-    throw error;
-  } finally {
-    clearInterval(watch);
-  }
+  const title = record.input.location ?? record.input.leadingVenue?.name ?? null;
   await transaction(async (tx) => {
     await tx.query("SELECT id FROM project WHERE id=$1 FOR UPDATE", [record.project]);
     if (!await lockIngestionTask(tx, task)) return;
-    const { rows: [current] } = await tx.query<{ memory: string; trip: string | null; expected: number; revision: number; title: string;
+    const { rows: [current] } = await tx.query<{ memory: string; expected: number; revision: number; title: string;
       description: string; location: string; archived_at: Date | null; title_manual: boolean }>(
-      `SELECT m.id AS memory,m.trip,d.revision AS expected,m.revision,m.title,m.description,m.location,p.archived_at,m.title_manual
-        FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending'`, [draft]);
-    if (current && record.input.leadingVenue?.name && !record.input.confirmedPlace) {
-      const live = (await memoryEvidence(tx, record.project, current.memory)).get(current.memory) ?? [];
-      const placeStillPresent = live.some((photo) => (photo.label ?? photo.calendarPlace?.name) === record.input.leadingVenue!.name);
-      if (!placeStillPresent) title = null;
-    }
+      `SELECT m.id AS memory,d.revision AS expected,m.revision,m.title,m.description,m.location,p.archived_at,m.title_manual
+        FROM memory_story_draft d JOIN memory m ON m.id=d.memory JOIN project p ON p.id=m.project WHERE d.id=$1 AND d.state='pending' AND NOT p.historical_archive`, [draft]);
     const result = title ? { title: title.slice(0, 70), description: "" } : null;
     if (current && current.revision === current.expected && !current.archived_at && !current.title_manual && result) {
-      await tx.query(`UPDATE memory SET title=$2,location=CASE WHEN location_confirmed OR $5 THEN location ELSE $2 END,
-        place_regions=CASE WHEN $5 THEN place_regions ELSE $4::jsonb END,
-        protected=protected OR $3,revision=revision+1 WHERE id=$1`, [current.memory, result.title, !record.input.automatic, JSON.stringify(regions), record.pipeline_version === 2]);
-      if (record.input.automatic && current.trip && resolved && coordinate) {
-        const tripEvidence = await memoryEvidence(tx, record.project);
-        const { rows: children } = await tx.query<{ id: string }>("SELECT id FROM memory WHERE trip=$1", [current.trip]);
-        const places = children.flatMap(({ id }) => (tripEvidence.get(id) ?? []).flatMap((item) =>
-          item.place && !item.placeConflict ? [item.place] : []));
-        if (places.every((place) => distanceKm(place, coordinate) <= 15)) {
-          await tx.query("UPDATE memory_trip SET title=$2,source='place' WHERE id=$1 AND NOT title_confirmed",
-            [current.trip, ("Trip to " + resolved.locality).slice(0, 100)]);
-        }
-      }
+      await tx.query(`UPDATE memory SET title=$2,protected=true,revision=revision+1 WHERE id=$1`, [current.memory, result.title]);
       await tx.query(`UPDATE memory_story_draft SET state='applied',output=$2,applied_revision=$3,previous_text=$4 WHERE id=$1`,
         [draft, result, current.revision + 1, { title: current.title, description: current.description, location: current.location }]);
       await touchBook(tx, record.project);
     } else if (current) {
       await tx.query("UPDATE memory_story_draft SET state=$2,output=$3 WHERE id=$1", [draft, result ? "cancelled" : "failed", result]);
-      if (record.input.automatic && current.revision !== current.expected) {
-        await tx.query("UPDATE memory SET automatic_title_attempted=false WHERE id=$1 AND NOT protected", [current.memory]);
-      }
     }
     await finishIngestionTask(tx, task);
   });

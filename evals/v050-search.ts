@@ -7,6 +7,7 @@ import { pool, transaction } from "@7book/db";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, rubric } from "@7book/ai/editorial";
 import { authenticate, origin, seed } from "./wave31-fixture";
+import { applyPlacement } from "@7book/domain/photo-placement";
 
 const evidence = ".local/v050-evidence";
 const vector = (which: number) => Array.from({ length: 768 }, (_, index) => Number(index === which));
@@ -29,7 +30,7 @@ async function main() {
   const [coffee, noLabel, outside, elsewhere, unplaced, unrelated] = fixture.assets.slice(6, 12);
   const [memory, second] = fixture.memories;
   const project = randomUUID(), guest = randomUUID(), guestToken = randomUUID(), email = `${guest}@example.test`;
-  const groups = [randomUUID(), randomUUID()];
+  let coffeeMemory = "";
   const place = { latitude: -37.83, longitude: 144.98 };
   const fixtures = [
     { asset: coffee, tags: { tags: ["Coffee", "Mug"] }, people: ["Zoë Reed"], place, placeLabel: "Fixture Café" },
@@ -42,16 +43,14 @@ async function main() {
   await transaction(async (tx) => {
     const { rows: [{ owner }] } = await tx.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [fixture.project]);
     await tx.query("INSERT INTO project(id,owner,title) VALUES ($1,$2,'Search road trip')", [project, owner]);
-    await tx.query(`INSERT INTO memory(id,project,position,title,protected) VALUES
-      ($1,$3,1,'Private title hidden from guest',true),($2,$3,2,'The coast',true)`, [...groups, project]);
     await tx.query(`INSERT INTO app_profile(id,issuer,subject,display_name,onboarded,verified_email)
       VALUES ($1::uuid,'search-fixture',$1::text,'Search guest',true,$2)`, [guest, email]);
     await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,true,null,now(),now())', [guest, "Search guest", email]);
     await tx.query(`INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$1,now()+interval '2 hours',now(),now())`, [guest, guestToken]);
     await tx.query("INSERT INTO project_share(project,viewer,role) VALUES ($1,$2,'view')", [project, guest]);
     for (const [index, item] of fixtures.entries()) {
-      await tx.query(`UPDATE asset_metadata SET raw=$2 WHERE asset=$1`, [item.asset, {
-        "ExifIFD:DateTimeOriginal": "2025:06:15 12:00:00", "IFD0:Model": "Fixture Camera",
+      await tx.query(`UPDATE asset_metadata SET raw=raw||$2 WHERE asset=$1`, [item.asset, {
+        "IFD0:Model": "Fixture Camera",
         "7book:Sidecars": { fixture: { source: "Google Photos", people: item.people } },
         ...(item.place ? { "Composite:GPSLatitude": item.place.latitude, "Composite:GPSLongitude": item.place.longitude } : {}),
         ...(item.placeLabel ? { "7book:Corrections": { placeLabel: item.placeLabel } } : {}),
@@ -59,8 +58,14 @@ async function main() {
       if (item.asset === coffee) await tx.query("UPDATE asset SET context_note='Private custard recipe' WHERE id=$1", [item.asset]);
       if (item.asset !== unrelated) {
         await tx.query("INSERT INTO project_asset(project,asset,owner) VALUES ($1,$2,$3)", [project, item.asset, owner]);
-        await tx.query("INSERT INTO memory_asset(memory,project,asset,provenance,stack) VALUES ($1,$2,$3,'confirmed',$3)",
-          [groups[index < 3 ? 0 : 1], project, item.asset]);
+        await applyPlacement(tx, owner, project, { op: "correctCapture", assets: [item.asset], day: "2025-06-15", request: randomUUID() });
+        if (item.place) await applyPlacement(tx, owner, project, { op: "namePlace", assets: [item.asset], request: randomUUID(),
+          place: { label: item.placeLabel ?? "Fixture stop " + index, point: item.place } });
+        else await applyPlacement(tx, owner, project, { op: "clearPlace", assets: [item.asset], request: randomUUID() });
+        if (item.asset === coffee) {
+          coffeeMemory = (await tx.query<{ id: string }>("SELECT memory AS id FROM memory_asset WHERE project=$1 AND asset=$2", [project, coffee])).rows[0].id;
+          await tx.query("UPDATE memory SET title='Private title hidden from guest',title_manual=true WHERE id=$1", [coffeeMemory]);
+        }
       }
       const checksum = createHash("sha256").update(item.asset).digest("hex");
       await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
@@ -107,7 +112,7 @@ async function main() {
     const guestContext = await browser.newContext();
     await Promise.all([authenticate(desktop, fixture.token), authenticate(mobile, fixture.token), authenticate(guestContext, guestToken)]);
     const page = await desktop.newPage();
-    await page.goto(`${origin}/projects/${project}`);
+    await page.goto(`${origin}/projects/${project}?view=photos`);
     const tile = page.locator(`[data-gallery-photo="${outside}"]`);
     await tile.getByRole("button", { name: "Select photo" }).click();
     const input = page.getByRole("combobox", { name: "Search photos", exact: true });
@@ -163,7 +168,7 @@ async function main() {
     await page.getByText("1 matching photo", { exact: true }).waitFor();
 
     const touch = await mobile.newPage();
-    await touch.goto(`${origin}/projects/${project}`);
+    await touch.goto(`${origin}/projects/${project}?view=photos`);
     const result = await query(mobile, { project, text: "", facets: [], area: { ...place, radius: 5,
       boundary: { bounds: [-37.84, -37.82, 144.97, 144.99], polygons: [[[[144.97, -37.84], [144.99, -37.84], [144.97, -37.82], [144.97, -37.84]]]] },
     } });
@@ -186,10 +191,10 @@ async function main() {
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search photos");
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${origin}/projects/${project}?view=memories&memory=${groups[0]}`);
+    await page.goto(`${origin}/projects/${project}?view=memories&memory=${coffeeMemory}`);
     await page.getByRole("combobox", { name: "Search photos", exact: true }).fill("coffee");
-    await page.getByText("2 matching photos", { exact: true }).waitFor();
-    assert.equal(await page.locator(".curation-grid .curation-tile").count(), 2);
+    await page.getByText("1 matching photo", { exact: true }).waitFor();
+    assert.equal(await page.locator(".curation-grid .curation-tile").count(), 1);
     for (const engine of [firefox, webkit]) {
       const alternate = await engine.launch();
       try {
@@ -197,7 +202,7 @@ async function main() {
         await authenticate(context, fixture.token);
         const other = await context.newPage();
         const hydrated = other.waitForResponse((response) => response.url().endsWith("/api/photo-search") && response.ok());
-        await other.goto(`${origin}/projects/${project}`);
+        await other.goto(`${origin}/projects/${project}?view=photos`);
         await hydrated;
         await other.getByRole("combobox", { name: "Search photos", exact: true }).fill("Fixture Café");
         await other.getByText("1 matching photo", { exact: true }).waitFor();

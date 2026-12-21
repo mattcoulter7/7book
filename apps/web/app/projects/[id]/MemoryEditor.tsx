@@ -1,11 +1,11 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BookOpen, Check, Layers, Pin, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { MemoryStory } from "./InlineMemory";
-import type { listMemories, MemoryPhoto, readMemory } from "@7book/domain/memories";
+import type { MemoryPhoto, readMemory } from "@7book/domain/memories";
 import type { Pick } from "@7book/selection";
 import { PhotoLightbox } from "../../PhotoLightbox";
 import { PhotoScore } from "../../PhotoScore";
@@ -104,13 +104,12 @@ function usePicks(project: string, detail: Detail) {
     discard: () => { queue.current = null; setPending(null); setError(""); sessionStorage.removeItem(key); } };
 }
 
-export function MemoryEditor({ project, initial, memories, returnPage, collaborator, initialPhoto, occurrences }: {
-  project: string; initial: Detail; memories: Awaited<ReturnType<typeof listMemories>>["memories"]; returnPage?: string; collaborator?: boolean;
+export function MemoryEditor({ project, initial, returnPage, collaborator, initialPhoto, occurrences }: {
+  project: string; initial: Detail; returnPage?: string; collaborator?: boolean;
   initialPhoto?: string;
   occurrences?: OccurrenceIndex;
 }) {
   const { memory, photos, suggestion } = initial;
-  const modern = Boolean(occurrences && memory.place_id);
   const router = useRouter();
   const [showAllScores, setShowAllScores] = useState(false);
   const editing = usePicks(project, initial);
@@ -125,7 +124,6 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   }
   const [replacement, setReplacement] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(() => photos.some((photo) => photo.id === initialPhoto) ? initialPhoto! : null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [similarPhotos, setSimilarPhotos] = useState<string[] | null>(null);
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [stack, setStack] = useState<string | null>(null);
@@ -176,7 +174,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
   function choose(photo: MemoryPhoto) {
     if (photo.excluded) return;
     const pick = selection.picks.find((item) => item.asset === photo.id);
-    if (modern && !memory.place_pick_conflict) {
+    if (!memory.place_pick_conflict) {
       if (pick) { edit({ op: "photoPreference", revision: memory.revision, asset: photo.id, mode: "leave" }, "Photo left out."); return; }
       if (selection.picks.some((item) => photos.find(({ id }) => id === item.asset)?.stack === photo.stack) || selection.picks.length >= memory.pick_count) {
         setReplacement(photo.id); return;
@@ -202,24 +200,9 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
     const index = selection.picks.findIndex((pick) => pick.asset === photo);
     const next = [...selection.picks];
     if (!next[index + delta]) return;
-    if (modern) { edit({ op: "pickOrder", revision: memory.revision, asset: photo, other: next[index + delta].asset }, "Photo order saved."); return; }
-    [next[index], next[index + delta]] = [next[index + delta], next[index]];
-    change(next);
+    edit({ op: "pickOrder", revision: memory.revision, asset: photo, other: next[index + delta].asset }, "Photo order saved.");
   }
 
-  function applySuggestions() {
-    const picks = selection.picks.filter((pick) => pick.pinned);
-    const stackOf = new Map(photos.map((photo) => [photo.id, photo.stack]));
-    const occupied = new Set(picks.map((pick) => stackOf.get(pick.asset)));
-    for (const proposed of suggestion.picks) {
-      const stack = stackOf.get(proposed.asset);
-      if (picks.length >= memory.pick_count) break;
-      if (!stack || occupied.has(stack)) continue;
-      picks.push({ asset: proposed.asset, pinned: false });
-      occupied.add(stack);
-    }
-    change(picks, suggestion.hero);
-  }
 
   const replacementPhoto = photos.find(({ id }) => id === replacement);
   const conflicts = replacementPhoto ? selection.picks.filter((pick) => photos.find(({ id }) => id === pick.asset)?.stack === replacementPhoto.stack) : [];
@@ -229,21 +212,14 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
     <div className="photo-actions"><Link className="quiet" href={back} scroll={!!returnPage} onNavigate={() => {
       if (!returnPage) rememberMemoryNavigation(project, memory.id, "board", heroImage.current);
     }}>{returnPage ? "← Return to spread" : "← Back to memories"}</Link>
-      {memory.trip && <Link className="quiet button" scroll={false} href={path + "?view=memories#trip-" + memory.trip}>Go to trip</Link>}
-      {memory.included && (modern && occurrences?.byMemory[memory.id]?.length ? <Link href={occurrenceLink(project, occurrences.byMemory[memory.id][0])}>
+      {memory.included && (occurrences?.byMemory[memory.id]?.length ? <Link href={occurrenceLink(project, occurrences.byMemory[memory.id][0])}>
         {occurrences.byMemory[memory.id][0].page === occurrences.byMemory[memory.id].at(-1)!.page ? occurrenceLabel(occurrences.byMemory[memory.id][0]) : `Pages ${occurrences.byMemory[memory.id][0].page}–${occurrences.byMemory[memory.id].at(-1)!.page}`}</Link>
         : <Link className="icon-button" aria-label="Preview this memory" title="Preview this memory"
           href={`/projects/${project}?view=book&memory=${memory.id}&zoom=1#book-pages`}><BookOpen size={21} /></Link>)}
-      {modern && <Link href={`/projects/${project}?view=book&place=${memory.place_id}`}>{initial.context.location || memory.title}</Link>}
+      {<Link href={`/projects/${project}?view=book&place=${memory.place_id}`}>{initial.context.location || memory.title}</Link>}
     </div>
     <section className={"memory-hero memory-editor-hero accent-" + memory.accent % 4 + (hero ? "" : " no-hero")}>
-      <MemoryStory project={project} detail={initial} include={() => include()} collaborator={collaborator}
-        extra={!memory.place_id && photos.length > 0 && memories.length > 1 ? <details><summary>Merge into another memory</summary>
-          <p>This moves every photo and leaves this story outside the book.</p>
-          {memories.filter(({ id }) => id !== memory.id).map((target) =>
-            <button className="quiet" key={target.id} disabled={busyEdit} onClick={() => edit({ op: "move", revision: memory.revision,
-              assets: photos.map(({ id }) => id), to: target.id, merge: true }, "Memory photos merged.")}>{target.title}</button>)}
-        </details> : undefined} />
+      <MemoryStory project={project} detail={initial} include={() => include()} collaborator={collaborator} />
       {hero && <button className="memory-hero-photo" type="button" aria-label="Open featured photo" onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true }); setViewing(hero.id);
       }}>
@@ -254,7 +230,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </button>}
     </section>
     <section className="workspace-section memory-curation" aria-label="Photo picks">
-      <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{modern ? `${selection.picks.length} picked` : `${selection.picks.length}/${memory.pick_count} picked`}</small></h2>
+      <div className="section-heading"><h2>Photos <small className="pill" aria-live="polite">{`${selection.picks.length} picked`}</small></h2>
         {editing.saving && <small role="status">Saving picks…</small>}
         {memory.automatic_picks && !editing.accepted && !changingPicks && photos.some((photo) => !photo.excluded) &&
           <small role="status">Choosing picks…</small>}
@@ -333,17 +309,14 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
               <img src={"/api/photos/" + item.asset + "/thumbnail"} alt="" loading="lazy" />
             </button>;
           })}</PhotoStrip>
-          {!modern && <button className="quiet" onClick={applySuggestions}>Use suggested picks</button>}
+
         </>}
       </details>}
       {replacementPhoto && <div className="replacement-picker" role="group" aria-label="Replace a pick">
         <p>{replaceable.length ? "Which photo should this replace?" : "Unpin a pick before replacing it."}</p>
         <div className="photo-actions">{replaceable.map((pick) => <button className="quiet suggestion-photo" key={pick.asset}
           aria-label={"Replace " + (photos.find(({ id }) => id === pick.asset)?.name ?? "pick")} onClick={() => {
-            if (modern) { edit({ op: "photoPreference", revision: memory.revision, asset: replacementPhoto.id, mode: "replace", replace: pick.asset }, "Photo replaced and kept.", () => setReplacement(null)); return; }
-            change(selection.picks.map((item) => item.asset === pick.asset ? { asset: replacementPhoto.id, pinned: false } : item),
-              selection.hero === pick.asset ? replacementPhoto.id : selection.hero);
-            setReplacement(null);
+            edit({ op: "photoPreference", revision: memory.revision, asset: replacementPhoto.id, mode: "replace", replace: pick.asset }, "Photo replaced and kept.", () => setReplacement(null));
           }}><img src={"/api/photos/" + pick.asset + "/thumbnail"} alt="" loading="lazy" /></button>)}
           <button className="quiet" onClick={() => setReplacement(null)}>Cancel</button>
         </div>
@@ -388,7 +361,7 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>}
     </section>
     {viewed && <PhotoLightbox asset={viewed.id} project={project} label={viewed.name} score={viewed.assessment?.score ?? viewed.legacy?.score} collaborator={collaborator}
-      occurrences={occurrences ? occurrences.byAsset[viewed.id] ?? [] : undefined} scopedPlace={modern ? { id: memory.place_id!, title: initial.context.location || memory.title } : undefined}
+      occurrences={occurrences ? occurrences.byAsset[viewed.id] ?? [] : undefined} scopedPlace={{ id: memory.place_id!, title: initial.context.location || memory.title }}
       scopedMemory={memory.id} onLocate={(url) => { if (!busyEdit) router.push(url); else setNotice("Saving your photo changes. Try again shortly."); }}
       close={() => { setViewing(null); setStack(null); }}
       previous={viewIndex > 0 ? () => { setStack(null); setViewing(viewOrder[viewIndex - 1].id); } : undefined}
@@ -398,11 +371,10 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
           title={selectedIds.has(viewed.id) ? "Remove pick" : "Pick photo"} onClick={() => { choose(viewed); if (!selectedIds.has(viewed.id)) setViewing(null); }}><Check size={20} /></button>}
         {selectedIds.has(viewed.id) && <>
           <button className="icon-button" aria-pressed={selection.picks.some((pick) => pick.asset === viewed.id && pick.pinned)}
-            aria-label="Pin pick" title="Pin pick" onClick={() => modern ? edit({ op: "photoPreference", revision: memory.revision, asset: viewed.id,
-              mode: selection.picks.some((pick) => pick.asset === viewed.id && pick.pinned) ? "unpin" : "keep" }, "Photo preference saved.")
-              : change(selection.picks.map((pick) => pick.asset === viewed.id ? { ...pick, pinned: !pick.pinned } : pick))}><Pin size={20} /></button>
+            aria-label="Pin pick" title="Pin pick" onClick={() => edit({ op: "photoPreference", revision: memory.revision, asset: viewed.id,
+              mode: selection.picks.some((pick) => pick.asset === viewed.id && pick.pinned) ? "unpin" : "keep" }, "Photo preference saved.")}><Pin size={20} /></button>
           <button className="icon-button" aria-pressed={selection.hero === viewed.id} aria-label="Feature photo" title="Feature photo"
-            onClick={() => modern ? edit({ op: "photoPreference", revision: memory.revision, asset: viewed.id, mode: "feature" }, "Photo featured.") : change(selection.picks, viewed.id)}><Star size={21} /></button>
+            onClick={() => edit({ op: "photoPreference", revision: memory.revision, asset: viewed.id, mode: "feature" }, "Photo featured.")}><Star size={21} /></button>
         </>}
         {(byStack.get(viewed.stack)?.length ?? 0) > 1 && <button className="icon-button" aria-label="Similar shots" aria-expanded={Boolean(stack)} title="Similar shots"
           onClick={() => setStack(stack ? null : viewed.stack)}><Layers size={20} /></button>}
@@ -428,14 +400,5 @@ export function MemoryEditor({ project, initial, memories, returnPage, collabora
       </div>}
       {notice && <span className="sr-only" role="status">{notice}</span>}
     </PhotoLightbox>}
-    {!collaborator && !memory.place_id && <details className="memory-delete"><summary>Manage memory</summary>
-      {confirmDelete ? <div className="photo-actions" role="group" aria-label="Confirm memory deletion">
-        <p>This removes the memory and its spread. Its photos will move to Unsorted.</p>
-        <button type="button" disabled={busyEdit} onClick={() => edit({ op: "delete", revision: memory.revision }, "Memory deleted.",
-          () => router.replace(path + "?view=memories"))}>Delete memory</button>
-        <button type="button" className="quiet" disabled={busyEdit} onClick={() => setConfirmDelete(false)}>Cancel</button>
-        {error && <p role="alert">{error}</p>}
-      </div> : <button type="button" className="quiet" onClick={() => setConfirmDelete(true)}>Delete memory</button>}
-    </details>}
   </div>;
 }

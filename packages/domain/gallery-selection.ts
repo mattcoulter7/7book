@@ -17,7 +17,7 @@ import { applyPlacement, placementAction } from "./photo-placement";
 import { createBookFromPhotos } from "./projects";
 
 export const gallerySnapshotInput = z.object({ project: id.optional(), reuse: z.boolean().optional(), place: z.string().max(64).optional(),
-  filter: z.enum(["all", "unpicked", "review", "missing-date", "missing-place", "on-page", "not-on-page", "unplaced", "missing-coordinates", "assessed", "unassessed", "picked", "in-book", "outside-books", "processing", "standouts"]),
+  filter: z.enum(["all", "unpicked", "review", "missing-date", "missing-place", "on-page", "not-on-page", "unplaced", "missing-coordinates", "assessed", "unassessed", "picked", "in-book", "outside-books", "processing", "standouts", "unpicked-standouts"]),
   day: z.union([z.literal(""), z.iso.date()]), membership: z.union([z.literal(""), id]), search: photoSearch.optional(), loaded: z.array(id).max(50000).optional(), only: z.array(id).max(galleryPhotoLimit).optional() });
 const selection = z.object({ token: id, except: z.array(id).max(5000).default([]) });
 export const galleryDayInput = gallerySnapshotInput.extend({
@@ -50,12 +50,12 @@ async function scanGallery(tx: Tx, owner: string, input: z.infer<typeof galleryS
   let gallery: Awaited<ReturnType<typeof readAccountGallery>>;
   do {
     gallery = await readAccountGallery(owner, project, reuse, assets, { after, limit: 5000, asOf }, tx);
-    photos.push(...gallery.photos.filter((photo) => galleryPhotoMatches(photo, filter, day, membership, gallery.pipelineVersion === 2, Boolean(pages?.byAsset[photo.id]?.length))));
+    photos.push(...gallery.photos.filter((photo) => galleryPhotoMatches(photo, filter, day, membership, Boolean(pages?.byAsset[photo.id]?.length))));
     if (photos.length > 50_000) throw new BookError("SELECTION_LIMIT", "Filter to fewer than 50,000 matching photos.", 409);
     after = gallery.next ?? undefined;
   } while (after && !signal.aborted);
   if (signal.aborted) throw new BookError("SELECTION_CHANGED", "Search was interrupted. Try again.", 409);
-  return { photos, revision: gallery.revision, pipelineVersion: gallery.pipelineVersion, batchBooks: gallery.batchBooks };
+  return { photos, revision: gallery.revision, batchBooks: gallery.batchBooks };
 }
 
 export async function createGallerySelection(owner: string, input: z.infer<typeof gallerySnapshotInput>, signal: AbortSignal) {

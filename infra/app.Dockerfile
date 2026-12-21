@@ -7,7 +7,7 @@ RUN mkdir /data && chown node:node /data
 ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM source AS app
-RUN npm run build
+RUN npm run build && mkdir -p apps/web/.next/cache && chown -R node:node apps/web/.next/cache
 ENV NODE_ENV=production
 USER node
 CMD ["npm","run","start"]

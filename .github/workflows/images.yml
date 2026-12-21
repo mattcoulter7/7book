@@ -75,6 +75,7 @@ jobs:
       - name: Test migrations and start the web and image containers
         run: |
           docker compose up -d --no-build --wait --wait-timeout 120 web image
+          docker compose exec -T web sh -c 'test "$(id -u)" -ne 0 && test -w /app/apps/web/.next/cache'
           docker compose exec -T web node --input-type=module <<'JS'
           for (let attempt = 0; attempt < 30; attempt++) {
             const reply = await fetch('http://127.0.0.1:3000/', { signal: AbortSignal.timeout(2000) }).catch(() => null);

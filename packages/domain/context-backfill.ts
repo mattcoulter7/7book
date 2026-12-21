@@ -143,7 +143,7 @@ export async function retractContextReceiptPage(owner:string,receipt:string,appl
       (SELECT count(*)::int FROM context_receipt_delta WHERE receipt=$1) AS deltas`,[receipt]);
     const eligibleTotal=candidates[0]?.eligibleTotal??0;
     if(!apply)return {...counts,eligibleTotal,eligiblePage:candidates.length,retracted:0};
-    if(!(await tx.query("SELECT 1 FROM service_setting WHERE key='v23_context_writes_disabled' AND value='true'::jsonb")).rowCount)
+    if(!(await tx.query("SELECT 1 FROM service_setting WHERE key='context_writes_disabled' AND value='true'::jsonb")).rowCount)
       throw new Error("Pause context writes before retracting an attributed result");
     if(!counts.attributed&&counts.deltas)throw new Error("This older receipt has no decision revision attribution; review its affected changes before any withdrawal");
     let retracted=0;

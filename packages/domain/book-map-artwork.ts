@@ -74,7 +74,17 @@ export async function addBookMapArtwork(project: string, scene: Scene, fetchArtw
 
 export async function readBookMapArtwork(viewer: string, project: string, key: string) {
   const { rows: [artwork] } = await pool.query<{ png: Buffer }>(`SELECT a.png FROM book_map_artwork a JOIN project p ON p.id=a.project
-    JOIN app_profile owner ON owner.id=p.owner AND owner.enabled WHERE p.id=$1 AND a.key=$2 AND a.png IS NOT NULL AND p.archived_at IS NULL
-    AND (p.owner=$3 OR EXISTS (SELECT 1 FROM project_share WHERE project=p.id AND viewer=$3))`, [project, key, viewer]);
+    JOIN app_profile owner ON owner.id=p.owner AND owner.enabled
+    LEFT JOIN project_history h ON h.project=p.id AND h.review_required
+    WHERE p.id=$1 AND a.key=$2 AND a.png IS NOT NULL AND p.archived_at IS NULL AND NOT p.historical_archive AND NOT p.conversion_draft
+    AND (p.owner=$3 OR EXISTS (SELECT 1 FROM project_share WHERE project=p.id AND viewer=$3) AND (
+      h.project IS NULL OR (
+        EXISTS(SELECT 1 FROM jsonb_array_elements(h.prior_scene->'pages') page WHERE page->'mapSource'->'artwork'->>'key'=a.key)
+        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(h.prior_scene->'pages') page
+          CROSS JOIN LATERAL jsonb_array_elements(page->'frames') frame
+          WHERE NOT EXISTS(SELECT 1 FROM project_asset pa JOIN asset photo ON photo.id=pa.asset AND photo.owner=pa.owner AND photo.deleted_at IS NULL
+            WHERE pa.project=p.id AND pa.owner=p.owner AND pa.included AND pa.asset::text=frame->>'asset'))
+      )
+    ))`, [project, key, viewer]);
   return artwork?.png;
 }

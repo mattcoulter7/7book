@@ -1,8 +1,8 @@
 import { BookError } from "@7book/contracts";
 import type { ContextOverview, ContextProduct, ContextScope } from "@7book/contracts/takeout";
 import { pool, transaction, type Tx } from "@7book/db";
-import { contextEnabled, contextHash, contextParserVersion, type ContextObservation, type ParsedContext } from "./context-types";
-import { commitAutomaticPlaces, v2Owner } from "./photo-placement";
+import { contextHash, contextParserVersion, type ContextObservation, type ParsedContext } from "./context-types";
+import { commitAutomaticPlaces } from "./photo-placement";
 import { advanceContextEpoch, contextEpoch, lockOwnerContext } from "./context-epoch";
 import { recordContextWindows, scheduleContextMembers } from "./context-backfill";
 
@@ -11,19 +11,17 @@ export type ContextFile = ParsedContext & { path: string; fingerprint: string; p
 type Scope = { owner: string; scope: ContextScope; project: string | null; batch: string | null };
 
 export async function validateContextConsent(tx: Tx, owner: string, project: string | null, batch: string | null, consent: ContextConsent): Promise<Scope> {
-  if (!contextEnabled()) throw new BookError("CONTEXT_UNAVAILABLE", "Takeout context is unavailable.", 409);
-  if (!await v2Owner(tx,owner)) throw new BookError("CONTEXT_UNAVAILABLE","Takeout context is unavailable for this account.",409);
   if (!project && consent.scope === "library" && !consent.target && !batch) {
     const active = await tx.query(`SELECT 1 FROM app_profile a WHERE a.id=$1 AND a.enabled AND a.onboarded
       AND NOT EXISTS(SELECT 1 FROM account_data_request r WHERE r.owner=a.id AND r.kind='close' AND r.state='requested')`, [owner]);
     if (!active.rowCount) throw new BookError("CONTEXT_SCOPE", "Your photo library is unavailable.", 409);
     return { owner, scope: "library", project: null, batch: null };
   }
-  const { rows: [book] } = await tx.query<{ library_import: boolean; pipeline_version: number }>(`SELECT p.library_import,p.pipeline_version FROM project p
+  const { rows: [book] } = await tx.query<{ library_import: boolean }>(`SELECT p.library_import FROM project p
     JOIN app_profile a ON a.id=p.owner AND a.enabled
     WHERE p.id=$1 AND p.owner=$2 AND p.archived_at IS NULL AND NOT p.conversion_draft
       AND NOT EXISTS(SELECT 1 FROM account_data_request r WHERE r.owner=p.owner AND r.kind='close' AND r.state='requested')`, [project, owner]);
-  if (!book || !book.library_import && book.pipeline_version !== 2) throw new BookError("CONTEXT_SCOPE", "Choose a place-day book or your photo library.", 409);
+  if (!book) throw new BookError("CONTEXT_SCOPE", "Choose a place-day book or your photo library.", 409);
   if (consent.scope === "book") {
     if (book.library_import || consent.target && consent.target !== project) throw new BookError("CONTEXT_SCOPE", "Choose a book for this context.", 409);
     return { owner, scope: "book", project, batch: null };
@@ -125,7 +123,7 @@ async function invalidateContext(tx: Tx, scope: Scope, changed: StoredObservatio
     for (const window of await scheduleContextMembers(tx, scope.owner, members, receipt)) windows.add(window);
   } else {
     const { rows: books } = await tx.query<{ project: string; assets: string[] }>(`SELECT pa.project,array_agg(pa.asset ORDER BY pa.asset) AS assets FROM project_asset pa
-      JOIN project p ON p.id=pa.project AND p.owner=pa.owner AND p.pipeline_version=2 AND p.archived_at IS NULL AND NOT p.conversion_draft
+      JOIN project p ON p.id=pa.project AND p.owner=pa.owner AND p.historical_archive=false AND p.archived_at IS NULL AND NOT p.conversion_draft
       WHERE pa.owner=$1 AND pa.included AND pa.asset=ANY($2::uuid[]) AND ($3::uuid IS NULL OR pa.project=$3)
         AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM project_source_batch b WHERE b.project=pa.project AND b.batch=$4 AND b.owner=$1)
           OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=$4 AND b.project=pa.project AND b.owner=$1)) GROUP BY pa.project ORDER BY pa.project`,
@@ -270,7 +268,7 @@ export async function contextRemovalImpact(db: Pick<Tx,"query">, owner: string, 
     JOIN photo_place_decision d ON d.id=dep.decision AND d.owner=$1 AND (d.mode='automatic' OR d.source='context-conflict') WHERE o.source=ANY($2::uuid[]) ORDER BY d.id`, [owner,removing.map((grant)=>grant.id)]);
   const { rows: projects } = await db.query<{ id: string; revision: number }>(`SELECT DISTINCT p.id,p.revision FROM project p JOIN project_asset pa ON pa.project=p.id AND pa.owner=p.owner AND pa.included
     JOIN jsonb_to_recordset($2::jsonb) d(asset uuid,project uuid) ON d.asset=pa.asset AND (d.project IS NULL OR d.project=p.id)
-    WHERE p.owner=$1 AND p.pipeline_version=2 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft ORDER BY p.id`,[owner,JSON.stringify(decisions)]);
+    WHERE p.owner=$1 AND p.historical_archive=false AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft ORDER BY p.id`,[owner,JSON.stringify(decisions)]);
   return { key: contextHash([grants, removing.map((grant)=>grant.id),decisions,projects]), photos:new Set(decisions.map((decision)=>decision.asset)).size, books:projects.length,
     remaining:grants.length-removing.length, grants:removing.map((grant)=>grant.id) };
 }
@@ -289,7 +287,6 @@ export async function removeContextGrants(owner: string, id: string, everywhere:
 }
 
 export async function readContextSources(owner: string, project: string | null) {
-  if (!contextEnabled()) return [];
   const { rows } = await pool.query<{ id: string; revision: string; scope: ContextScope; product: ContextProduct; format: string; consent_version:string|null; coverage_start: Date | null; coverage_end: Date | null; records: number; batch_name: string | null; book_title:string|null; placed: number; changed: number; overlap_days:string[] }>(`SELECT c.id,c.revision,c.scope,c.product,c.format,c.consent_version,c.coverage_start,c.coverage_end,context_book.title AS book_title,
     (SELECT count(*)::int FROM context_observation o WHERE o.source=c.id) AS records,
     coalesce(outcomes.placed,0)::int AS placed,coalesce(outcomes.changed,0)::int AS changed,
@@ -321,9 +318,8 @@ export async function readContextSources(owner: string, project: string | null) 
 }
 
 export async function readContextOverview(owner: string, project: string): Promise<ContextOverview | undefined> {
-  if (!contextEnabled() || !await v2Owner(pool, owner)) return;
   const { rows: [book] } = await pool.query<{ library_import: boolean }>(`SELECT library_import FROM project
-    WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft AND (library_import OR pipeline_version=2)`, [project, owner]);
+    WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft`, [project, owner]);
   if (!book) return;
   const { rows: batches } = await pool.query<ContextOverview["batches"][number]>(`SELECT b.id,coalesce(nullif(array_to_string(b.archive_names,', '),''),'Upload · '||to_char(b.created_at,'DD Mon YYYY HH24:MI')) AS name,
     count(DISTINCT n.asset)::int AS photos FROM import_batch b JOIN imported_photo_name n ON n.batch=b.id

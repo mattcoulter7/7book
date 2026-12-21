@@ -33,8 +33,7 @@ async function main() {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'v22-panorama',$1::uuid::text,'Panorama fixture',true)", [owner]);
     await tx.query('INSERT INTO "user" VALUES($1,$2,$3,true,null,now(),now())', [owner, "Panorama fixture", owner + "@example.test"]);
     await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'2 hours\',now(),now())', [randomUUID(), token, owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
+
     await tx.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,mime,width,height,state)
       VALUES($1,$2,$3,$4,$5,'Coast panorama','image/jpeg',6400,2500,'ready')`, [asset, owner, checksum, key, bytes.length]);
     await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)`, [asset, raw, normalizeMetadata(raw)]);

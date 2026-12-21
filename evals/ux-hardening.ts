@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { chromium, type Page, type Route } from "playwright";
-import { pool } from "../packages/db";
+import { pool, transaction } from "../packages/db";
+import { readBook } from "../packages/domain/books";
 import { authenticate, origin, seed } from "./wave31-fixture";
 
 const evidence = ".local/ux-hardening/evidence";
@@ -16,7 +17,7 @@ async function visit(page: Page, path: string) {
 async function main() {
   await mkdir(evidence, { recursive: true });
   const fixture = await seed();
-  const path = "/projects/" + fixture.sparse;
+  const path = "/projects/" + fixture.sparse + "?view=photos";
   const browser = await chromium.launch();
   const context = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 844 } });
   await authenticate(context, fixture.token);
@@ -170,17 +171,33 @@ async function main() {
     });
 
     await check("export-retry", async (page) => {
-      const project = fixture.empty;
-      const { rows: [book] } = await pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1", [project]);
+      const project = fixture.project;
+      const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
+      // Fixture snapshots require an actual picked photo in every included visit.
+      // A missing rating in this deliberately unprocessed fixture is not the retry under test.
+      await transaction(async tx => {
+        const {rows} = await tx.query<{memory:string;asset:string;stack:string}>(`SELECT DISTINCT ON (m.id) m.id AS memory,ma.asset,ma.stack
+          FROM memory m JOIN memory_asset ma ON ma.memory=m.id WHERE m.project=$1 AND m.included
+          AND NOT EXISTS(SELECT 1 FROM selection_item i WHERE i.memory=m.id) ORDER BY m.id,ma.asset`,[project]);
+        for(const item of rows){
+          await tx.query("INSERT INTO selection_item(memory,asset,stack,position,pinned) VALUES ($1,$2,$3,1,true)",[item.memory,item.asset,item.stack]);
+          await tx.query("UPDATE memory SET hero=$2,automatic_picks=false,selection_accepted=true WHERE id=$1",[item.memory,item.asset]);
+        }
+        await tx.query(`UPDATE memory m SET automatic_picks=false,selection_accepted=true WHERE project=$1 AND included
+          AND EXISTS(SELECT 1 FROM selection_item i WHERE i.memory=m.id)`,[project]);
+      });
+      const book = await readBook(owner, project);
+      assert.ok(book && !book.blocked);
       const response = await page.request.post(`/api/projects/${project}/workspace`, { headers: { origin }, data: {
-        type: "book", input: { op: "export", revision: book.revision, request: randomUUID(),
-          manualReview: true, acceptResolution: true, expectedCover: null },
+        type: "book", input: { op: "export", revision: book.book.revision, request: randomUUID(),
+          manualReview: true, acceptResolution: true, expectedCover: book.cover?.id ?? null, expectedPreview: book.previewHash },
       } });
       assert.ok(response.ok(), await response.text());
       const { rows: [job] } = await pool.query<{ id: string; snapshot: string }>(`UPDATE export_job
         SET state='failed',attempt=3,issue='The book could not render.' WHERE project=$1 RETURNING id,snapshot`, [project]);
       const preview = "/projects/" + project + "?view=book";
       await visit(page, preview);
+      await page.getByRole("button", { name: "Export status" }).click();
       await page.getByRole("button", { name: "Try this export again" }).click();
       await page.getByText("Export requested again. It uses the same pages as before.").waitFor();
       await visit(page, preview);

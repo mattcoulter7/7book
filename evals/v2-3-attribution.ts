@@ -10,11 +10,11 @@ import {commitAutomaticPlaces,type AutomaticPlacePatch} from "@7book/domain/phot
 import {readContextReceipt} from "@7book/domain/account-context-import";
 
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");process.env.SEVEN_V21_CONTEXT="1";
+  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
   const owner=randomUUID(),assets=[randomUUID(),randomUUID()],raw={"ExifIFD:DateTimeOriginal":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-attribution',$1::uuid::text,'Attribution fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     for(const asset of assets){
       await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'Clue photo',4000,3000,'ready')",[asset,owner,contextHash(asset)]);
       await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",[asset,raw,normalizeMetadata(raw)]);

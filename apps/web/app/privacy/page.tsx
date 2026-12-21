@@ -5,8 +5,6 @@ import { account } from "@7book/domain/auth";
 import { cancelAccountClosure, pendingAccountClosure, requestAccountClosure } from "@7book/domain/account-lifecycle";
 import { hosted } from "@7book/domain/credits";
 import { PublicFooter } from "../PublicFooter";
-import { contextEnabled } from "@7book/domain/context-types";
-import { v2Owner } from "@7book/domain/photo-placement";
 import { pool } from "@7book/db";
 
 async function submit(form: FormData) {
@@ -23,7 +21,7 @@ export default async function Privacy() {
   if (!user?.onboarded) redirect("/");
   const pending = hosted && await pendingAccountClosure(user.id);
   return <section className="panel dashboard service-page"><h1>Privacy &amp; data</h1>
-    {contextEnabled() && await v2Owner(pool,user.id) && <div className="form-stack"><h2>Place details</h2><p>Manage exported Calendar, Timeline, reservation and saved-place details 7book can use for your photos and owned books. The files are inspected locally. Only allowed place results appear in a shared book. You choose the scope and can remove it later.</p><Link className="quiet button" href="/place-details?return=%2Fprivacy">Manage place details</Link></div>}
+    {<div className="form-stack"><h2>Place details</h2><p>Manage exported Calendar, Timeline, reservation and saved-place details 7book can use for your photos and owned books. The files are inspected locally. Only allowed place results appear in a shared book. You choose the scope and can remove it later.</p><Link className="quiet button" href="/place-details?return=%2Fprivacy">Manage place details</Link></div>}
     <h2>Download account information</h2>
     <p>Your download includes profile details, book and photo information, and recorded terms acceptance as a JSON file.
       You can download finished PDFs from your books.</p>

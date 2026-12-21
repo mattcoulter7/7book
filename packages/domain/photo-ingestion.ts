@@ -7,9 +7,8 @@ import { isPhotoArchive, takeoutMetadataGroup, uploadLifetimeMs } from "@7book/c
 import { standaloneContextProduct, type ContextProduct, type ContextScope } from "@7book/contracts/takeout";
 import { pool, transaction } from "@7book/db";
 import { checksum, immutableOriginal, storagePath } from "@7book/storage";
-import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
-import { queueGrouping } from "./memory-grouping";
+import { syncPlaceDayMemories } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
 import { attachSourceBatch, registerBookIntent } from "./projects";
 import { normalizeMetadata } from "@7book/clustering/metadata";
@@ -24,7 +23,7 @@ import { assessmentModel } from "./assessment-cost";
 import type { ApprovedUpload } from "./upload-review";
 import { activateContextFiles, validateContextConsent, type ContextConsent, type ContextFile } from "./context-source";
 import { parseContextFile } from "./context-parsers";
-import { contextEnabled, contextHash } from "./context-types";
+import { contextHash } from "./context-types";
 
 export const photoStaging = "uploads";
 
@@ -91,7 +90,7 @@ async function clearStaging(upload: string) {
 
 type ContextSession = { owner: string; project: string; batch: string; name: string; created_at: Date; context_scope: ContextScope | null; context_target: string | null; context_activity: boolean };
 function contextConsent(session: ContextSession): ContextConsent | null {
-  return contextEnabled() && session.context_scope ? { scope: session.context_scope, target: session.context_target, activity: session.context_activity, confirmedAt:session.created_at } : null;
+  return session.context_scope ? { scope: session.context_scope, target: session.context_target, activity: session.context_activity, confirmedAt:session.created_at } : null;
 }
 
 async function completeContextFile(task: IngestionTask, upload: string, path: string, session: ContextSession & { name: string }, product: ContextProduct, consent: ContextConsent, signal?: AbortSignal) {
@@ -335,12 +334,7 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
         WHERE processing_task.state='canceled' AND $3`, [`${asset.id}:${versions.preprocessingVersion}`, { asset: asset.id }, !!previous?.canceled]);
     }
     if (asset.state === "ready" && (attached.rowCount || previous?.canceled) && !book.library_import) {
-      const { rows } = await tx.query<{ asset: string; raw: Record<string, unknown>; overrides: Record<string, unknown> }>(
-        `SELECT pa.asset,m.raw,pa.overrides FROM project_asset pa JOIN asset_metadata m ON m.asset=pa.asset
-         WHERE pa.project=$1 AND pa.asset=$2`, [book.id, asset.id],
-      );
-      await updatePhotoExceptions(tx, book, rows);
-      await queueGrouping(tx, book.id, asset.id);
+      await syncPlaceDayMemories(tx, book.id, [asset.id]);
     }
     if (asset.state === "ready" && previous?.canceled) {
       const { rows: [analysis] } = await tx.query<{ checksum: string }>(`SELECT checksum FROM asset_derivative
@@ -419,7 +413,7 @@ async function preparePhoto(task: IngestionTask, id: string, signal?: AbortSigna
         `SELECT pa.project AS id FROM project_asset pa JOIN project p ON p.id=pa.project
          WHERE pa.asset=$1 AND pa.owner=$2 AND pa.included AND NOT p.library_import ORDER BY pa.project`, [id, asset.owner],
       );
-      for (const book of books) await queueGrouping(tx, book.id, id);
+      for (const book of books) await syncPlaceDayMemories(tx, book.id, [id]);
       await schedulePlaceEvidence(tx, asset.owner, [id]);
       if (hosted) {
         await admitPhotoAnalysis(tx, asset.owner, id, photo.derivatives.analysis.checksum);

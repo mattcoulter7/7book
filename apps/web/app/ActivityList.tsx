@@ -31,21 +31,20 @@ function StopButton({ label, disabled, onClick }: { label: string; disabled: boo
   </button>;
 }
 
-export function ActivityList({ items, uploads, canceling, cancel, close, modern }: {
+export function ActivityList({ items, uploads, canceling, cancel, close }: {
   items: ActivityItem[]; uploads: UploadSummary; canceling: boolean; cancel: (action: () => Promise<unknown>) => Promise<void>;
   close: () => void;
-  modern?: boolean;
 }) {
   const [receipts, setReceipts] = useState<Awaited<ReturnType<typeof readUploadReviews>>>([]);
   useEffect(() => {
-    if (!modern) return;
+
     const abort = new AbortController();
     const refresh = async () => {
       try { const response = await fetch("/api/activity?receipts=1", { signal: abort.signal }); if (response.ok && !abort.signal.aborted) setReceipts(await response.json()); } catch {}
     };
     void refresh(); const timer = window.setInterval(refresh, 5000);
     return () => { abort.abort(); window.clearInterval(timer); };
-  }, [modern]);
+  }, []);
   const [confirm, setConfirm] = useState<string | null>(null);
   const confirmationButton = useRef<HTMLButtonElement>(null);
   const lastBatchButton = useRef<HTMLButtonElement | null>(null);
@@ -91,8 +90,8 @@ export function ActivityList({ items, uploads, canceling, cancel, close, modern 
       <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
     </div>}
     {uploads.failed > 0 && <p>Some uploads need attention. Open the book’s photo uploads to resume them.</p>}
-    {modern && transferring > 0 && <small>Keep this tab open until device transfers finish. Processing continues after you leave.</small>}
-    {modern && receipts.length > 0 && <section aria-label="Current uploads">
+    {transferring > 0 && <small>Keep this tab open until device transfers finish. Processing continues after you leave.</small>}
+    {receipts.length > 0 && <section aria-label="Current uploads">
       <p>{receipts[0].total} {receipts[0].total === 1 ? "upload" : "uploads"} in progress or needing attention</p>
       {receipts.map((entry) => <div key={entry.id} className="gallery-review-upload">
         <strong>{entry.name}</strong>
@@ -131,8 +130,8 @@ export function ActivityList({ items, uploads, canceling, cancel, close, modern 
       </div>}
     </details>}
     {!rows.length && !receipts.length && <p>No recent activity.</p>}
-    {modern && receipts.length > 0 && rows.length > 0 && <details><summary>Individual photo activity ({rows.length} shown)</summary>{activityEntries()}</details>}
-    {(!modern || !receipts.length) && activityEntries()}
+    {receipts.length > 0 && rows.length > 0 && <details><summary>Individual photo activity ({rows.length} shown)</summary>{activityEntries()}</details>}
+    {(!receipts.length) && activityEntries()}
   </>;
 
   function activityEntries() { return <ul className="activity-list activity-entries">
@@ -159,7 +158,7 @@ export function ActivityList({ items, uploads, canceling, cancel, close, modern 
               onClick={() => void cancel(() => stopActivity(target))} />}
           </div>
           {item.link && <Link href={item.link.href} onClick={close}>{item.link.label}</Link>}
-          {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"}{!modern && ` · ${estimate.perMinute} photos/min across 7book`}</small>}
+          {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"}</small>}
           {item.status === "Waiting for credits" && <Link href="/billing">Top up credits</Link>}
         </li>;
       })}
