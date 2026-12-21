@@ -18,12 +18,12 @@ const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const readJob = async (id: string) => (await pool.query<{ state: string; snapshot: string; attempt: number; artifact: unknown; issue: string | null }>(
   "SELECT state,snapshot,attempt,artifact,issue FROM export_job WHERE id=$1", [id])).rows[0];
 
-async function terminal(id: string) {
-  const deadline = Date.now() + 180_000;
+async function terminal(id: string, timeout = 180_000) {
+  const deadline = Date.now() + timeout;
   for (;;) {
     const job = await readJob(id);
     if (job.state === "done" || job.state === "failed") return job;
-    assert.ok(Date.now() < deadline, "Export did not reach a terminal state");
+    assert.ok(Date.now() < deadline, `Export did not reach a terminal state: ${JSON.stringify({ state: job.state, attempt: job.attempt, issue: job.issue })}`);
     await delay(1000);
   }
 }
@@ -51,11 +51,12 @@ async function main() {
   const project = recovery.project as string;
   if (process.argv.includes("--fail")) {
     // The isolated image service must actually be stopped by the test runner.
-    await assert.rejects(fetch(`${process.env.IMAGE_SERVICE_URL}/health`));
+    await assert.rejects(fetch(`${process.env.IMAGE_SERVICE_URL}/health`, { signal: AbortSignal.timeout(10_000) }));
     const proof = (await readBook(owner, project))!;
     const job = (await editBook(owner, project, { op: "export", revision: proof.book.revision, request: randomUUID(), manualReview: true,
       acceptResolution: true, expectedCover: proof.cover?.id ?? null, expectedPreview: proof.previewHash }))!;
-    const failed = await terminal(job);
+    // Three real 120-second image requests and two 30-second retry delays may elapse.
+    const failed = await terminal(job, 480_000);
     assert.equal(failed.state, "failed");
     assert.equal(failed.attempt, 3);
     assert.equal(failed.artifact, null);
@@ -64,7 +65,7 @@ async function main() {
     return;
   }
   assert.ok(process.argv.includes("--retry"));
-  assert.ok((await fetch(`${process.env.IMAGE_SERVICE_URL}/health`)).ok);
+  assert.ok((await fetch(`${process.env.IMAGE_SERVICE_URL}/health`, { signal: AbortSignal.timeout(10_000) })).ok);
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: { width: 1440, height: 900 }, acceptDownloads: true });
