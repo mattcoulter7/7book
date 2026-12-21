@@ -4,6 +4,7 @@ import { BookError } from "@7book/contracts";
 import { pool, type Tx } from "@7book/db";
 import { googleOAuthClient } from "./google-oauth";
 import { scheduleOwnerCalendar } from "./place-work";
+import { calendarFileOnly, contextEnabled } from "./context-types";
 
 const scope = "https://www.googleapis.com/auth/calendar.readonly";
 const hash = (text: string) => createHash("sha256").update(text).digest("base64url");
@@ -25,8 +26,12 @@ async function withConnectionLock<T>(owner: string, run: (client: Tx) => Promise
 }
 
 export function googleCalendarEnabled() {
-  return Boolean(googleOAuthClient("CALENDAR").clientId && googleOAuthClient("CALENDAR").clientSecret && key().length === 32 &&
+  return !calendarFileOnly() && Boolean(googleOAuthClient("CALENDAR").clientId && googleOAuthClient("CALENDAR").clientSecret && key().length === 32 &&
     /^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/u.test(process.env.APP_ORIGIN ?? ""));
+}
+
+export async function calendarRetired() {
+  return calendarFileOnly() || Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v21_calendar_file_only' AND value='true'::jsonb")).rowCount);
 }
 
 function encryptRefreshToken(token: string, owner: string) {
@@ -44,11 +49,12 @@ function decryptRefreshToken(value: string, owner: string) {
 
 export async function googleCalendarStatus(owner: string) {
   const { rows: [connection] } = await pool.query<{ needs_reconnect: boolean }>("SELECT needs_reconnect FROM google_calendar_connection WHERE owner=$1", [owner]);
-  return { enabled: googleCalendarEnabled(), connected: Boolean(connection), needsReconnect: Boolean(connection?.needs_reconnect), sharedProject: sharedProject() };
+  const fileOnly = await calendarRetired();
+  return { enabled: googleCalendarEnabled() && !contextEnabled() && !fileOnly, connected: Boolean(connection), needsReconnect: Boolean(connection?.needs_reconnect), sharedProject: sharedProject(), imports: contextEnabled() || fileOnly, fileOnly };
 }
 
 export async function startGoogleCalendar(owner: string) {
-  if (!googleCalendarEnabled()) throw new BookError("CALENDAR_UNAVAILABLE", "Calendar connection is unavailable.", 503);
+  if (contextEnabled() || await calendarRetired() || !googleCalendarEnabled()) throw new BookError("CALENDAR_UNAVAILABLE", "Calendar connection is unavailable.", 503);
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   await withConnectionLock(owner, (client) => client.query(`INSERT INTO google_calendar_authorization(owner,state_hash,verifier,expires_at)
@@ -65,6 +71,7 @@ class CalendarError extends Error {
 }
 
 async function googleFetch(url: string | URL, init?: RequestInit) {
+  if (await calendarRetired()) throw new CalendarError(410);
   const timeout = AbortSignal.timeout(12_000);
   return fetch(url, { ...init, redirect: "error", signal: init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout });
 }
@@ -84,7 +91,7 @@ async function revoke(token: string) {
 }
 
 export async function connectGoogleCalendar(owner: string, code: string | null, state: string) {
-  if (!googleCalendarEnabled() || !/^[\w-]{43}$/u.test(state) || !code || code.length > 8192) return false;
+  if (contextEnabled() || await calendarRetired() || !googleCalendarEnabled() || !/^[\w-]{43}$/u.test(state) || !code || code.length > 8192) return false;
   return withConnectionLock(owner, (client) => finishCalendarConnection(client, owner, code, state));
 }
 
@@ -103,6 +110,7 @@ async function finishCalendarConnection(client: Tx, owner: string, code: string,
     try {
       const removed = await client.query(`DELETE FROM google_calendar_authorization WHERE owner=$1 AND state_hash=$2 AND exchanging
         AND EXISTS (SELECT 1 FROM app_profile WHERE id=$1 AND enabled AND onboarded)
+        AND NOT EXISTS (SELECT 1 FROM service_setting WHERE key='v21_calendar_file_only' AND value='true'::jsonb)
         AND NOT EXISTS (SELECT 1 FROM account_data_request WHERE owner=$1 AND kind='close' AND state='requested')`, [owner, stateHash]);
       const connected = Boolean(removed.rowCount);
       if (connected) {
@@ -117,7 +125,7 @@ async function finishCalendarConnection(client: Tx, owner: string, code: string,
   } catch { return false; }
   finally {
     await client.query("DELETE FROM google_calendar_authorization WHERE owner=$1 AND state_hash=$2", [owner, stateHash]);
-    if (newToken) await revoke(newToken);
+    if (newToken && !await calendarRetired()) await revoke(newToken);
   }
 }
 
@@ -141,7 +149,7 @@ export async function disconnectGoogleCalendar(owner: string) {
     if (connection) {
       accessTokens.delete(connection.id);
       for (const [key, cached] of eventWindows) if (cached.connection === connection.id) eventWindows.delete(key);
-      if (!sharedProject()) {
+      if (!sharedProject() && !await calendarRetired()) {
         try { await revoke(decryptRefreshToken(connection.refresh_secret, owner)); } catch { /* The connection has been removed locally. */ }
       }
     }
@@ -162,6 +170,7 @@ const calendarListPage = z.object({ items: z.array(z.object({ id: z.string() }))
 
 export async function calendarEvents(connection: CalendarConnection, from: number, to: number, signal?: AbortSignal,
   stillConnected?: () => Promise<boolean>) {
+  if (await calendarRetired()) return [];
   try {
     let token = accessTokens.get(connection.connection);
     if (!token || token.until < Date.now()) {
@@ -177,7 +186,7 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
       url.search = new URLSearchParams({ minAccessRole: "reader", showHidden: "true", maxResults: "250", fields: "nextPageToken,items(id)" }).toString();
       const ids = new Set<string>();
       for (;;) {
-        if (stillConnected && !await stillConnected()) return [];
+        if (await calendarRetired() || stillConnected && !await stillConnected()) return [];
         const response = await googleFetch(url, { signal, headers });
         if (!response.ok) throw new CalendarError(response.status);
         const { items, nextPageToken } = calendarListPage.parse(await response.json());
@@ -194,7 +203,7 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
         singleEvents: "true", eventTypes: "default", showDeleted: "false", maxResults: "250",
         fields: "nextPageToken,items(summary,location,status,start(dateTime,timeZone),end(dateTime,timeZone),attendees(self,responseStatus))" }).toString();
       for (;;) {
-        if (stillConnected && !await stillConnected()) return [];
+        if (await calendarRetired() || stillConnected && !await stillConnected()) return [];
         const response = await googleFetch(url, { signal, headers });
         if ([403, 404, 410].includes(response.status)) break;
         if (!response.ok) throw new CalendarError(response.status);
@@ -216,7 +225,7 @@ export async function calendarEvents(connection: CalendarConnection, from: numbe
 
 /** Share an authorised local-day lookup between legacy and place-day work in the worker. */
 export async function calendarEventsForDay(connection: CalendarConnection, day: string, signal?: AbortSignal) {
-  const stillConnected = async () => Boolean((await pool.query(`SELECT 1 FROM google_calendar_connection c
+  const stillConnected = async () => !await calendarRetired() && Boolean((await pool.query(`SELECT 1 FROM google_calendar_connection c
     JOIN app_profile p ON p.id=c.owner AND p.enabled WHERE c.id=$1 AND c.owner=$2 AND NOT c.needs_reconnect
     AND NOT EXISTS(SELECT 1 FROM account_data_request WHERE owner=c.owner AND kind='close' AND state='requested')`,
   [connection.connection, connection.owner])).rowCount);

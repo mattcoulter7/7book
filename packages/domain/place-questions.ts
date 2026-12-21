@@ -25,6 +25,7 @@ export async function readPlaceQuestions(owner: string, project: string, db: Pic
     LEFT JOIN photo_place_decision l ON l.asset=c.asset AND l.project IS NULL
     LEFT JOIN project_place_question_choice choice ON choice.project=$2 AND choice.asset=c.asset AND choice.fingerprint=c.fingerprint
     WHERE c.owner=$1 AND c.decision->>'outcome'='ambiguous' AND NOT coalesce(choice.skipped,false)
+      AND (NOT (c.decision ? 'contextEvidence') OR w.requested_version=w.completed_version)
     ORDER BY c.window_id,f.local_time NULLS LAST,c.asset`, [owner, project]);
   const placements = new Map((await effectivePhotoPlacement(db, owner, project, rows.map(({ asset }) => asset))).map((row) => [row.asset, row]));
   const groups: QuestionRow[][] = [];
@@ -69,6 +70,12 @@ export async function decidePlaceGroup(owner: string, project: string, action: z
     const candidate = group.options.find(({ id }) => id === action.candidate);
     await tx.query("SELECT asset FROM place_resolution_candidate WHERE owner=$1 AND asset=ANY($2::uuid[]) ORDER BY asset FOR UPDATE", [owner, group.assets]);
     await tx.query("SELECT asset FROM book_place_resolution_candidate WHERE project=$1 AND asset=ANY($2::uuid[]) ORDER BY asset FOR UPDATE", [project, group.assets]);
+    // A source update dirties its dependent window in the same transaction.
+    // Serialise a question choice with that update before re-reading the group.
+    await tx.query(`SELECT w.id FROM place_resolution_window w WHERE w.owner=$1 AND w.id IN (
+      SELECT window_id FROM book_place_resolution_candidate WHERE project=$2 AND asset=ANY($3::uuid[]) AND decision ? 'contextEvidence'
+      UNION SELECT window_id FROM place_resolution_candidate WHERE owner=$1 AND asset=ANY($3::uuid[]) AND decision ? 'contextEvidence')
+      ORDER BY w.id FOR UPDATE`,[owner,project,group.assets]);
     if (!(await readPlaceQuestions(owner, project, tx)).some(({ id }) => id === group.id)) throw new BookError("PLACE_CHANGED", "This group changed. Review the updated photos.", 409);
     let result: Record<string, unknown> = { request: action };
     if (action.decision === "skip") {

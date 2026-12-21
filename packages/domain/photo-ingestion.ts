@@ -4,6 +4,7 @@ import { z } from "zod";
 import versions from "../../models.lock.json";
 import { BookError } from "@7book/contracts";
 import { isPhotoArchive, takeoutMetadataGroup, uploadLifetimeMs } from "@7book/contracts/photos";
+import { standaloneContextProduct, type ContextProduct, type ContextScope } from "@7book/contracts/takeout";
 import { pool, transaction } from "@7book/db";
 import { checksum, immutableOriginal, storagePath } from "@7book/storage";
 import { updatePhotoExceptions } from "./photos";
@@ -21,12 +22,15 @@ import { InvalidPhotoArchive, scanPhotoArchive } from "./photo-archive";
 import { notify } from "./notifications";
 import { assessmentModel } from "./assessment-cost";
 import type { ApprovedUpload } from "./upload-review";
+import { activateContextFiles, validateContextConsent, type ContextConsent, type ContextFile } from "./context-source";
+import { parseContextFile } from "./context-parsers";
+import { contextEnabled, contextHash } from "./context-types";
 
 export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
   upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string;
-  device?: boolean; review?: boolean;
+  device?: boolean; review?: boolean; context?: ContextConsent;
 }) {
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
@@ -61,10 +65,12 @@ export async function registerPhotoUpload(input: {
         metadata_group=coalesce(excluded.metadata_group,import_batch.metadata_group)
       WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames, takeoutMetadataGroup(input.name)]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    const scope = input.context ? await validateContextConsent(tx, input.owner, input.project, batch.id, input.context) : null;
+    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval,context_scope,context_target,context_activity)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
     [input.upload, input.owner, input.project, batch.id, input.name, input.bytes,
-      input.relative ? directoryName(input.relative, input.name) : "", Boolean(parent?.review_required || input.device || input.review), parent?.approval ?? null]);
+      input.relative ? directoryName(input.relative, input.name) : "", Boolean(parent?.review_required || input.device || input.review), parent?.approval ?? null,
+      scope?.scope ?? null, scope?.batch ?? scope?.project ?? null, input.context?.activity ?? false]);
     // Persist reconciliation before accepting any bytes. A lost last PATCH still gets processed.
     await tx.query(`INSERT INTO processing_task(kind,input_key,payload,available_at)
       VALUES ('complete',$1,$2,now()+interval '30 seconds')`, [input.upload, { upload: input.upload }]);
@@ -80,16 +86,62 @@ async function clearStaging(upload: string) {
   await Promise.all(["", ".json"].map((suffix) => rm(storagePath(`${photoStaging}/${upload}${suffix}`), { force: true })));
 }
 
+type ContextSession = { owner: string; project: string; batch: string; name: string; context_scope: ContextScope | null; context_target: string | null; context_activity: boolean };
+function contextConsent(session: ContextSession): ContextConsent | null {
+  return contextEnabled() && session.context_scope ? { scope: session.context_scope, target: session.context_target, activity: session.context_activity } : null;
+}
+
+async function completeContextFile(task: IngestionTask, upload: string, path: string, session: ContextSession & { name: string }, product: ContextProduct, consent: ContextConsent, signal?: AbortSignal) {
+  let files: ContextFile[] = [];
+  try {
+    const parsed = await parseContextFile(product, path, session.name, contextHash([session.owner, product, session.name]), signal);
+    files = [{ ...parsed, path: session.name, fingerprint: await checksum(path) }];
+  } catch (error) { if (signal?.aborted) throw error; }
+  const committed = await transaction(async (tx) => {
+    await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
+    if (!await lockIngestionTask(tx, task) || !(await tx.query("SELECT 1 FROM upload_session WHERE id=$1 AND state='transferring'", [upload])).rowCount) return false;
+    let discarded=false;
+    const sources = await activateContextFiles(tx, session.owner, session.project, session.batch, consent, files).catch((error) => {
+      if (error instanceof BookError && error.status === 409) {discarded=true;return [];}
+      throw error;
+    });
+    const result = { products: [product], sources, status: discarded?"discarded":sources.some((source) => source.records) ? "ready" : "unsupported" };
+    await tx.query("UPDATE upload_session SET state='uploaded',updated_at=now(),context_result=$2 WHERE id=$1", [upload, result]);
+    await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM upload_session WHERE batch=$1 AND state IN ('transferring','staged'))`, [session.batch]);
+    await finishIngestionTask(tx, task);
+    return true;
+  });
+  if (committed) await clearStaging(upload);
+}
+
 async function completeArchive(task: IngestionTask, upload: string, staged: string,
-  session: { owner: string; project: string; batch: string }, signal?: AbortSignal) {
+  session: ContextSession, signal?: AbortSignal) {
   const { rows: [batch] } = await pool.query<{ client_key: string }>("SELECT client_key FROM import_batch WHERE id=$1 AND owner=$2",
     [session.batch, session.owner]);
   if (!batch) return transaction((tx) => finishIngestionTask(tx, task));
   let invalid = false;
   let skipped = 0;
+  let products: ContextProduct[] = [];
+  let photoCount = 0;
+  const consent = contextConsent(session);
+  const contextFiles: ContextFile[] = [];
   try {
-    ({ skipped } = await scanPhotoArchive(staged, async (file) => {
+    ({ skipped, products, photos: photoCount } = await scanPhotoArchive(staged, async (file) => {
       signal?.throwIfAborted();
+      if (file.context) {
+        if (!consent || file.context === "maps-activity" && !consent.activity) return;
+        const temporary = storagePath(`${photoStaging}/${randomUUID()}.context.part`);
+        try {
+          await file.extract(temporary);
+          const parsed = await parseContextFile(file.context, temporary, file.name, contextHash([session.owner, file.context, file.relative]), signal);
+          contextFiles.push({ ...parsed, path: file.relative, fingerprint: await checksum(temporary) });
+          if (contextFiles.length > 256 || contextFiles.reduce((sum, part) => sum + part.observations.length, 0) > 200_000) throw new InvalidPhotoArchive();
+        } catch (error) {
+          if (signal?.aborted || error instanceof InvalidPhotoArchive) throw error;
+          contextFiles.push({ product: file.context, format: "unsupported", observations: [], skipped: 1, path: file.relative, fingerprint: "unsupported" });
+        } finally { await rm(temporary, { force: true }); }
+        return;
+      }
       const { rows: [entry] } = await pool.query<{ upload: string; state: string }>(`INSERT INTO archive_import_entry(archive,path,owner)
         VALUES ($1,$2,$3) ON CONFLICT(archive,path) DO UPDATE SET path=excluded.path RETURNING upload,state`,
       [upload, file.relative, session.owner]);
@@ -119,19 +171,28 @@ async function completeArchive(task: IngestionTask, upload: string, staged: stri
         if (!file.sidecar) await clearStaging(entry.upload);
       } finally { await rm(temporary, { force: true }); }
       await pool.query("UPDATE archive_import_entry SET state=$3 WHERE archive=$1 AND path=$2", [upload, file.relative, state]);
-    }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000)));
+    }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000), undefined, Boolean(consent), session.name));
   } catch (error) {
     if (!(error instanceof InvalidPhotoArchive)) throw error;
     invalid = true;
   }
   const committed = await transaction(async (tx) => {
+    await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
     if (!await lockIngestionTask(tx, task)) return false;
-    await tx.query("UPDATE upload_session SET state=$2,updated_at=now() WHERE id=$1", [upload, invalid ? "excluded" : "uploaded"]);
+    let discarded=false;
+    const sources = !invalid && consent ? await activateContextFiles(tx, session.owner, session.project, session.batch, consent, contextFiles).catch((error) => {
+      if (error instanceof BookError && error.status === 409) {discarded=true;return [];}
+      throw error;
+    }) : [];
+    const excludedProducts=products.filter((product)=>!consent||product==="maps-activity"&&!consent.activity);
+    const result = products.length || consent ? { products, sources,excludedProducts, status: invalid ? "invalid" : discarded?"discarded":sources.some((source) => source.records) ? "ready" : consent ? "unsupported" : "not-included" } : null;
+    await tx.query("UPDATE upload_session SET state=$2,updated_at=now(),context_result=$3 WHERE id=$1", [upload, invalid ? "excluded" : "uploaded", result]);
     const { rows: [counts] } = await tx.query<{ ready: number; rejected: number }>(`SELECT
       count(*) FILTER(WHERE state='queued')::int AS ready,count(*) FILTER(WHERE state='skipped')::int AS rejected
       FROM archive_import_entry WHERE archive=$1`, [upload]);
-    await notify(tx, session.owner, invalid ? "archive_import_failed" : "archive_import_scanned", "archive-import:" + upload,
+    if (invalid || photoCount > 0 || !result) await notify(tx, session.owner, invalid ? "archive_import_failed" : "archive_import_scanned", "archive-import:" + upload,
       { imported: counts.ready, skipped: counts.rejected + skipped });
+    await tx.query(`UPDATE import_batch SET closed_at=now() WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM upload_session WHERE batch=$1 AND state IN ('transferring','staged'))`, [session.batch]);
     await finishIngestionTask(tx, task);
     return true;
   });
@@ -141,8 +202,8 @@ async function completeArchive(task: IngestionTask, upload: string, staged: stri
 async function completeUpload(task: IngestionTask, upload: string, signal?: AbortSignal) {
   const { rows: [session] } = await pool.query<{
     owner: string; project: string; batch: string; name: string; bytes: string; created_at: Date; state: string; relative_dir: string;
-    review_required: boolean; approval: string | null; quote: ApprovedUpload | null;
-  }>(`SELECT u.owner,u.project,u.batch,u.name,u.bytes,u.created_at,u.state,u.relative_dir,u.review_required,u.approval,i.quote
+    review_required: boolean; approval: string | null; quote: ApprovedUpload | null; context_scope: ContextScope | null; context_target: string | null; context_activity: boolean;
+  }>(`SELECT u.owner,u.project,u.batch,u.name,u.bytes,u.created_at,u.state,u.relative_dir,u.review_required,u.approval,i.quote,u.context_scope,u.context_target,u.context_activity
     FROM upload_session u LEFT JOIN import_approval i ON i.id=u.approval WHERE u.id=$1`, [upload]);
   if (!session || session.state !== "transferring") {
     await transaction((tx) => finishIngestionTask(tx, task));
@@ -168,10 +229,24 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
   }
 
   const archive = isPhotoArchive(session.name);
+  const consent = contextConsent(session);
+  const contextProduct = standaloneContextProduct(session.name);
+  if (contextProduct && !archive) {
+    if (consent && (contextProduct !== "maps-activity" || consent.activity)) return completeContextFile(task, upload, staged, session, contextProduct, consent, signal);
+    await transaction(async (tx) => {
+      if (!await lockIngestionTask(tx, task)) return;
+      await tx.query("UPDATE upload_session SET state='uploaded',context_result=$2,updated_at=now() WHERE id=$1", [upload, { products: [contextProduct], sources: [], status: "not-included" }]);
+      await finishIngestionTask(tx, task);
+    });
+    await clearStaging(upload);
+    return;
+  }
   if (session.review_required && (!session.quote || session.quote.model !== (hosted ? null : assessmentModel))) {
     const hashes: string[] = [];
     let checked = 0;
     let total = 0;
+    let detected: ContextProduct[] = [];
+    let validArchive = true;
     let lastProgress = 0;
     const publishProgress = async (start = false) => {
       const { rows: [count] } = await pool.query<{ total: number }>(`SELECT count(DISTINCT hash)::int AS total FROM unnest($2::text[]) hash
@@ -184,25 +259,27 @@ async function completeUpload(task: IngestionTask, upload: string, signal?: Abor
     try {
       if (archive) {
         await scanPhotoArchive(staged, async (file) => {
-          if (file.sidecar) return;
+          if (file.sidecar || file.context) return;
           try { hashes.push(await file.digest()); }
           catch (error) { if (!(error instanceof InvalidPhotoArchive)) throw error; }
           checked++;
           if (Date.now() - lastProgress >= 2000) { lastProgress = Date.now(); await publishProgress(); }
-        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000), async (count) => {
-          total = count; await publishProgress(true);
-        });
+        }, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000), async (count, products) => {
+          total = count; detected = products; await publishProgress(true);
+        }, Boolean(consent), session.name);
       } else { total = 1; await publishProgress(true); hashes.push(await checksum(staged)); checked = 1; }
       await publishProgress();
     } catch (error) {
       if (!(error instanceof InvalidPhotoArchive)) throw error;
       hashes.length = 0;
+      validArchive = false;
     }
+    if (archive && validArchive && total === 0 && (consent || detected.length)) return completeArchive(task, upload, staged, session, signal);
     const inspected = await transaction(async (tx) => {
       await tx.query("SELECT id FROM import_batch WHERE id=$1 FOR NO KEY UPDATE", [session.batch]);
       if (!await lockIngestionTask(tx, task)) return false;
-      await tx.query(`UPDATE upload_session SET state=$2,approval=NULL,photo_hashes=$3,updated_at=now() WHERE id=$1`,
-        [upload, hashes.length ? "staged" : "excluded", hashes]);
+      await tx.query(`UPDATE upload_session SET state=$2,approval=NULL,photo_hashes=$3,updated_at=now(),context_result=$4 WHERE id=$1`,
+        [upload, hashes.length ? "staged" : "excluded", hashes, detected.length ? { products: detected, sources: [], status: "waiting" } : null]);
       if (!hashes.length) await notify(tx, session.owner, "archive_import_failed", "archive-import:" + upload, {});
       await finishIngestionTask(tx, task);
       return true;

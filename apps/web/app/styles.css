@@ -386,6 +386,13 @@ html:has(.activity-trigger) { scroll-padding-bottom: max(76px, calc(env(safe-are
 .source-options > button { justify-content: flex-start; padding-inline: 10px; gap: 8px; border-color: transparent; }
 .source-options > button:hover { background: var(--lilac); }
 .source-options > :is(form, p, small) { margin: 0; padding: 8px; }
+.source-options.context-expanded { grid-template-columns: minmax(0, 1fr); width: min(430px, calc(100vw - 42px)); }
+@media (max-width: 560px) { .source-options.context-expanded { position: relative; inset: auto; margin-top: 6px;
+  width: min(340px, calc(100vw - 42px)); max-width: 100%; } }
+.takeout-context-options select { width: 100%; min-width: 0; max-width: 100%; }
+.takeout-context-options .check-line { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
+.takeout-context-options .check-line input { flex: 0 0 auto; margin-top: 4px; }
+.imported-context { overflow-wrap: anywhere; }
 .photo-import-heading { margin-bottom: 8px; }
 .photo-import-heading h1 { margin-bottom: 0; }
 .gallery-filters label { min-width: min(150px, 100%); }

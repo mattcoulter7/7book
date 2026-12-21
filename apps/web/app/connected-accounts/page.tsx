@@ -14,6 +14,7 @@ export default async function ConnectedAccounts({ searchParams }: { searchParams
       : "Your sign-in is managed by the identity service for this installation."}</p>
     <h2>Photo imports</h2><p>Photo selections are authorized one import at a time. You can start an import from <Link href="/photos">All photos</Link>.</p>
     <h2>Google Calendar</h2>
+    {calendar.imports ? <p>Add a Calendar export (.ics) from <Link href="/photos">All photos</Link> when it could help find places. To include changes to your calendar, add a newer export. {calendar.connected && (calendar.fileOnly ? "Your previous connection is no longer used." : "Your previous connection is retained during the transition.")}</p> : <>
     <p>Connect your Google calendars to help 7book find places for your photos. 7book checks timed events for a possible venue, then compares the expected setting with what’s visible in the photo.</p>
     <details><summary>How 7book uses Calendar data</summary>
       <p>Access is read-only and optional. 7book reads event times and locations around your photos and uses event names to identify the type of venue. Matching can run after you close 7book.</p>
@@ -30,6 +31,7 @@ export default async function ConnectedAccounts({ searchParams }: { searchParams
       <button type="submit" name="action" value="connect">{calendar.needsReconnect ? "Reconnect Google Calendar" : "Connect Google Calendar"}</button>
     </form>}
     {!calendar.enabled && !calendar.connected && <p>Calendar connections are currently unavailable.</p>}
+    </>}
     {calendar.connected && <form method="post" action="/api/calendar/google/connection">
       <button className="quiet" type="submit" name="action" value="disconnect">Disconnect Google Calendar</button>
     </form>}

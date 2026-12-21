@@ -5,7 +5,7 @@ import { distanceKm } from "@7book/clustering";
 import { pool } from "@7book/db";
 import { readBlob } from "@7book/storage";
 import { calendarCandidates, calendarWindow, corroborateCalendarPlace, expectedScene, sameVenue } from "./calendar-place-evidence";
-import { calendarEvents, calendarEventsForDay, googleCalendarEnabled, type CalendarConnection } from "./google-calendar";
+import { calendarEvents, calendarEventsForDay, googleCalendarEnabled, calendarRetired, type CalendarConnection } from "./google-calendar";
 import { hosted } from "./credits";
 import { searchPhotoPlaces } from "./photo-place";
 import { personalPlaceRadiusMeters } from "./personal-places";
@@ -14,6 +14,7 @@ type Ticket = CalendarConnection & { asset: string; lease: string; raw: RawMetad
 type Outcome = { state: "matched" | "suggested"; name: string; point: Place | null; regions: string[]; source?: "personal" | "geoapify" } | null;
 
 async function activeTicket(ticket: Ticket) {
+  if (await calendarRetired()) return false;
   const result = await pool.query(`SELECT 1 FROM google_calendar_photo_place work
     JOIN google_calendar_connection c ON c.id=work.connection AND NOT c.needs_reconnect
     JOIN asset a ON a.id=work.asset AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
@@ -104,7 +105,7 @@ export async function matchCalendarPhoto(ticket: Ticket, signal?: AbortSignal): 
 }
 
 export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
-  if (!googleCalendarEnabled() || signal?.aborted) return;
+  if (!googleCalendarEnabled() || signal?.aborted || await calendarRetired()) return;
   const ticket = await claim();
   if (!ticket) return;
   const revoked = new AbortController();
@@ -116,11 +117,12 @@ export async function processGoogleCalendarPlaces(signal?: AbortSignal) {
   try { result = await matchCalendarPhoto(ticket, combined); }
   catch (error) { if (combined.aborted) return; throw error; }
   finally { clearInterval(watch); }
-  if (combined.aborted) return;
+  if (combined.aborted || await calendarRetired()) return;
   await pool.query(`UPDATE google_calendar_photo_place SET lease=NULL,checked_at=now(),
       state=$4,name=$5,latitude=$6,longitude=$7,regions=$8,lookup_source=$10
       WHERE asset=$1 AND connection=$2 AND lease=$3 AND EXISTS(
         SELECT 1 FROM google_calendar_connection WHERE id=$2 AND owner=$9 AND NOT needs_reconnect)
+      AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key='v21_calendar_file_only' AND value='true'::jsonb)
       AND EXISTS(SELECT 1 FROM asset WHERE id=$1 AND owner=$9 AND deleted_at IS NULL AND processing_canceled_at IS NULL)
       AND (NOT EXISTS(SELECT 1 FROM place_resolution_input i WHERE i.asset=$1)
         OR EXISTS(SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project WHERE pa.asset=$1 AND pa.included

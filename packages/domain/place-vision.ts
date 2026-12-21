@@ -27,7 +27,7 @@ export async function selectivePlaceVision(owner: string, asset: string, candida
   [asset, owner, lock.preprocessingVersion, hosted]);
   if (!image) return null;
   const numbered = publicCandidates.map(({ id, label }, index) => ({ id: String(index + 1), label, place: id }));
-  const key = createHash("sha256").update(JSON.stringify([image.checksum, numbered, process.env.ASSESSMENT_ROUTE_VERSION, "venue-vision-v1"])).digest("hex");
+  const key = createHash("sha256").update(JSON.stringify([image.checksum, numbered, process.env.ASSESSMENT_ROUTE_VERSION, "venue-vision-v2"])).digest("hex");
   const token = randomUUID();
   const claim = await pool.query<{ result: { sign?: string | null; transcribed?: boolean } }>(`INSERT INTO place_vision_cache(owner,key,result)
     VALUES ($1,$2,jsonb_build_object('state','reserved','token',$3::text,'attempt',1))
@@ -58,7 +58,7 @@ export async function selectivePlaceVision(owner: string, asset: string, candida
       if (!await approved() || !await takeHostedProviderBudget(task)) throw new Error("Place evidence budget or permission unavailable");
       calls++;
       const { value: text } = await structuredAI("photo-context-suggestion", transcription,
-        "Transcribe a clearly legible name of the photographed venue itself, such as an entrance or sign. Ignore generic menu descriptions and the subject's location if different from the camera. Return null if the name is unclear. Do not guess.", [content], 0, signal, { maxTokens: 160 });
+        "Transcribe a clearly legible name on the photographed venue's premises, such as an entrance or fixed sign. Ignore logos on takeaway bags, products, menus, screens, advertisements and the subject's location if different from the camera. Return null when the premises or name is unclear. Do not guess.", [content], 0, signal, { maxTokens: 160 });
       sign = text.sign;
       await pool.query(`UPDATE place_vision_cache SET result=result||jsonb_build_object('transcribed',true,'sign',$4::text)
         WHERE owner=$1 AND key=$2 AND result->>'token'=$3`, [owner, key, token, sign]);
@@ -67,7 +67,7 @@ export async function selectivePlaceVision(owner: string, asset: string, candida
     if (!await approved() || !await takeHostedProviderBudget(task)) throw new Error("Place evidence budget or permission unavailable");
     calls++;
     const { value: proof } = await structuredAI("photo-context-suggestion", validation,
-      "Check the visible evidence for the numbered public venues. Return candidate 'none' when none is clearly supported. A generic room, meal, portrait or scheduled event is insufficient. Return visible-sign only for a literal identifying sign, distinctive-site for recognizable unique geometry, contradiction if evidence conflicts, or none. Candidates: " +
+      "Check the visible evidence for the numbered public venues. Return candidate 'none' when none is clearly supported. A generic room, meal, portrait, product logo, takeaway bag, advertisement or scheduled event is insufficient. Return visible-sign only for a literal identifying sign fixed to the photographed premises, distinctive-site for recognizable unique geometry, contradiction if evidence conflicts, or none. Candidates: " +
       JSON.stringify(numbered.map(({ id, label }) => ({ id, label }))), [content], 0, signal, { maxTokens: 160 });
     const selected = numbered.find(({ id }) => id === proof.candidate);
     const result = { sign, candidate: selected?.place ?? "none", evidence: selected ? proof.evidence : "none" };

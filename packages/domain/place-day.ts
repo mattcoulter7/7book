@@ -24,8 +24,16 @@ export function reliableCapture(raw: RawMetadata) {
     day = `${value.year}-${value.month}-${value.day}`;
     localTime = `${day}T${value.hour}:${value.minute}:${value.second}`;
   }
+  let capturePoint = metadata.place;
+  if (capturePoint && "provenance" in capturePoint) {
+    // The v2 fingerprint includes the original source-labelled point shape.
+    // Provenance enriches observations without invalidating existing decisions
+    // whose actual capture coordinates and time are unchanged.
+    const {provenance: _provenance,...originalPoint}=capturePoint;
+    capturePoint=originalPoint;
+  }
   return { day, instant: metadata.dateConflict ? null : metadata.instant,
-    localTime, point: metadata.placeConflict ? null : metadata.place,
+    localTime, point: metadata.placeConflict ? null : capturePoint,
     variants: metadata.variantKeys, device: [raw["ExifIFD:BodySerialNumber"], raw["MakerNotes:SerialNumber"]]
       .find((item): item is string => typeof item === "string" && Boolean(item.trim())) ?? null };
 }

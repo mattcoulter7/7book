@@ -6,6 +6,7 @@ import { transaction, type Tx } from "@7book/db";
 import { editableProjectOwner } from "./sharing";
 import { effectivePhotoPlacement, refreshCaptureFacts, syncPlaceDayMemories } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
+import { contextAutomatic,contextPolicyVersion } from "./context-types";
 
 const point = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) });
 export const placeInput = z.object({
@@ -99,6 +100,17 @@ async function writeDecision(tx: Tx, owner: string, project: string | null, asse
       capture_local_time=excluded.capture_local_time,revision=photo_place_decision.revision+1,updated_at=now()
     RETURNING id,revision,place_id,mode,source,evidence,confidence,algorithm,input_fingerprint,capture_override,capture_day::text,
       capture_instant::text,capture_local_time`, values);
+  // The same durable writer maintains reverse dependencies for automatic
+  // changes, manual replacement and Undo.
+  await tx.query("DELETE FROM context_decision_dependency WHERE decision=$1", [saved.id]);
+  await tx.query("DELETE FROM place_evidence_dependency WHERE decision=$1", [saved.id]);
+  if (saved.mode === "automatic") await tx.query(`INSERT INTO context_decision_dependency(decision,observation)
+    SELECT $1,o.id FROM context_observation o JOIN context_import c ON c.id=o.source
+    WHERE o.owner=$2 AND c.state='active' AND ('context:'||o.id::text)=ANY($3::text[])
+    ON CONFLICT DO NOTHING`, [saved.id, owner, saved.evidence.filter((value): value is string => typeof value === "string")]);
+  if (saved.mode==="automatic") await tx.query(`INSERT INTO place_evidence_dependency(decision,evidence_asset)
+    SELECT $1,a.id FROM asset a WHERE a.owner=$2 AND a.id::text=ANY($3::text[]) ON CONFLICT DO NOTHING`,
+  [saved.id,owner,saved.evidence.filter((value):value is string=>typeof value==="string")]);
   return saved;
 }
 
@@ -171,6 +183,17 @@ export async function applyPlacement(tx: Tx, actor: string, project: string | nu
       const item = undo.items.find((row) => row.asset === asset)!;
       if (before?.revision !== item.after_revision) throw conflict();
       next = item.before_value ?? inherited();
+      if (next.mode === "automatic" && next.source === "context-sign") {
+        const refs = next.evidence.filter((value): value is string => typeof value === "string" && value.startsWith("context:"));
+        const versions=next.evidence.filter((value): value is string => typeof value==="string"&&value.startsWith("context-version:"));
+        const { rows: [status] } = await tx.query<{ valid: boolean }>(`SELECT $2::int>0 AND
+          (SELECT count(*) FROM context_observation o JOIN context_import c ON c.id=o.source AND c.state='active'
+            WHERE o.owner=$1 AND ('context:'||o.id::text)=ANY($3::text[]))=$2
+          AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb)
+          AND (SELECT count(*) FROM context_import c WHERE c.owner=$1 AND c.state='active' AND ('context-version:'||c.id::text||':'||c.revision::text)=ANY($4::text[]))=cardinality($4::text[]) AS valid`,
+        [owner,refs.length,refs,versions]);
+        if (!status.valid || !contextAutomatic()) next = { ...next, place_id:null,mode:"inherit",source:"inherit",evidence:[],confidence:"unplaced",algorithm:null,input_fingerprint:null };
+      }
     } else if (action.op === "correctCapture") {
       const date = action.capture ? parseCapture(action.capture, "Your correction") : null;
       next = { ...next, capture_override: true, capture_day: action.day, capture_instant: date?.instant ?? null, capture_local_time: date?.wall ?? null };
@@ -273,13 +296,10 @@ export async function commitAutomaticPlaces(tx: Tx, owner: string, patches: Auto
       change = record.id;
     }
     const next: Decision = { ...(before ?? inherited()), place_id: place, mode: place ? "automatic" : "inherit", source: patch.rule ?? "retracted",
-      evidence: patch.evidence, confidence: place ? "high" : "unplaced", algorithm: "place-resolution-v1", input_fingerprint: patch.fingerprint };
+      evidence: patch.evidence, confidence: place ? "high" : "unplaced", algorithm: patch.rule === "context-sign" ? contextPolicyVersion : "place-resolution-v1", input_fingerprint: patch.fingerprint };
     const saved = await writeDecision(tx, owner, project, patch.asset, before, next);
     await tx.query("INSERT INTO place_change_item(change_id,asset,before_value,after_value,after_revision) VALUES ($1,$2,$3,$4,$5)",
       [change, patch.asset, before ? JSON.stringify(before) : null, JSON.stringify(saved), saved.revision]);
-    await tx.query("DELETE FROM place_evidence_dependency WHERE decision=$1", [saved.id]);
-    await tx.query(`INSERT INTO place_evidence_dependency(decision,evidence_asset)
-      SELECT $1,a.id FROM asset a WHERE a.owner=$2 AND a.id::text=ANY($3::text[]) ON CONFLICT DO NOTHING`, [saved.id, owner, patch.evidence]);
     changed.push(patch.asset);
   }
   for (const { id } of books) if (changed.length) await syncPlaceDayMemories(tx, id, changed);

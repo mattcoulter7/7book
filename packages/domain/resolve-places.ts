@@ -7,22 +7,24 @@ import { distanceKm } from "@7book/clustering";
 import { matchingSign, normalizedVenue, resolvePlacePhotos, type PlacePhoto, type PlaceCandidate, type ResolutionRule } from "@7book/clustering/place-resolution";
 import { normalizeMetadata, type RawMetadata, type Place } from "@7book/clustering/metadata";
 import { calendarCandidates, calendarWindow, sameVenue } from "./calendar-place-evidence";
-import { calendarEventsForDay, googleCalendarEnabled, type CalendarConnection, type CalendarEvent } from "./google-calendar";
+import { calendarEventsForDay, googleCalendarEnabled, calendarRetired, type CalendarConnection, type CalendarEvent } from "./google-calendar";
 import { commitAutomaticPlaces, type AutomaticPlacePatch } from "./photo-placement";
 import { geoapifyPlaceProvider, personalPlaceProvider, spatialPlaceProvider, type PlaceProvider, type ProviderPlace } from "./place-providers";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
 import { selectivePlaceVision } from "./place-vision";
 import { hosted } from "./credits";
+import { calendarFileOnly, contextAutomatic, contextEnabled, contextPolicyVersion } from "./context-types";
+import { contextCandidates, loadContextWindow,contextCameraDevice } from "./context-retrieval";
 
 type Window = { id: string; owner: string; project: string | null; requested_version: string; local_day: string | null; hour_bucket: number | null };
 type Input = {
   asset: string; input_fingerprint: string; capture_fingerprint: string; revision: string | null; mode: string | null;
   place_id: string | null; source: string | null; local_day: string | null; instant: string | null; local_time: string | null;
   latitude: number | null; longitude: number | null; device: string | null; variant_keys: string[]; hash: string | null;
-  sign: string | null; raw: RawMetadata; vector: string | null; target: boolean;
+  sign: string | null; observation: string | null; shot_type: string | null; raw: RawMetadata; vector: string | null; target: boolean;
   rejected_ids: string[] | null; prior_fingerprint: string | null; public_approved: boolean;
 };
-const allRules: ResolutionRule[] = ["gps-sign", "calendar-sign", "variant", "bracket", "continuity"];
+const allRules: ResolutionRule[] = ["gps-sign", "calendar-sign", "variant", "bracket", "continuity", "context-sign"];
 const enabledRules = () => new Set<ResolutionRule>(allRules.filter((rule) => (process.env.SEVEN_V2_PLACE_RULES ?? "").split(",").includes(rule)));
 const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const pageSize = 256;
@@ -65,7 +67,8 @@ async function windowInputs(window: Window, after: string | null) {
       (CASE WHEN d.capture_override THEN d.capture_instant WHEN l.capture_override THEN l.capture_instant ELSE f.instant END)::text AS instant,
       CASE WHEN d.capture_override THEN d.capture_local_time WHEN l.capture_override THEN l.capture_local_time ELSE f.local_time END AS local_time,
       f.latitude,f.longitude,f.device,f.variant_keys,md.technical->>'hash' AS hash,md.raw,
-      vision.result->>'venueText' AS sign,emb.embedding::text AS vector,selected.target,prior.rejected_ids,prior.fingerprint AS prior_fingerprint,
+      vision.result->>'venueText' AS sign,vision.result->>'observation' AS observation,vision.result->>'shotType' AS shot_type,
+      emb.embedding::text AS vector,selected.target,prior.rejected_ids,prior.fingerprint AS prior_fingerprint,
       a.assessment_approval IS NOT NULL AND NOT a.awaiting_assessment_approval AND EXISTS(SELECT 1 FROM billing_account WHERE owner=a.owner AND NOT frozen AND inactive_at IS NULL) AS public_approved
     FROM selected JOIN asset a ON a.id=selected.asset AND a.owner=$4 AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND a.state='ready'
     JOIN ${inputTable} i ON i.asset=a.id AND i.window_id=selected.window_id JOIN photo_capture_fact f ON f.asset=a.id
@@ -85,7 +88,7 @@ async function windowInputs(window: Window, after: string | null) {
 }
 
 async function calendarForWindow(window: Window, signal: AbortSignal) {
-  if (!window.local_day || !googleCalendarEnabled()) return { connection: null, events: [] as CalendarEvent[] };
+  if (!window.local_day || contextEnabled() || calendarFileOnly() || !googleCalendarEnabled() || await calendarRetired()) return { connection: null, events: [] as CalendarEvent[] };
   const { rows: [connection] } = await pool.query<CalendarConnection>(
     "SELECT owner,id AS connection,refresh_secret FROM google_calendar_connection WHERE owner=$1 AND NOT needs_reconnect", [window.owner]);
   if (!connection) return { connection: null, events: [] as CalendarEvent[] };
@@ -105,8 +108,10 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
   const started = performance.now();
   const disabled = Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount);
   const shadow = options.shadow ?? (disabled || process.env.SEVEN_V2_AUTOMATIC !== "1");
+  const contextWrites = contextAutomatic() && (options.rules ?? enabledRules()).has("context-sign") && !(await pool.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount;
   // In shadow mode record candidate outcomes with each experimental rule, without changing decisions.
-  const rules = options.rules ?? (shadow ? new Set(allRules) : enabledRules());
+  const rules = new Set(options.rules ?? (shadow ? new Set(allRules) : enabledRules()));
+  if (!shadow && !contextWrites) rules.delete("context-sign");
   const providers = options.providers ?? [personalPlaceProvider, spatialPlaceProvider, geoapifyPlaceProvider];
   let providerCalls = 0, assetCount = 0, assignments = 0, visionFrames = 0;
   let requiresVisionConsent = false;
@@ -125,10 +130,14 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
     after = targets.at(-1)!.asset;
     const photos: PlacePhoto[] = [];
     const fingerprints = new Map<string, string>();
+    const context = contextEnabled() && (contextWrites || shadow) ? await loadContextWindow(window, inputs) : null;
     for (const row of inputs) {
       signal.throwIfAborted();
       const point: Place | null = row.latitude != null && row.longitude != null ? { latitude: row.latitude, longitude: row.longitude } : null;
       let sign = row.sign?.trim() || null;
+      let premises = Boolean(sign && ["wide", "medium"].includes(row.shot_type ?? "") &&
+        /\b(?:entrance|shopfront|storefront|facade|façade|premises|exterior)\b/iu.test(row.observation ?? "") &&
+        !/\b(?:bag|cup|wrapper|packaging|menu|product|billboard|logo|screen|advertisement)\b/iu.test(row.observation ?? ""));
       let venues: ProviderPlace[] = [];
       if (row.mode === "manual" && row.place_id) {
         const { rows: [saved] } = await pool.query<{ id: string; label: string; latitude: number | null; longitude: number | null; kind: ProviderPlace["kind"] }>(
@@ -157,11 +166,38 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
             providerCalls += proof.calls;
             if (proof.evidence === "visible-sign" && venues.some((venue) => venue.id === proof.candidate && matchingSign(proof.sign, venue.label))) {
               sign = proof.sign;
+              premises = true;
               requiresVisionConsent = true;
             }
           }
         } catch { retry = true; }
       }
+      const ordinaryIds = new Set(venues.map((v) => v.id));
+      const gathered = context && row.mode !== "manual" && row.mode !== "clear" ? await contextCandidates(context, window, row, sign, async (query) => {
+        const result: ProviderPlace[] = [];
+        for (const provider of providers) {
+          if (provider === geoapifyPlaceProvider || provider === personalPlaceProvider) continue;
+          const key = "context:" + providers.indexOf(provider) + ":" + sha(query);
+          if (!cache.has(key) && providerCalls < 1024) { providerCalls++; cache.set(key, provider.lookup(query, signal)); }
+          try { result.push(...await (cache.get(key) ?? Promise.resolve([]))); } catch { retry = true; }
+        }
+        return result;
+      }) : {matches:[],stops:[]};
+      const contextual=gathered.matches;
+      const qualified = contextual.filter((match) => match.verified);
+      if (!options.providers && row.target && sign && !premises && qualified.length && visionFrames < 3 &&
+        process.env.SEVEN_V2_SELECTIVE_VISION === "1") {
+        visionFrames++;
+        try {
+          const proof = await selectivePlaceVision(window.owner, row.asset, qualified.map(({ venue }) => venue), task, signal);
+          if (proof) {
+            providerCalls += proof.calls;
+            premises = proof.evidence === "visible-sign" && qualified.some(({ venue }) => venue.id === proof.candidate && matchingSign(proof.sign, venue.label));
+            if (premises) requiresVisionConsent = true;
+          }
+        } catch { retry = true; }
+      }
+      venues.push(...contextual.map((match) => match.venue));
       const meta = normalizeMetadata({ ...row.raw, "7book:Corrections": {} });
       const capture = { ...meta, localDate: row.local_day, instant: row.instant, localDateTime: row.local_time, dateConflict: !row.local_day };
       const at = row.instant ? Date.parse(row.instant) : row.local_time ? Date.parse(row.local_time + "Z") : null;
@@ -182,28 +218,38 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         const signals: PlaceCandidate["signals"] = [];
         const pinFits = point && venue.point && distanceKm(point, venue.point) <= (venue.source === "personal" ? .035 : .075);
         if (pinFits) signals.push({ kind: "pin", origin: "gps:" + row.asset });
-        if (venue.contained) signals.push({ kind: "site", origin: "gps:" + row.asset });
+        if (point && venue.contained) signals.push({ kind: "site", origin: "gps:" + row.asset });
         if (matchingSign(sign, venue.label)) signals.push({ kind: "sign", origin: "sign:" + row.asset });
         for (const event of events.filter((event) => event.inside && sameVenue(event.location.split(",")[0], venue.label) &&
           (point || venue.source === "personal" || venue.address && normalizedVenue(event.location).length > normalizedVenue(venue.label).length + 5 &&
             normalizedVenue(venue.address).includes(normalizedVenue(event.location))))) {
           signals.push({ kind: "calendar", origin: "calendar:" + sha([calendar.connection, event.start, event.location]) });
         }
+        const contextMatches = contextual.filter((match) => match.venue.source === venue.source && match.venue.externalId === venue.externalId);
+        const partial = contextMatches.length && sign && normalizedVenue(sign).length >= 4 && normalizedVenue(venue.label).includes(normalizedVenue(sign));
         const contradictions = point && venue.point && !pinFits && !venue.contained ? ["Camera coordinates disagree"]
-          : sign && !matchingSign(sign, venue.label) ? ["Visible name differs"] : [];
-        candidates.push({ id: venue.id, label: venue.label, point: venue.point, source: venue.source, signals, contradictions });
+          : sign && !matchingSign(sign, venue.label) && !partial ? ["Visible name differs"] : [];
+        for (const match of contextMatches) signals.push({ kind: match.verified && premises ? "context-presence" : "context-hint", origin:match.origin });
+        const contextOnly = contextMatches.length > 0 && !ordinaryIds.has(venue.source + ":" + venue.externalId) && !ordinaryIds.has(venue.id);
+        const contextReferences = [...new Set(contextMatches.filter((match)=>match.verified&&premises).flatMap((match)=>match.references))];
+        const contextHints=[...new Set(contextMatches.flatMap((match)=>match.references.filter((ref)=>ref.startsWith("context:"))))];
+        candidates.push({ id: venue.id, label: venue.label, point: venue.point, source: venue.source, signals, contradictions,
+          ...(contextOnly ? { contextOnly: true } : {}), ...(contextReferences.length ? { contextReferences } : {}),...(contextHints.length?{contextHints}:{}) });
       }
       const merged = [...Map.groupBy(candidates, (candidate) => candidate.id).values()].map((same) => {
         const compatible = same.filter((candidate) => !candidate.contradictions?.length);
         const supported = compatible.length ? compatible : same;
+        const contextReferences=[...new Set(supported.flatMap((c)=>c.contextReferences??[]))];
+        const contextHints=[...new Set(same.flatMap((c)=>c.contextHints??[]))];
         return { ...supported[0], signals: [...new Map(supported.flatMap((candidate) => candidate.signals)
-          .map((fact) => [fact.kind + ":" + fact.origin, fact])).values()] };
+          .map((fact) => [fact.kind + ":" + fact.origin, fact])).values()], ...(contextReferences.length ? {contextReferences} : {}),...(contextHints.length?{contextHints}:{}) };
       });
-      const fingerprint = sha([row.input_fingerprint, merged]);
+      const fingerprint = sha([row.input_fingerprint, merged,...(contextual.length?[contextPolicyVersion,[...new Set(contextual.flatMap(({venue})=>venue.indexVersion?[venue.indexVersion]:[]))].sort()]:[])]);
       fingerprints.set(row.asset, fingerprint);
       const filtered = fingerprint === row.prior_fingerprint ? merged.filter(({ id }) => !row.rejected_ids?.includes(id)) : merged;
       photos.push({ id: row.asset, day: row.local_day, at, clock: row.instant ? "instant" : row.device,
         point, sign, manual: row.mode === "manual" ? row.place_id : undefined, cleared: row.mode === "clear", anchorEligible: row.source !== "conversion-copied",
+        ...(gathered.stops.length?{contextStops:gathered.stops,device:contextCameraDevice(row)}:{}),
         variantKeys: row.variant_keys, hash: row.hash && /^[a-f0-9]{1,32}$/iu.test(row.hash) ? row.hash : null,
         vector: row.vector ? JSON.parse(row.vector) as number[] : null, candidates: filtered });
     }
@@ -232,7 +278,22 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         if (hosted && (await tx.query(`SELECT 1 FROM asset a WHERE a.id=ANY($1::uuid[]) AND
           (a.assessment_approval IS NULL OR a.awaiting_assessment_approval OR NOT EXISTS(SELECT 1 FROM billing_account WHERE owner=a.owner AND NOT frozen AND inactive_at IS NULL)) LIMIT 1`,
         [inputs.filter(({ public_approved }) => public_approved).map(({ asset }) => asset)])).rowCount) return false;
-        if (calendar.connection && !(await tx.query("SELECT 1 FROM google_calendar_connection WHERE id=$1 AND owner=$2 AND NOT needs_reconnect", [calendar.connection, window.owner])).rowCount) return false;
+        if (calendar.connection && (await calendarRetired() || !(await tx.query("SELECT 1 FROM google_calendar_connection WHERE id=$1 AND owner=$2 AND NOT needs_reconnect", [calendar.connection, window.owner])).rowCount)) return false;
+        if (context) {
+          if (contextWrites && (await tx.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount) return false;
+          if ((await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb) x(id uuid,revision bigint)
+            LEFT JOIN context_import c ON c.id=x.id AND c.owner=$2 AND c.state='active' WHERE c.revision IS DISTINCT FROM x.revision LIMIT 1`,
+          [JSON.stringify(context.versions), window.owner])).rowCount) return false;
+          if ((await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb) x(asset uuid,fingerprint text,revision text)
+            LEFT JOIN photo_capture_fact f ON f.asset=x.asset AND f.owner=$2
+            LEFT JOIN asset a ON a.id=f.asset AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND a.state='ready'
+            LEFT JOIN asset_metadata m ON m.asset=a.id
+            LEFT JOIN photo_place_decision b ON b.asset=a.id AND b.project=$3
+            LEFT JOIN photo_place_decision l ON l.asset=a.id AND l.project IS NULL
+            WHERE a.id IS NULL OR f.fingerprint IS DISTINCT FROM x.fingerprint OR
+              concat_ws(':',CASE WHEN b.capture_override OR b.mode IN ('manual','clear') THEN b.revision END,CASE WHEN l.capture_override OR l.mode IN ('manual','clear') THEN l.revision END,m.raw->>'ExifIFD:SerialNumber') IS DISTINCT FROM x.revision LIMIT 1`,
+          [JSON.stringify(context.alignment),window.owner,window.project])).rowCount) return false;
+        }
         const { rows: stale } = await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb) x(asset uuid,input_fingerprint text)
           LEFT JOIN ${inputTable} i ON i.asset=x.asset ${window.project ? "AND i.project=$2" : ""}
           WHERE i.fingerprint IS DISTINCT FROM x.input_fingerprint LIMIT 1`,
@@ -248,8 +309,18 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         const decision = decisions.get(row.asset)!;
         const photo = photos.find(({ id }) => id === row.asset)!;
         const fingerprint = fingerprints.get(row.asset)!;
+        const contextEvidence=photo.candidates.filter((candidate)=>candidate.contextHints?.length).map((candidate)=>({
+          place:candidate.id,observations:candidate.contextHints,contradictions:candidate.contradictions??[],
+          contributions:candidate.signals.filter((s)=>s.kind.startsWith("context-")),
+        }));
+        await tx.query(`DELETE FROM context_candidate_dependency e USING place_resolution_window w WHERE e.window_id=w.id AND e.asset=$1
+          AND w.owner=$2 AND w.project IS NOT DISTINCT FROM $3::uuid`,[row.asset,window.owner,window.project]);
+        const refs=[...new Set(contextEvidence.flatMap((candidate)=>candidate.observations??[]))];
+        if(refs.length)await tx.query(`INSERT INTO context_candidate_dependency(window_id,asset,observation)
+          SELECT $1,$2,o.id FROM context_observation o JOIN context_import c ON c.id=o.source AND c.state='active'
+          WHERE o.owner=$3 AND ('context:'||o.id::text)=ANY($4::text[]) ON CONFLICT DO NOTHING`,[id,row.asset,window.owner,refs]);
         const output = { ...decision, outcome: retry && (decision.outcome === "unknown" || decision.outcome === "ambiguous") ? "waiting" : decision.outcome,
-          options: decision.candidates.flatMap((id) => byIdentity.get(id) ?? []) };
+          options: decision.candidates.flatMap((id) => byIdentity.get(id) ?? []),...(contextEvidence.length?{contextEvidence}:{}) };
         const saved = await tx.query(`INSERT INTO ${candidateTable}(owner,asset,window_id,fingerprint,decision${window.project ? ",project" : ""})
           VALUES ($1,$2,$3,$4,$5${window.project ? ",$6" : ""}) ON CONFLICT(${window.project ? "project,asset" : "asset"}) DO UPDATE SET window_id=excluded.window_id,fingerprint=excluded.fingerprint,
           decision=excluded.decision,updated_at=now(),rejected_ids=CASE WHEN ${candidateTable}.fingerprint=excluded.fingerprint

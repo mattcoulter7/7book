@@ -34,12 +34,13 @@ def build(source, output, region, version, bounds, sites=None):
         if source.startswith("s3://") or source.startswith("https://"):
             db.execute("LOAD httpfs")
             db.execute("SET s3_region='us-west-2'")
-        db.execute("CREATE TABLE venues(id VARCHAR, label VARCHAR, latitude DOUBLE, longitude DOUBLE, category VARCHAR, source VARCHAR, kind VARCHAR, license_metadata JSON)")
+        db.execute("CREATE TABLE venues(id VARCHAR, label VARCHAR, latitude DOUBLE, longitude DOUBLE, category VARCHAR, source VARCHAR, kind VARCHAR, license_metadata JSON,address VARCHAR)")
         columns = {row[0] for row in db.execute("DESCRIBE SELECT * FROM read_parquet(?)", [source]).fetchall()}
         category = 'taxonomy."primary"' if "taxonomy" in columns else 'categories."primary"'
+        address = "CAST(address AS VARCHAR)" if "address" in columns else "json_extract_string(to_json(addresses),'$[0].freeform')" if "addresses" in columns else "NULL"
         db.execute(f"""
             INSERT INTO venues SELECT id,names."primary",ST_Y(geometry),ST_X(geometry),{category},
-              'overture','venue',to_json(sources)
+              'overture','venue',to_json(sources),{address}
             FROM read_parquet(?) WHERE bbox.xmin BETWEEN ? AND ? AND bbox.ymin BETWEEN ? AND ?
               AND names."primary" IS NOT NULL AND length(names."primary")>0 AND ST_GeometryType(geometry)='POINT'
         """, [source, west, east, south, north])

@@ -15,6 +15,7 @@ export function hasPhotoExtension(name: string) {
 }
 
 export type BookPhotos = {
+  context?: import("./takeout").ContextOverview;
   total: number;
   ready: number;
   queued: number;
