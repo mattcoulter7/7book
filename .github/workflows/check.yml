@@ -222,11 +222,11 @@ jobs:
           npm run build
           python -m evals.v2-1-assets .local/v21-index
           export PLACE_INDEX_DIRECTORY="$PWD/.local/v21-index"
-          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 > .local/v2-image.log 2>&1 &
+          setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 > .local/v2-image.log 2>&1 &
           image_pid=$!
           npm run renderer > .local/v2-renderer.log 2>&1 &
           SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
-          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
           node --import tsx evals/v2-conversion.ts --render
@@ -268,11 +268,13 @@ jobs:
           test -s .local/v21-browser-evidence/upload-in-flight.png
           test -s .local/v21-browser-evidence/removal-confirm.png
           node --import tsx evals/v2-2-export-recovery.ts --prepare
-          kill "$image_pid"
+          # Stop the isolated image service and its forked DuckDB lookup pool.
+          test "$(ps -o pgid= -p "$image_pid" | tr -d " ")" = "$image_pid"
+          kill -KILL -- "-$image_pid"
           wait "$image_pid" || true
           node --import tsx evals/v2-2-export-recovery.ts --fail
-          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 >> .local/v2-image.log 2>&1 &
-          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 >> .local/v2-image.log 2>&1 &
+          curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           node --import tsx evals/v2-2-export-recovery.ts --retry
           SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 npm run start -- --hostname 127.0.0.1 --port 5301 > .local/v22-rollback-web.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5301/ > /dev/null
