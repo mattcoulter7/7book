@@ -6,13 +6,13 @@ function Flow({ label, steps }: { label: string; steps: string[] }) {
 
 export function HowItWorks() {
   return <div className="workflow-guide">
-    <p>7book uses the details recorded with your photos and clues from the images to group them, suggest book picks and surface details worth checking.</p>
+    <p>Add your photos, approve processing when needed and 7book prepares your book. You can change the photo choices, captions and layout, then download your finished pages.</p>
 
     <section aria-labelledby="grouping">
-      <h2 id="grouping">How photos become memories and trips</h2>
-      <Flow label="Photo grouping" steps={["Add photos", "Read dates and pins", "Group related photos", "Link nearby memories into trips"]} />
-      <p>After processing is approved, 7book reads dates and coordinates from photo files and supported sidecars, makes previews, and compares how the photos look. A memory usually starts with one occasion. Capture time, distance and visual similarity help decide which photos belong together. Uncertain photos can stay in Unsorted.</p>
-      <p>A trip brings together memories close in time and, where locations are known, within the same area. A trip can span more than one day and include several distinct stops.</p>
+      <h2 id="grouping">How photos become memories</h2>
+      <Flow label="Photo grouping" steps={["Add photos", "Find dates and places", "Prepare each visit", "Make your book"]} />
+      <p>After approval, 7book reads capture details and looks for place clues. Photos at the same place on the same local capture day form a memory, including a return later that day. Photos with an uncertain place or day remain in Photos. You can add supported exported location or calendar context with consent.</p>
+      <details><summary>Older books</summary><p>Earlier books group related photos into memories and trips. A trip can span more than one day and include distinct stops. Their existing trips and review controls remain available.</p></details>
     </section>
 
     <section aria-labelledby="picks">
@@ -23,18 +23,18 @@ export function HowItWorks() {
 
     <section aria-labelledby="suggestions">
       <h2 id="suggestions">How suggestions work</h2>
-      <p>Open Action required to see the proposed change and what supports it. You can review suggestions yourself or enable the automatic types you want. A disagreement about the place goes to you for review.</p>
-      <table className="guide-suggestions">
+      <p>When a useful place clue could add a visit to your book, you may see a suggestion near the proof. You can use it, choose another place or skip it. You can always open an unplaced photo and add a place or date.</p>
+      <details><summary>Suggestions in older books</summary><p>Open Action required to see proposed changes and their supporting details.</p><table className="guide-suggestions">
         <thead><tr><th scope="col">Suggestion</th><th scope="col">How it works</th></tr></thead>
         <tbody>{Object.entries(suggestionGuide).map(([type, { label, description }]) =>
           <tr key={type} id={`suggestion-${type}`}><th scope="row">{label}</th><td>{description}</td></tr>)}</tbody>
-      </table>
+      </table></details>
     </section>
 
     <section aria-labelledby="updates">
       <h2 id="updates">What changes when you correct a photo</h2>
-      <Flow label="After a correction" steps={["Save the correction", "Recheck group and trip fit", "Update eligible picks and captions"]} />
-      <p>A saved date or place gives 7book better evidence for grouping. It checks which memory the photo fits, updates automatic groups where appropriate, and refreshes their picks. Reviewed memberships and pinned picks are protected. Saved place names also feed memory and book captions. You can follow background work in Activity.</p>
+      <Flow label="After a correction" steps={["Save the correction", "Update the visit", "Refresh the book"]} />
+      <p>Changing a place keeps the capture day. Choose whether the correction applies to your library or the current book. The related memories and automatic photo choices update while intentional picks and captions are protected. You can follow background work in Activity.</p>
     </section>
   </div>;
 }

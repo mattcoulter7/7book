@@ -10,6 +10,8 @@ import { personalPlaceProvider } from "@7book/domain/place-providers";
 import type { IngestionTask } from "@7book/domain/task-state";
 import { readBoard } from "@7book/domain/board";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
+import { createGallerySelection, applyGallerySelection, browseGalleryResults, toggleGalleryDays } from "@7book/domain/gallery-selection";
+import { readAccountGallery } from "@7book/domain/account-gallery";
 
 async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_test");
@@ -78,8 +80,46 @@ async function main() {
   assert.equal(attached.assets.length, galleryPhotoLimit + 1);
   assert.deepEqual(await addBatchToBook(owner, big, large, request), attached);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM project_asset WHERE project=$1 AND included", [big])).rows[0].n, galleryPhotoLimit + 1);
+  const first = await readAccountGallery(owner, big);
+  assert.equal(first.total, galleryPhotoLimit + 1);
+  assert.ok(first.next);
+  const last = await readAccountGallery(owner, big, false, undefined, { after: first.next! });
+  assert.equal(last.photos.length, 1);
+  assert.equal(last.total, first.total);
+  const snapshotStarted = performance.now();
+  const fixed = await createGallerySelection(owner, { project: big, filter: "all", day: "", membership: "" }, new AbortController().signal);
+  assert.equal(fixed.count, galleryPhotoLimit + 1);
+  const browse = { project: big, filter: "all" as const, day: "" as const, membership: "" as const, sort: "latest" as const };
+  const firstResults = await browseGalleryResults(owner, browse, new AbortController().signal);
+  assert.equal(firstResults.total, galleryPhotoLimit + 1);
+  assert.ok(firstResults.next);
+  const nextResults = await browseGalleryResults(owner, { ...browse, after: firstResults.next!, signature: firstResults.signature }, new AbortController().signal);
+  assert.equal(nextResults.total, firstResults.total);
+  assert.equal(new Set([...firstResults.photos, ...nextResults.photos].map(({ id }) => id)).size, firstResults.photos.length + nextResults.photos.length);
+  const except = [first.photos[0].id, last.photos[0].id];
+  const newcomer = randomUUID();
+  await pool.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,state) VALUES($1,$2,$3,$4,100,'New arrival','queued')`,
+    [newcomer, owner, newcomer.replaceAll("-", ""), newcomer]);
+  await pool.query("INSERT INTO project_asset(project,owner,asset) VALUES($1,$2,$3)", [big, owner, newcomer]);
+  const selectedView = await browseGalleryResults(owner, { ...browse, selected: { token: fixed.token, except } }, new AbortController().signal);
+  assert.equal(selectedView.total, galleryPhotoLimit - 1);
+  assert.ok(!selectedView.photos.some(({ id }) => [newcomer, ...except].includes(id)));
+  const dayScope = { project: big, filter: "all" as const, day: "" as const, membership: "" as const, groupDays: [null], current: [], loaded: [newcomer, ...except] };
+  const entireDay = await toggleGalleryDays(owner, { ...dayScope, prior: { token: fixed.token, except } }, new AbortController().signal);
+  assert.equal(entireDay.count, galleryPhotoLimit + 2);
+  assert.deepEqual([...entireDay.selected].sort(), [newcomer, ...except].sort());
+  assert.ok(entireDay.token);
+  const clearedDay = await toggleGalleryDays(owner, { ...dayScope, prior: { token: entireDay.token, except: [] } }, new AbortController().signal);
+  assert.equal(clearedDay.count, 0);
+  const outsider = randomUUID();
+  await assert.rejects(applyGallerySelection(outsider, { op: "snapshotImpact", token: fixed.token, except, target: big }), { code: "SELECTION_CHANGED" });
+  const impact = await applyGallerySelection(owner, { op: "snapshotImpact", token: fixed.token, except, target: big }) as { key: string };
+  await applyGallerySelection(owner, { op: "snapshotRemove", token: fixed.token, except, target: big, impactKey: impact.key });
+  const { rows: remaining } = await pool.query<{ asset: string }>("SELECT asset FROM project_asset WHERE project=$1 AND included ORDER BY asset", [big]);
+  assert.deepEqual(remaining.map(({ asset }) => asset), [...except, newcomer].sort());
+  const selectionElapsedMs = Math.round(performance.now() - snapshotStarted);
   console.log(JSON.stringify({ photos: photos.length, placeDays: expected.size, unknown: board.tray.length, manualActions, taskCounts: before,
-    resolverRuns: runs, resolverMetrics: metrics, resolutionElapsedMs, beyondGalleryLimit: attached.assets.length, elapsedMs: Math.round(performance.now() - started) }));
+    resolverRuns: runs, resolverMetrics: metrics, resolutionElapsedMs, beyondGalleryLimit: attached.assets.length, fixedSelection: fixed.count, selectionElapsedMs, elapsedMs: Math.round(performance.now() - started) }));
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

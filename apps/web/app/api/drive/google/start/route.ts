@@ -7,8 +7,10 @@ export async function POST(request: Request) {
     requireOrigin(request);
     const user = await requireAccount(request.headers);
     if (!user.onboarded) return new Response(null, { status: 403 });
-    const project = id.parse((await request.formData()).get("project"));
-    return Response.redirect(await authorizeDrive(user.id, project), 303);
+    const form = await request.formData();
+    const project = id.parse(form.get("project"));
+    const intent = id.optional().parse(form.get("bookIntent") ?? undefined);
+    return Response.redirect(await authorizeDrive(user.id, project, intent), 303);
   } catch {
     return Response.redirect(new URL("/imports/drive?notice=unavailable", process.env.APP_ORIGIN), 303);
   }

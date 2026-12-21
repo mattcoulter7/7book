@@ -1,7 +1,8 @@
-import { BookError } from "@7book/contracts";
+import { BookError, id } from "@7book/contracts";
 import { photoSearch } from "@7book/contracts/photo-search";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { readPhotoSearch } from "@7book/domain/photo-search";
+import { gallerySelectionMembership } from "@7book/domain/gallery-selection";
 
 export async function POST(request: Request) {
   const headers = { "cache-control": "private, no-store" };
@@ -27,7 +28,11 @@ export async function POST(request: Request) {
     if (!input.success || input.data.visual && !input.data.text) {
       return Response.json({ message: "Check the photo search and try again." }, { status: 400, headers });
     }
-    return Response.json(await readPhotoSearch(user.id, input.data, request.signal), { headers });
+    const result = await readPhotoSearch(user.id, input.data, request.signal);
+    const selection = id.safeParse(parsed && typeof parsed === "object" && "selection" in parsed ? parsed.selection : undefined);
+    if (selection.success && result.gallery) return Response.json({ ...result, selected: await gallerySelectionMembership(user.id, selection.data,
+      input.data.project, Boolean(input.data.reuse), result.gallery.photos.map(({ id }) => id)) }, { headers });
+    return Response.json(result, { headers });
   } catch (error) {
     if (error instanceof BookError) return Response.json({ message: error.message }, { status: error.status, headers });
     throw error;

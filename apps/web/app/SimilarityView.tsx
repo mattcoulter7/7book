@@ -243,10 +243,11 @@ function PhotoMap({ plot, photos, inBook, openPhoto, onFilter }: {
   </>;
 }
 
-export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFilter, areaFiltered = false }: {
+export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFilter, areaFiltered = false, project, scopeQuery }: {
   assets: string[]; photos?: PhotoAttributes[]; inBook?: boolean; areaFiltered?: boolean; openPhoto: OpenPhoto; onFilter?: FilterPhotos;
+  project?: string; scopeQuery?: Record<string, unknown>;
 }) {
-  const key = [...assets].sort().join(",");
+  const key = scopeQuery ? JSON.stringify(scopeQuery) : [...assets].sort().join(",");
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -262,7 +263,7 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
       if (!document.hidden) {
         try {
           const response = await fetch("/api/photos/similarity", { method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ assets: key.split(",") }), signal: stop.signal });
+            body: JSON.stringify(scopeQuery ? { scope: scopeQuery } : { assets: key.split(","), project }), signal: stop.signal });
           if (!response.ok) throw new Error();
           const signature = await response.text();
           const data = JSON.parse(signature) as Plot;
@@ -278,7 +279,7 @@ export function SimilarityView({ assets, photos, inBook = false, openPhoto, onFi
     setFailed(false);
     void update();
     return () => { stop.abort(); window.clearTimeout(timer); };
-  }, [key, open]);
+  }, [key, open, project]);
 
   if (!assets.length && !areaFiltered) return null;
   return <div className="similarity-view">

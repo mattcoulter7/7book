@@ -10,8 +10,8 @@ import { SignOut } from "./SignOut";
 import type { readActivity } from "@7book/domain/activity";
 
 type Item = Awaited<ReturnType<typeof readActivity>>[number];
-export function AppShell({ name, avatar, external, hosted, version, children }: {
-  name: string; avatar?: number; external: boolean; hosted: boolean; version: string; children: ReactNode;
+export function AppShell({ name, avatar, external, hosted, version, modern, children }: {
+  name: string; avatar?: number; external: boolean; hosted: boolean; version: string; modern?: boolean; children: ReactNode;
 }) {
   const pathname = usePathname();
   const project = /^\/projects\/([a-f0-9-]{36})$/iu.exec(pathname)?.[1];
@@ -145,17 +145,10 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
         <Link href="/" aria-current={pathname === "/" ? "page" : undefined}><BookOpen size={18} /> My books</Link>
         <Link href="/photos" aria-current={pathname === "/photos" ? "page" : undefined}><Images size={18} /> All photos</Link>
         <Link href="/places" aria-current={pathname === "/places" ? "page" : undefined}><MapPin size={18} /> Your places</Link>
-        <Link href="/reports" aria-current={pathname === "/reports" ? "page" : undefined}><ChartNoAxesColumn size={18} /> Reports</Link>
-        {hosted && <>
-          <Link href="/archive" aria-current={pathname === "/archive" ? "page" : undefined}><Archive size={18} /> Archive</Link>
-          <Link href="/notifications" aria-current={pathname === "/notifications" ? "page" : undefined}><Bell size={18} /> Notifications</Link>
-          <Link href="/help" aria-current={pathname === "/help" ? "page" : undefined}><CircleHelp size={18} /> Help</Link>
-        </>}
-        {project && <div className="rail-book">
-          <small>Current book</small>
-          <Link href={pathname + "?view=memories"} scroll={false}><PanelTop size={17} /> Memories</Link>
-          <Link href={pathname + "?view=book"}><BookOpen size={17} /> Book preview</Link>
-        </div>}
+        {!modern && <><Link href="/reports"><ChartNoAxesColumn size={18} /> Reports</Link>
+          {hosted && <><Link href="/archive"><Archive size={18} /> Archive</Link><Link href="/notifications"><Bell size={18} /> Notifications</Link><Link href="/help"><CircleHelp size={18} /> Help</Link></>}
+          {project && <div className="rail-book"><small>Current book</small><Link href={pathname + "?view=memories"} scroll={false}><PanelTop size={17} /> Memories</Link>
+            <Link href={pathname + "?view=book"}><BookOpen size={17} /> Book preview</Link></div>}</>}
       </nav>
       <div ref={profileMenu} className="rail-profile" onBlur={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProfile(false);
@@ -173,6 +166,10 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
         {profile && <div className="profile-menu" id="profile-menu">
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
+          {modern && <><Link onClick={() => setProfile(false)} href="/reports">Reports</Link>
+            <Link onClick={() => setProfile(false)} href="/archive">Archived books</Link>
+            {hosted && <Link onClick={() => setProfile(false)} href="/notifications">Notifications</Link>}
+            {hosted && <Link onClick={() => setProfile(false)} href="/help">Help</Link>}</>}
           <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
           <Link onClick={() => setProfile(false)} href="/how-it-works">How it works</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
@@ -186,7 +183,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
         </div>}
       </div>
     </header>
-    {(open || showActivity) && <div ref={dock} className="activity-dock"><button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
+    {(modern || open || showActivity) && <div ref={dock} className="activity-dock"><button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
       aria-controls={open ? "activity-overlay" : undefined} onClick={(event) => open ? closeActivity() : openActivity(event.currentTarget)}>
       <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " in progress or waiting"}>{active}</span>}
     </button></div>}
@@ -196,7 +193,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
       <div className="activity-content">
         {external && <p>Photo processing may send photos to an external service.</p>}
         {actionStatus && <p role="status">{actionStatus}</p>}
-        <ActivityList items={shown} uploads={uploads} canceling={canceling} cancel={cancel} close={closeActivity} />
+        <ActivityList items={shown} uploads={uploads} canceling={canceling} cancel={cancel} close={closeActivity} modern={modern} />
         {shown.some(isComplete) && <button className="quiet" onClick={dismiss}>Clear completed</button>}
       </div>
     </aside>}

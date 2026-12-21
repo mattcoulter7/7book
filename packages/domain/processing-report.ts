@@ -6,6 +6,22 @@ type Spend = { currency: string; cost: number };
 export const reportingPeriods = ["today", "week", "month", "year", "all", "custom"] as const;
 export type ReportingPeriod = typeof reportingPeriods[number];
 
+export async function reportBounds(period: ReportingPeriod, timezone: string, from?: string, through?: string) {
+  const { rows: [range] } = await pool.query<{ first: Date | null; last: Date | null }>(`WITH local AS (SELECT (now() AT TIME ZONE $2)::date AS today), dates AS (
+    SELECT CASE $1 WHEN 'today' THEN today WHEN 'week' THEN date_trunc('week',today)::date WHEN 'month' THEN date_trunc('month',today)::date
+      WHEN 'year' THEN date_trunc('year',today)::date WHEN 'custom' THEN $3::date END AS first,
+      CASE WHEN $1='custom' THEN $4::date WHEN $1<>'all' THEN today END AS last FROM local)
+    SELECT first::timestamp AT TIME ZONE $2 AS first,(last+1)::timestamp AT TIME ZONE $2 AS last FROM dates`, [period, timezone, from ?? null, through ?? null]);
+  return range;
+}
+
+export async function readDownloadReport(owner: string, range: { first: Date | null; last: Date | null }, offset = 0, limit = 26) {
+  return (await pool.query<{ id: string; project: string; title: string; created_at: Date; expires_at: Date; state: string; size: string; pages: number | null; revision: number; pageImages: boolean | null }>(`SELECT e.id,e.project,s.scene->>'title' AS title,e.created_at,e.expires_at,e.state,
+    s.scene->>'format' AS size,(e.artifact->>'pages')::int AS pages,(e.artifact->>'pageImages')::boolean AS "pageImages",s.revision FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot AND s.owner=e.owner
+    WHERE e.owner=$1 AND ($2::timestamptz IS NULL OR e.created_at>=$2) AND ($3::timestamptz IS NULL OR e.created_at<$3)
+    ORDER BY e.created_at DESC,e.id OFFSET $4 LIMIT $5`, [owner, range.first, range.last, offset, limit])).rows;
+}
+
 export async function readProcessingReport(owner: string, period: ReportingPeriod, timezone: string, from?: string, through?: string) {
   const { rows } = await pool.query<{ day: string; photos: number; runs: number; unpriced: number; credits: number;
     input: number; output: number; elapsed: number; spend: (Spend & { actual: boolean })[] }>(`

@@ -38,6 +38,11 @@ function uploadServer() {
       const scope = upload.metadata?.contextScope === "undefined" ? undefined : upload.metadata?.contextScope;
       const targetValue = upload.metadata?.contextTarget === "undefined" ? undefined : upload.metadata?.contextTarget;
       const target = targetValue ? id.safeParse(targetValue) : null;
+      const intentValue = upload.metadata?.bookIntent === "undefined" ? undefined : upload.metadata?.bookIntent;
+      const intent = intentValue ? id.parse(intentValue) : undefined;
+      const expectedValue = upload.metadata?.expectedFiles;
+      const expectedFiles = expectedValue && expectedValue !== "undefined" ? Number(expectedValue) : undefined;
+      if (expectedFiles !== undefined && (!Number.isInteger(expectedFiles) || expectedFiles < 1 || expectedFiles > 50000)) throw new BookError("INVALID_UPLOAD", "Choose a smaller group of files.", 400);
       if (scope && !["book", "batch", "library"].includes(scope) || target && !target.success) throw new BookError("CONTEXT_SCOPE", "Choose where to use your context files.", 400);
       const context = scope === "book" || scope === "batch" || scope === "library" ? { scope: scope as ContextScope, target: target?.success ? target.data : null, activity: upload.metadata?.contextActivity === "1" } : undefined;
       const product = context && standaloneContextProduct(name);
@@ -47,7 +52,7 @@ function uploadServer() {
       const limit = product ? product === "timeline" ? maxContextBytes : maxSmallContextBytes : maxPhotoBytes;
       if (!isPhotoArchive(name) && upload.size > limit) throw new BookError("PHOTO_TOO_LARGE", product ? "This context file is too large." : "Photos can be up to 100 MiB.", 413);
       await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size,
-        relative: upload.metadata?.relativePath ?? undefined, device: true, context });
+        relative: upload.metadata?.relativePath ?? undefined, device: true, context, bookIntent: intent, expectedFiles });
       return { metadata: { name } };
     },
     async onUploadFinish(_request, upload) {

@@ -3,14 +3,14 @@ import { randomUUID, createHash } from "node:crypto";
 import { pool, transaction } from "@7book/db";
 import { archiveProject, createProject } from "@7book/domain/projects";
 import { requirePlacementVersion } from "@7book/domain/photo-placement";
-import { correctPhotos } from "@7book/domain/account-gallery";
+import { correctPhotos, readAccountGallery } from "@7book/domain/account-gallery";
 import { changePhotoPlacement, canonicalPlace } from "@7book/domain/photo-placement";
 import { readBoard, editBoard } from "@7book/domain/board";
 import { readBook, editBook } from "@7book/domain/books";
-import { editMemory, readMemory } from "@7book/domain/memories";
+import { editMemory, readMemory, substituteStandout } from "@7book/domain/memories";
 import { auditPlaceDayMemories, syncPlaceDayMemories } from "@7book/domain/place-day";
 import { queueGrouping, groupPhoto } from "@7book/domain/memory-grouping";
-import { editLibrary } from "@7book/domain/library";
+import { editLibrary, undoBookRemoval } from "@7book/domain/library";
 import { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { execFile } from "node:child_process";
@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { storagePath } from "@7book/storage";
+import { createGallerySelection, toggleGalleryDays, narrowGallerySelection, applyGallerySelection } from "@7book/domain/gallery-selection";
 
 async function run() {
   const render = process.argv.includes("--render");
@@ -95,6 +96,19 @@ async function run() {
     await syncPlaceDayMemories(tx, other, [captures[0].id]);
     assert.deepEqual(await auditPlaceDayMemories(tx, other), []);
   });
+  // Expanding or narrowing a prior selection may not silently refresh the
+  // placement version of a photo that was corrected in another session.
+  const selectedAsset = captures[0].id;
+  const selectedPhoto = (await readAccountGallery(owner, other, false, [selectedAsset])).photos[0];
+  const selectionScope = { project: other, filter: "all" as const, day: "" as const, membership: "" as const };
+  const earlierSelection = await createGallerySelection(owner, { ...selectionScope, only: [selectedAsset, captures[1].id] }, new AbortController().signal);
+  const laterCorrection = await changePhotoPlacement(owner, other, { op: "clearPlace", assets: [selectedAsset], request: randomUUID() });
+  await assert.rejects(toggleGalleryDays(owner, { ...selectionScope, groupDays: [selectedPhoto.day], current: [selectedAsset],
+    currentVersions: { [selectedAsset]: selectedPhoto.placementRevision ?? null } }, new AbortController().signal), { code: "PLACEMENT_CHANGED" });
+  const narrowed = await narrowGallerySelection(owner, { token: earlierSelection.token, except: [], project: other, keep: [selectedAsset] });
+  await assert.rejects(applyGallerySelection(owner, { op: "snapshotPlacement", token: narrowed.token, except: [], target: other,
+    placement: { op: "setPlace", place: places.museum, request: randomUUID() } }), { code: "PLACEMENT_CHANGED" });
+  await changePhotoPlacement(owner, other, { op: "undoPlacement", change: laterCorrection.change, request: randomUUID() });
   const cafe = board.memories.find((card) => card.location === "Café")!;
   const sunday = board.memories.find((card) => card.day === "2025-02-02")!;
   const walking = board.tray.map(({ id }) => id);
@@ -117,9 +131,51 @@ async function run() {
   assert.equal(book.blocked, false);
   assert.equal(new Set(book.scene.pages.filter((page) => page.memory && page.frames.length).map((page) => page.memory)).size, 4);
   assert.ok(book.scene.pages.every((page) => page.frames.every((frame) => !walking.includes(frame.asset))));
-  const exportId = await editBook(owner, project, { op: "export", revision: book.book.revision, request: randomUUID(), expectedCover: book.cover?.id ?? null,
-    expectedPreview: book.previewHash, manualReview: true, acceptResolution: true });
+  const collage = book.scene.pages.find((page) => page.memory && page.frames.length > 1)!;
+  assert.ok(collage, "The 39-photo fixture must produce a real collage");
+  const memoryId = collage.memory!;
+  const originalPicks = (await readMemory(owner, project, memoryId))!;
+  const [left, right] = collage.frames.map(({ asset }) => asset);
+  const ordered = await editMemory(owner, project, memoryId, { op: "frameSwitch", asset: left, other: right, revision: originalPicks.memory.revision,
+    page: collage.number, bookRevision: book.book.revision });
+  const switched = (await readMemory(owner, project, memoryId))!;
+  assert.equal(switched.memory.automatic_picks, originalPicks.memory.automatic_picks);
+  assert.deepEqual(new Set(switched.picks.map(({ asset }) => asset)), new Set(originalPicks.picks.map(({ asset }) => asset)));
+  assert.equal(switched.picks.findIndex(({ asset }) => asset === left), originalPicks.picks.findIndex(({ asset }) => asset === right));
+  assert.deepEqual(switched.photos.map(({ id, focal_x, focal_y }) => ({ id, focal_x, focal_y })), originalPicks.photos.map(({ id, focal_x, focal_y }) => ({ id, focal_x, focal_y })));
+  const changedBook = (await readBook(owner, project))!;
+  await editBook(owner, project, { op: "size", revision: changedBook.book.revision, size: "21x21" });
+  await assert.rejects(editMemory(owner, project, memoryId, { op: "frameSwitch", asset: left, other: right, revision: switched.memory.revision,
+    page: collage.number, bookRevision: changedBook.book.revision }), { code: "PREVIEW_CHANGED" });
+  await editBoard(owner, project, { op: "undo", change: ordered.change! });
+  assert.deepEqual((await readMemory(owner, project, memoryId))!.picks, originalPicks.picks);
+  let currentBook = (await readBook(owner, project))!;
+  await editBook(owner, project, { op: "size", revision: currentBook.book.revision, size: book.book.size });
+  const available = originalPicks.photos.find((photo) => !photo.excluded && !originalPicks.picks.some(({ asset }) => asset === photo.id) &&
+    !originalPicks.photos.some((other) => other.id !== left && other.stack === photo.stack && originalPicks.picks.some(({ asset }) => asset === other.id)));
+  if (available) {
+    const prior = (await readMemory(owner, project, memoryId))!;
+    const proof = (await readBook(owner, project))!;
+    const page = proof.scene.pages.find((page) => page.memory === memoryId && page.frames.some((frame) => frame.asset === left))!.number;
+    const swapped = await editMemory(owner, project, memoryId, { op: "frameSwap", asset: available.id, replace: left, revision: prior.memory.revision,
+      page, bookRevision: proof.book.revision });
+    const result = (await readMemory(owner, project, memoryId))!;
+    assert.equal(result.memory.automatic_picks, prior.memory.automatic_picks);
+    assert.ok(result.picks.some(({ asset, pinned }) => asset === available.id && pinned));
+    assert.ok(result.photos.find(({ id }) => id === left)?.excluded);
+    await editBoard(owner, project, { op: "undo", change: swapped.change! });
+    assert.deepEqual((await readMemory(owner, project, memoryId))!.picks, prior.picks);
+  }
+  const outside = (await readBoard(owner, project)).memories.find((memory) => memory.id !== memoryId && memory.photos.some((photo) => photo.position === null))!.photos.find((photo) => photo.position === null)!;
+  currentBook = (await readBook(owner, project))!;
+  await assert.rejects(substituteStandout(owner, project, { revision: currentBook.book.revision, asset: outside.id, memory: memoryId, replace: left }), { code: "PLACE_DAY_MISMATCH" });
+  await assert.rejects(editBook(owner, project, { op: "export", revision: currentBook.book.revision, request: randomUUID(), expectedCover: currentBook.cover?.id ?? null,
+    manualReview: true, acceptResolution: true }), { code: "PREVIEW_CHANGED" });
+  const exportInput = { op: "export" as const, revision: currentBook.book.revision, request: randomUUID(), expectedCover: currentBook.cover?.id ?? null,
+    expectedPreview: currentBook.previewHash, manualReview: true, acceptResolution: true };
+  const exportId = await editBook(owner, project, exportInput);
   assert.ok(exportId);
+  assert.equal(await editBook(owner, project, { ...exportInput, request: randomUUID() }), exportId);
   const snapshot = (await pool.query("SELECT s.scene FROM book_snapshot s JOIN export_job e ON e.snapshot=s.id WHERE e.id=$1", [exportId])).rows[0];
   await editBoard(owner, project, { op: "undo", change: movedDay.change });
   assert.equal((await readBoard(owner, project)).memories.length, 3);
@@ -167,16 +223,24 @@ async function run() {
   assert.deepEqual(impact.books.map(({ pipelineVersion, empty }) => ({ pipelineVersion, empty })), [
     { pipelineVersion: 2, empty: [otherSunday.title] },
   ]);
-  await editLibrary(owner, other, { op: "remove", assets: sundayAssets });
+  await assert.rejects(editLibrary(owner, other, { op: "remove", assets: sundayAssets }), { code: "REMOVAL_CHANGED" });
+  await editLibrary(owner, other, { op: "remove", assets: sundayAssets, impactKey: impact.key });
   assert.ok(!(await readBoard(owner, other)).memories.some(({ id }) => id === otherSunday.id));
   assert.equal((await pool.query("SELECT id FROM memory WHERE id=$1", [otherSunday.id])).rowCount, 1);
   assert.equal((await pool.query("SELECT id FROM asset WHERE id=ANY($1::uuid[]) AND deleted_at IS NULL", [sundayAssets])).rowCount, sundayAssets.length);
   await editLibrary(owner, other, { op: "attach", assets: sundayAssets });
   const reattached = await readBoard(owner, other);
   assert.equal(reattached.memories.find(({ id }) => id === otherSunday.id)?.photos.length, sundayAssets.length);
-  const otherCafe = reattached.memories.find((card) => card.location === "Café")!;
-  const otherMuseum = reattached.memories.find((card) => card.location === "Museum" && card.day === "2025-02-01")!;
-  const mixedDayMove = await editBoard(owner, other, { op: "move", revision: reattached.revision, request: randomUUID(),
+  const freshImpact = await photoRemovalImpact(owner, sundayAssets, other);
+  const removed = await editLibrary(owner, other, { op: "remove", assets: sundayAssets, impactKey: freshImpact.key });
+  assert.ok(removed && typeof removed === "object" && removed.change);
+  await pool.query("UPDATE project SET revision=revision+1 WHERE id=$1", [other]);
+  await undoBookRemoval(owner, other, removed.change);
+  assert.equal((await readBoard(owner, other)).memories.find(({ id }) => id === otherSunday.id)?.photos.length, sundayAssets.length);
+  const afterRestore = await readBoard(owner, other);
+  const otherCafe = afterRestore.memories.find((card) => card.location === "Café")!;
+  const otherMuseum = afterRestore.memories.find((card) => card.location === "Museum" && card.day === "2025-02-01")!;
+  const mixedDayMove = await editBoard(owner, other, { op: "move", revision: afterRestore.revision, request: randomUUID(),
     assets: [otherMuseum.photos[0].id, sundayAssets[0]], target: { kind: "memory", memory: otherCafe.id } }) as { change: string };
   const mixedDay = await readBoard(owner, other);
   assert.ok(mixedDay.memories.find((card) => card.location === "Café" && card.day === "2025-02-01")?.photos.some(({ id }) => id === otherMuseum.photos[0].id));

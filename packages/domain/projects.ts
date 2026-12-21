@@ -1,4 +1,4 @@
-import { BookError, profileInput, projectInput } from "@7book/contracts";
+import { BookError, bookTitle, profileInput, projectInput } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
 import { hosted, recordAccountActivity, takeHostedUsage } from "./credits";
 import { notify } from "./notifications";
@@ -7,10 +7,12 @@ import { newBookPipelineVersion } from "./photo-placement";
 import { syncPlaceDayMemories } from "./place-day";
 import { cancelBookPlaceWork, schedulePlaceEvidence, scheduleRestoredBookEvidence } from "./place-work";
 import type { Tx } from "@7book/db";
+import { lockProject } from "./memories";
+import { attachLibraryPhotos } from "./library";
 
-type Project = { id: string; title: string; timezone: string; memories: number; photos: number; placed: number; revision: number; processing: number; pipeline_version: number; conversion_draft: boolean };
+type Project = { id: string; title: string; timezone: string; memories: number; photos: number; placed: number; revision: number; processing: number; pipeline_version: number; conversion_draft: boolean; created_at: Date };
 
-const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,p.pipeline_version,p.conversion_draft,
+const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,p.pipeline_version,p.conversion_draft,p.created_at,
   (SELECT count(*)::int FROM project_asset pa JOIN asset a ON a.id=pa.asset WHERE pa.project=p.id AND pa.included AND
     a.deleted_at IS NULL AND (a.state='queued' OR EXISTS(SELECT 1 FROM processing_task t WHERE t.kind IN ('vision','embedding','orientation') AND
       t.payload->>'asset'=a.id::text AND t.state IN ('pending','running')) OR p.pipeline_version=2 AND EXISTS(
@@ -26,7 +28,19 @@ const selectProject = `SELECT p.id,p.title,p.timezone,p.revision,p.pipeline_vers
   FROM project p WHERE p.owner=$1`;
 
 export async function listProjects(owner: string) {
-  return (await pool.query<Project>(selectProject + " AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL ORDER BY p.updated_at DESC,p.id", [owner])).rows;
+  return (await pool.query<Project>(selectProject + ` AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL
+    ORDER BY CASE WHEN p.pipeline_version=2 THEN coalesce(p.last_opened_at,p.created_at) ELSE p.updated_at END DESC,p.id`, [owner])).rows;
+}
+
+export async function recordBookOpened(owner: string, project: string) {
+  await pool.query(`UPDATE project SET last_opened_at=now() WHERE id=$1 AND owner=$2 AND pipeline_version=2
+    AND archived_at IS NULL AND NOT library_import AND (last_opened_at IS NULL OR last_opened_at<now()-interval '1 minute')`, [project, owner]);
+}
+
+export async function pendingBookIntents(owner: string) {
+  return (await pool.query<{ request: string; created_at: Date }>(`SELECT i.request_key AS request,i.created_at FROM book_import_intent i
+    WHERE i.owner=$1 AND i.project IS NULL AND NOT i.completed AND EXISTS(SELECT 1 FROM import_batch b
+      WHERE b.owner=i.owner AND b.book_intent=i.request_key AND b.canceled_at IS NULL) ORDER BY i.created_at DESC LIMIT 5`, [owner])).rows;
 }
 
 export async function getProject(owner: string, id: string) {
@@ -34,6 +48,9 @@ export async function getProject(owner: string, id: string) {
 }
 
 export async function renameBook(owner: string, project: string, previous: string, title: string) {
+  const valid = bookTitle.safeParse(title);
+  if (!valid.success) throw new BookError("TITLE_TOO_LONG", valid.error.issues[0].message);
+  title = valid.data;
   return transaction(async (tx) => {
     const { rows: [book] } = await tx.query<{ title: string; revision: number }>(`SELECT title,revision FROM project
       WHERE id=$1 AND owner=$2 AND NOT library_import AND archived_at IS NULL FOR UPDATE`, [project, owner]);
@@ -109,15 +126,22 @@ export async function saveProfile(owner: string, input: unknown) {
 }
 export async function createProject(owner: string, input: unknown) {
   const { title, requestKey, batches } = projectInput.extend({ batches: z.array(z.uuid()).min(1).max(100).optional() }).parse(input);
-  if (Array.from(title).length > 200) throw new BookError("TITLE_TOO_LONG", "Choose a shorter book title.");
-  return transaction(async (tx) => {
+  return transaction((tx) => createProjectInTransaction(tx, owner, { title, requestKey, batches }));
+}
+
+export async function createBookFromPhotos(owner: string, assets: string[], requestKey: string) {
+  if (!assets.length) throw new BookError("PHOTO_NOT_FOUND", "Choose photos for your new book.");
+  return transaction((tx) => createProjectInTransaction(tx, owner, { title: "My photo book", requestKey, assets: [...new Set(assets)].sort() }));
+}
+
+async function createProjectInTransaction(tx: Tx, owner: string, { title, requestKey, batches, assets }: { title: string; requestKey?: string; batches?: string[]; assets?: string[] }) {
     if (requestKey) {
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`project:create:${owner}:${requestKey}`]);
-      const { rows: [record] } = await tx.query<{ result: { id: string; title: string; batches?: string[] } }>(
+      const { rows: [record] } = await tx.query<{ result: { id: string; title: string; batches?: string[]; assets?: string[] } }>(
         "SELECT result FROM idempotency WHERE owner=$1 AND scope='project:create' AND key=$2", [owner, requestKey],
       );
       if (record) {
-        if (record.result.title !== title || JSON.stringify(record.result.batches ?? []) !== JSON.stringify(batches ?? [])) throw new BookError("PROJECT_REQUEST_CONFLICT", "Use a new request to make another book.", 409);
+        if (record.result.title !== title || JSON.stringify(record.result.batches ?? []) !== JSON.stringify(batches ?? []) || JSON.stringify(record.result.assets ?? []) !== JSON.stringify(assets ?? [])) throw new BookError("PROJECT_REQUEST_CONFLICT", "Use a new request to make another book.", 409);
         return record.result.id;
       }
     }
@@ -126,20 +150,71 @@ export async function createProject(owner: string, input: unknown) {
       await tx.query("UPDATE billing_account SET last_active_at=now() WHERE owner=$1 AND last_active_at<now()-interval '1 hour'", [owner]);
     }
     const version = await newBookPipelineVersion(tx, owner);
-    if (batches && version !== 2) throw new BookError("BOOK_VERSION", "Batch books are unavailable for this account.", 409);
+    if ((batches || assets) && version !== 2) throw new BookError("BOOK_VERSION", "Automatic books are unavailable for this account.", 409);
+    let displayTitle = title;
+    if (title === "My photo book" && (batches || assets)) {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`project:default-title:${owner}`]);
+      const { rows } = await tx.query<{ title: string }>("SELECT title FROM project WHERE owner=$1 AND NOT library_import AND title LIKE 'My photo book%'", [owner]);
+      const used = new Set(rows.map((row) => row.title));
+      for (let number = 2; used.has(displayTitle); number++) displayTitle = `${title} ${number}`;
+    }
     const { rows: [project] } = await tx.query<{ id: string }>(
       `INSERT INTO project(owner,title,pipeline_version)
-       SELECT id,$2,$3 FROM app_profile WHERE id=$1 AND enabled AND onboarded RETURNING id`, [owner, title, version],
+       SELECT id,$2,$3 FROM app_profile WHERE id=$1 AND enabled AND onboarded RETURNING id`, [owner, displayTitle, version],
     );
     if (!project) throw new BookError("PROFILE_REQUIRED", "Finish setting up your account first.", 403);
     if (batches) for (const batch of [...new Set(batches)].sort()) await attachSourceBatch(tx, owner, project.id, batch);
+    if (assets) await attachLibraryPhotos(tx, owner, project.id, assets, await lockProject(tx, owner, project.id), false);
     if (hosted) await notify(tx, owner, "book_created", "book-created:" + project.id);
     if (requestKey) {
       await tx.query("INSERT INTO idempotency(owner,scope,key,result) VALUES ($1,'project:create',$2,$3)",
-        [owner, requestKey, { id: project.id, title, batches }]);
+        [owner, requestKey, { id: project.id, title, batches, assets }]);
     }
     return project.id;
-  });
+}
+
+export async function registerBookIntent(tx: Tx, owner: string, library: string, request: string) {
+  const valid = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND library_import AND archived_at IS NULL", [library, owner]);
+  if (!valid.rowCount || await newBookPipelineVersion(tx, owner) !== 2) throw new BookError("BOOK_VERSION", "Choose photos in your library to start a new book.", 409);
+  await tx.query(`INSERT INTO book_import_intent(owner,request_key,library_project) VALUES($1,$2,$3)
+    ON CONFLICT(owner,request_key) DO NOTHING`, [owner, request, library]);
+  if (!(await tx.query("SELECT 1 FROM book_import_intent WHERE owner=$1 AND request_key=$2 AND library_project=$3 AND (NOT completed OR project IS NOT NULL)", [owner, request, library])).rowCount)
+    throw new BookError("PROJECT_REQUEST_CONFLICT", "Start a new book from My books.", 409);
+}
+
+/** Reconcile only recognised originals, after preparation and any required approval. */
+export async function reconcileBookImportIntents() {
+  let target: { owner: string; request_key: string } | undefined;
+  try {
+    return await transaction(async (tx) => {
+      const { rows: [intent] } = await tx.query<{ owner: string; request_key: string; project: string | null }>(`SELECT i.owner,i.request_key,i.project FROM book_import_intent i
+        JOIN app_profile a ON a.id=i.owner AND a.enabled AND a.onboarded
+        WHERE i.retry_at<=now() AND (NOT i.completed OR EXISTS(SELECT 1 FROM project p WHERE p.id=i.project AND p.owner=i.owner AND p.archived_at IS NULL))
+        AND EXISTS(SELECT 1 FROM import_batch b JOIN imported_photo_name n ON n.batch=b.id JOIN asset photo ON photo.id=n.asset AND photo.owner=b.owner
+          WHERE b.owner=i.owner AND b.book_intent=i.request_key AND b.canceled_at IS NULL AND photo.state='ready' AND photo.deleted_at IS NULL
+          AND photo.processing_canceled_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=i.project AND s.batch=b.id))
+        ORDER BY i.created_at,i.request_key LIMIT 1 FOR UPDATE OF i SKIP LOCKED`);
+      if (!intent) return false;
+      target = intent;
+      const { rows: batches } = await tx.query<{ id: string }>(`SELECT b.id FROM import_batch b WHERE b.owner=$1 AND b.book_intent=$2 AND b.canceled_at IS NULL
+        AND EXISTS(SELECT 1 FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=b.owner WHERE n.batch=b.id AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL)
+        AND NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$3 AND s.batch=b.id) ORDER BY b.id LIMIT 100`, [intent.owner, intent.request_key, intent.project]);
+      if (!batches.length) return false;
+      if (intent.project) {
+        const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [intent.project, intent.owner]);
+        if (!locked.rowCount) return false;
+        for (const batch of batches) await attachSourceBatch(tx, intent.owner, intent.project, batch.id);
+      } else {
+        const project = await createProjectInTransaction(tx, intent.owner, { title: "My photo book", requestKey: intent.request_key, batches: batches.map(({ id }) => id) });
+        await tx.query("UPDATE book_import_intent SET project=$3,completed=true,issue=NULL WHERE owner=$1 AND request_key=$2", [intent.owner, intent.request_key, project]);
+      }
+      return true;
+    });
+  } catch (error) {
+    if (target) await pool.query("UPDATE book_import_intent SET retry_at=now()+interval '1 minute',issue=$3 WHERE owner=$1 AND request_key=$2",
+      [target.owner, target.request_key, error instanceof BookError ? error.message : "Your photos are saved. Book preparation will retry."]);
+    throw error;
+  }
 }
 
 export async function attachSourceBatch(tx: Tx, owner: string, project: string, batch: string) {

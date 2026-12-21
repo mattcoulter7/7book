@@ -5,20 +5,21 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium, type Page } from "playwright";
 import { authenticate, origin } from "./wave31-fixture";
 import { pool, transaction } from "@7book/db";
-import { lock } from "@7book/ai";
+import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
-import { createProject } from "@7book/domain/projects";
+import { createProject, getProject } from "@7book/domain/projects";
 import { readBoard } from "@7book/domain/board";
 import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { schedulePlaceEvidence } from "@7book/domain/place-work";
-import { readPlaceQuestions } from "@7book/domain/place-questions";
+import { readPlaceQuestions, readProofOpportunity } from "@7book/domain/place-questions";
+import { changePhotoPlacement } from "@7book/domain/photo-placement";
 
 const evidence = ".local/v2-browser-evidence";
 async function open(page: Page, url: string) {
   await Promise.all([
     page.waitForResponse((response) => response.url().includes("/api/activity?snapshot=1") && response.ok(), { timeout: 60_000 }),
     ...(url === "/photos" ? [page.waitForResponse((response) => response.url().includes("/api/photo-search") && response.ok(), { timeout: 60_000 })] : []),
-    page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 }),
+    page.goto(url, { waitUntil: "load", timeout: 60_000 }),
   ]);
   if (url === "/photos") {
     await page.evaluate(() => document.fonts.ready);
@@ -42,6 +43,7 @@ async function main() {
   await mkdir(evidence, { recursive: true });
   const targetTitle = "Batch target " + randomUUID().slice(0, 5);
   const target = await createProject(owner, { title: targetTitle });
+  const modern = process.env.SEVEN_V22_UX !== "0";
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: "reduce" });
@@ -57,7 +59,8 @@ async function main() {
     await make.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${evidence}/batch-actions-390.png` });
     await make.tap();
-    await page.waitForURL(/\/projects\/[a-f0-9-]+\?view=memories/u);
+    await page.waitForURL(modern ? /\/projects\/[a-f0-9-]+(?:\?view=book)?$/u : /\/projects\/[a-f0-9-]+\?view=memories/u);
+    if (modern) await page.locator("#book-pages").waitFor();
     const created = new URL(page.url()).pathname.split("/").at(-1)!;
     const initial = await readBoard(owner, created);
     assert.equal(initial.memories.length, 2);
@@ -65,9 +68,16 @@ async function main() {
     assert.equal((await pool.query("SELECT count(*)::int FROM project_source_batch WHERE project=$1 AND batch=$2", [created, batch])).rows[0].count, 1);
     await open(page, "/photos");
     const add = page.getByRole("button", { name: "Add batch to book", exact: true }).first();
-    await add.scrollIntoViewIfNeeded();
+    await add.evaluate((button) => button.scrollIntoView({ block: "center", behavior: "instant" }));
     await add.tap();
-    await page.getByRole("button", { name: targetTitle, exact: true }).waitFor();
+    try {
+      await page.waitForFunction(() => !!document.querySelector('.batch-book-actions button[aria-expanded="true"]'));
+      await page.getByRole("button", { name: targetTitle, exact: true }).waitFor();
+    } catch (error) {
+      await page.screenshot({ path: `${evidence}/batch-book-chooser-failure-390.png` });
+      console.log(await page.locator(".batch-book-actions").first().innerText());
+      throw error;
+    }
     await page.screenshot({ path: `${evidence}/batch-book-chooser-390.png` });
     await page.getByRole("button", { name: targetTitle, exact: true }).tap();
     await page.getByText(`Batch added to ${targetTitle}.`, { exact: true }).waitFor();
@@ -118,16 +128,34 @@ async function main() {
     // Add a deterministic sign observation to the unknown upload. The actual
     // background resolver produces the grouped exception, with no paid calls.
     const walk = assets[2] as string;
+    // A suggestion for an already printed Museum day is intentionally hidden
+    // in v2.2. Put this unplaced test photo on an independently missing day.
+    if (modern) await changePhotoPlacement(owner, null, { op: "correctCapture", request: randomUUID(), assets: [walk], day: "2025-02-04" });
     await transaction(async (tx) => {
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
         SELECT asset,$2,$3,checksum,'{"venueText":"Museum"}',0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$4
         ON CONFLICT DO NOTHING`, [walk, rubric, editorialVersion, lock.preprocessingVersion]);
+      if (modern) {
+        // Supply deterministic fixture vectors at the same cache boundary as a
+        // completed comparison. Let the actual worker finish the cached stages.
+        for (const [index, asset] of (assets as string[]).entries()) await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
+          SELECT asset,$2,$3,checksum,$4::vector FROM asset_derivative WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$3
+          ON CONFLICT DO NOTHING`, [asset, embeddingSpace, lock.preprocessingVersion, JSON.stringify(Array.from({ length: 768 }, (_, dimension) => Number(dimension === index)))]);
+        await tx.query(`UPDATE processing_task SET available_at=now(),dispatched_at=NULL WHERE owner=$1 AND state='pending'
+          AND kind IN ('vision','embedding') AND payload->>'asset'=ANY($2::text[])`, [owner, assets]);
+      }
       await schedulePlaceEvidence(tx, owner, [walk]);
     });
     await until(() => readPlaceQuestions(owner, target), (groups) => groups.some(({ assets }) => assets.includes(walk)));
     await open(page, `/projects/${target}?view=memories`);
+    if (modern) {
+      assert.equal(await page.getByRole("region", { name: "Place questions" }).count(), 0);
+      await until(() => readProofOpportunity(owner, target), (opportunity) => !!opportunity?.group.assets.includes(walk));
+      await until(() => getProject(owner, target), (book) => !!book && book.processing === 0);
+      await open(page, `/projects/${target}?view=book`);
+    }
     const tray = page.getByRole("region", { name: "Place questions" });
-    await tray.getByRole("button", { name: /group needs a place/ }).tap();
+    await tray.getByRole("button", { name: modern ? /Add this visit/ : /group needs a place/ }).tap();
     const reference = tray.getByRole("button", { name: "View reference photo" });
     await reference.tap();
     await page.getByRole("button", { name: "Close photo", exact: true }).tap();

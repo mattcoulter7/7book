@@ -28,7 +28,8 @@ export async function makeBook(form: FormData) {
   try {
     id = await createProject(user.id, { title: form.get("title"), requestKey: form.get("requestKey") });
   } catch (error) {
-    if (error instanceof ZodError || error instanceof BookError) redirect("/?project=invalid");
+    if (error instanceof ZodError) redirect("/?project=invalid");
+    if (error instanceof BookError) redirect("/?project=" + encodeURIComponent(error.code));
     throw error;
   }
   redirect("/projects/" + id);

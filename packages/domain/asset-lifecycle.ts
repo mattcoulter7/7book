@@ -3,7 +3,7 @@ import { pool, transaction, type Tx } from "@7book/db";
 import { purgePrivateObject } from "@7book/storage";
 import { hosted, lockBilling, settleCredit } from "./credits";
 import { notify } from "./notifications";
-import { detachBookPhotos } from "./photo-removal";
+import { detachBookPhotos, requireRemovalImpact } from "./photo-removal";
 import { schedulePlaceEvidence } from "./place-work";
 
 const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project
@@ -11,7 +11,7 @@ const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=
   OR EXISTS (SELECT 1 FROM project p WHERE p.cover_asset=a.id)
   OR EXISTS (SELECT 1 FROM snapshot_asset s WHERE s.asset=a.id)`;
 
-export async function trashLibraryPhotos(owner: string, input: string[]) {
+export async function trashLibraryPhotos(owner: string, input: string[], impactKey?: string) {
   const assets = [...new Set(input)].sort();
   return transaction(async (tx) => {
     const { rows: books } = await tx.query<{ id: string }>(`SELECT id FROM project p WHERE owner=$1 AND NOT library_import
@@ -27,6 +27,7 @@ export async function trashLibraryPhotos(owner: string, input: string[]) {
     if (changedBooks.rowCount) {
       throw new BookError("BOOK_CHANGED", "A photo was just added to another book. Review the removal again.", 409);
     }
+    await requireRemovalImpact(tx, owner, assets, undefined, impactKey);
     if (projectIds.length) await detachBookPhotos(tx, projectIds, assets);
     await tx.query("UPDATE asset SET deleted_at=transaction_timestamp() WHERE id=ANY($1::uuid[])", [assets]);
     await schedulePlaceEvidence(tx, owner, assets);

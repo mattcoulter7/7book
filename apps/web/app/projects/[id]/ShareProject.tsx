@@ -77,8 +77,9 @@ export function ShareProject({ project, initial }: { project: string; initial: R
     if (event.key === "Escape" && open) { event.stopPropagation(); close(); }
   }}>
     <button ref={trigger} type="button" className="quiet" aria-expanded={open} aria-controls={open ? panel : undefined}
-      onClick={() => open ? close() : setOpen(true)}><Share2 size={17} aria-hidden="true" /> Share</button>
-    {open && <section id={panel} className="panel project-share-panel" aria-label="Share this book">
+      onClick={() => open ? close() : setOpen(true)}><Share2 size={17} aria-hidden="true" /> Manage access</button>
+    {open && <section id={panel} className="panel project-share-panel" aria-label="Manage book access">
+      <p>Inviting someone gives them access to this book, including photos left out of its pages and photos added later. To send the finished pages, download the PDF in Book.</p>
       <form className="place-combobox share-search" onSubmit={(event) => {
         event.preventDefault();
         if (matches.length) choose(matches[Math.max(highlight, 0)]);
@@ -105,7 +106,8 @@ export function ShareProject({ project, initial }: { project: string; initial: R
             onChange={(event) => setRole(event.target.value === "edit" ? "edit" : "view")}>
             <option value="view">Can view</option><option value="edit">Can edit</option>
           </select>
-          <button type="button" disabled={busy} onClick={() => void send({ op: "grantMatch", query, viewer: person.id, role })}>Share book</button>
+          <p>{person.name} can {role === "edit" ? "view attached photos and edit the book" : "view the book and its attached photos"}.</p>
+          <button type="button" disabled={busy} onClick={() => void send({ op: "grantMatch", query, viewer: person.id, role })}>Invite to book</button>
         </div>)}
       {!!recipients.length && <ul className="activity-list share-recipients">{recipients.map((recipient) => <li key={recipient.id}>
         <span>{recipient.name}</span>

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BookError, id, revision } from "@7book/contracts";
+import { BookError, bookTitle, id, revision } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { bookAction, editBook } from "@7book/domain/books";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
@@ -27,7 +27,7 @@ const operation = z.discriminatedUnion("type", [
   z.object({ type: z.literal("story"), memory: id, input: storyAction }),
   z.object({ type: z.literal("storyBatch"), memories: z.union([z.literal("all"), z.array(id).min(1).max(1000)]) }),
   z.object({ type: z.literal("book"), input: bookAction }),
-  z.object({ type: z.literal("renameBook"), title: z.string().trim().min(1).max(100), previous: z.string().max(400) }),
+  z.object({ type: z.literal("renameBook"), title: bookTitle, previous: z.string().max(400) }),
   z.object({ type: z.literal("library"), input: libraryAction }),
   z.object({ type: z.literal("analysis"), asset: id, mode: z.enum(["retry", "rate"]) }),
   z.object({ type: z.literal("suggestionPreference"), input: suggestionPreference }),

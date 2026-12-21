@@ -49,8 +49,8 @@ function loadDrive() {
   })).catch((error) => { sdk = undefined; throw error; });
 }
 
-export function GoogleDriveImport({ project, config, close, ticket }: {
-  project: string; config: Config; close?: () => void; ticket?: string;
+export function GoogleDriveImport({ project, config, close, ticket, bookIntent, library }: {
+  project: string; config: Config; close?: () => void; ticket?: string; bookIntent?: string; library?: boolean;
 }) {
   const router = useRouter();
   const [ready, setReady] = useState<DriveSdk>();
@@ -82,13 +82,13 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
         }
         if (action !== picker.Action.PICKED || !docs?.length) return;
         void fetch("/api/imports/drive", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ project, token, expiresIn: Number(expiresIn), selection: crypto.randomUUID(),
+          body: JSON.stringify({ project, token, expiresIn: Number(expiresIn), selection: crypto.randomUUID(), bookIntent,
             files: docs.map(({ id, resourceKey, name, sizeBytes }) => ({ id, resourceKey, name, size: sizeBytes })) }) })
           .then(async (response) => {
             const data = await response.json();
             if (!response.ok) throw new Error(data.message);
             close?.();
-            router.push(docs.length === 1 ? "/reports?batch=" + data.batch : "/reports");
+            router.push(bookIntent ? `/photos?make=1&intent=${bookIntent}` : library ? "/photos" : `/projects/${project}?view=photos`);
           }).catch((error) => { setIssue(error.message || "Could not start the Drive transfer."); setBusy(false); });
       }).build();
     dialog.setVisible(true);
@@ -112,6 +112,7 @@ export function GoogleDriveImport({ project, config, close, ticket }: {
   return <>
     {config.redirect && !ticket ? <form action="/api/drive/google/start" method="post">
       <input type="hidden" name="project" value={project} />
+      {bookIntent && <input type="hidden" name="bookIntent" value={bookIntent} />}
       <button className="quiet drive-import-button" type="submit"><FolderOpen size={17} /> Google Drive</button>
     </form> : <button type="button" className="quiet drive-import-button" disabled={!ready || busy} onClick={open}>
       <FolderOpen size={17} /> {ticket ? "Choose files from Drive" : "Google Drive"}

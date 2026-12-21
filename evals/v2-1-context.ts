@@ -22,7 +22,7 @@ import { readBoard } from "@7book/domain/board";
 import { storagePath } from "@7book/storage";
 import { distanceKm } from "@7book/clustering";
 import { calendarEvents, connectGoogleCalendar, startGoogleCalendar } from "@7book/domain/google-calendar";
-import { readPlaceQuestions,decidePlaceGroup } from "@7book/domain/place-questions";
+import { readPlaceQuestions,decidePlaceGroup,readProofOpportunity } from "@7book/domain/place-questions";
 
 const signal = new AbortController().signal;
 const center = { latitude: -37.8, longitude: 145 };
@@ -243,6 +243,10 @@ async function run() {
   assert.equal((await placed(book))[2],null);
   const staleQuestion=(await readPlaceQuestions(owner,book)).find((group)=>group.assets.includes(assets[2]))!;
   assert.ok(staleQuestion);
+  const opportunity=await readProofOpportunity(owner,book);
+  assert.ok(opportunity,"A settled missing visit should produce one voluntary opportunity");
+  await decidePlaceGroup(owner,book,{group:opportunity.group.id,proofKey:opportunity.key,request:randomUUID(),excluded:[],decision:"skip"});
+  assert.equal(await readProofOpportunity(owner,book),null,"Skip must persist across reads for the current evidence");
   await removeContextSource(owner,(await readContextSources(owner,book)).find((s)=>s.product==="reservations")!.id);
   await assert.rejects(decidePlaceGroup(owner,book,{group:staleQuestion.id,request:randomUUID(),excluded:[],decision:"use",candidate:staleQuestion.options[0].id}),{code:"PLACE_CHANGED"});
   await upload(book,"Reservations.json",booking);

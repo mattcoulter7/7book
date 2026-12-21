@@ -23,6 +23,7 @@ import { processGooglePicker } from "@7book/domain/google-picker";
 import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
 import { runPlaceResolution } from "@7book/domain/resolve-places";
 import { auditNextPlaceDayBook } from "@7book/domain/place-day";
+import { reconcileBookImportIntents } from "@7book/domain/projects";
 
 import { processPhotoReviewWork } from "@7book/domain/photo-review";
 
@@ -157,6 +158,7 @@ async function cleanup() {
     try { if (usesGeoapify()) await pruneGeoapifyCache(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await pruneDriveAuthorizations(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await cleanFinishedUploads(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
+    try { await pool.query("DELETE FROM gallery_selection_snapshot WHERE expires_at<now()"); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await auditNextPlaceDayBook(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
@@ -185,7 +187,7 @@ async function driveImports() {
 async function processServiceEvents() {
   while (!shutdown.signal.aborted) {
     const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
-      reconcilePendingVenues(), refreshAutomaticPicks().then(queueAutomaticStories)]);
+      reconcilePendingVenues(), reconcileBookImportIntents(), refreshAutomaticPicks().then(queueAutomaticStories)]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }

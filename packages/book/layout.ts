@@ -89,8 +89,8 @@ function frame(asset: AssetGeometry, bounds: Rect, fit: "fill" | "fit" = "fill")
     const h = w / ratio;
     rect = { x: bounds.x + (bounds.w - w) / 2, y: bounds.y + (bounds.h - h) / 2, w, h };
   }
-  const w = Math.min(asset.width, asset.height * rect.w / rect.h);
-  const h = Math.min(asset.height, asset.width * rect.h / rect.w);
+  const w = fit === "fit" ? asset.width : Math.min(asset.width, asset.height * rect.w / rect.h);
+  const h = fit === "fit" ? asset.height : Math.min(asset.height, asset.width * rect.h / rect.w);
   const x = Math.max(0, Math.min(asset.width - w, asset.focalX * asset.width - w / 2));
   const y = Math.max(0, Math.min(asset.height - h, asset.focalY * asset.height - h / 2));
   return { ...rect, asset: asset.id, crop: { x, y, w, h }, width: asset.width, height: asset.height,

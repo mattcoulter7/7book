@@ -194,7 +194,7 @@ export function PhotoMap({ project, memory, assets, openPhoto, target, initialOp
         {results.some(({ source }) => source === "geoapify") && <GeoapifyAttribution />}
         {searchStatus && <p role="status">{searchStatus}</p>}
         <div ref={root} className="interactive-map photo-geography" aria-label="Map with photo pins" hidden={!!issue} />
-        {points && <small>{points.length} {points.length === 1 ? "photo" : "photos"} with a location{data.limited ? " in this view" : ""} · Google Maps</small>}
+        {points && <small>{points.length} {points.length === 1 ? "photo" : "photos"} with a location{data.limited ? ` among the ${data.limit.toLocaleString("en-AU")} most recent photos` : ""} · Google Maps</small>}
         {chosen.length > 0 && <PhotoStrip compact>{chosen.map((asset, index) => <button type="button" className="suggestion-photo"
           key={asset} aria-label={`Open photo ${index + 1} at this location`} onClick={(event) => openPhoto(asset, event.currentTarget)}>
           <img src={`/api/photos/${asset}/thumbnail`} alt="" loading="lazy" />

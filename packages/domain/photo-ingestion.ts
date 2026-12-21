@@ -11,7 +11,7 @@ import { updatePhotoExceptions } from "./photos";
 import { queueAnalysis } from "./photo-analysis";
 import { queueGrouping } from "./memory-grouping";
 import { schedulePlaceEvidence } from "./place-work";
-import { attachSourceBatch } from "./projects";
+import { attachSourceBatch, registerBookIntent } from "./projects";
 import { normalizeMetadata } from "@7book/clustering/metadata";
 import { aliasesForImport, directoryName, extractorVersion, receiveSidecar, reconcileSidecars } from "./metadata";
 import { clearPendingPurge, lockOriginal } from "./asset-lifecycle";
@@ -30,7 +30,7 @@ export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
   upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string;
-  device?: boolean; review?: boolean; context?: ContextConsent;
+  device?: boolean; review?: boolean; context?: ContextConsent; bookIntent?: string; expectedFiles?: number;
 }) {
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
@@ -58,19 +58,22 @@ export async function registerPhotoUpload(input: {
     const limit = originalPhotoLimit();
     if (Number(quota.bytes) + input.bytes > limit) throw new BookError("PHOTO_QUOTA", "Your photo library is full.", 413);
     const archiveNames = isPhotoArchive(input.name) ? [input.name] : [];
-    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
-      SELECT id,owner,$3,$4,$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft
+    if (input.bookIntent) await registerBookIntent(tx, input.owner, input.project, input.bookIntent);
+    const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group,book_intent,expected_files)
+      SELECT id,owner,$3,$4,$5,$6,$7 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft
       ON CONFLICT (project,client_key) DO UPDATE SET closed_at=NULL,archive_names=ARRAY(
         SELECT DISTINCT name FROM unnest(import_batch.archive_names || excluded.archive_names) AS name ORDER BY name),
-        metadata_group=coalesce(excluded.metadata_group,import_batch.metadata_group)
-      WHERE import_batch.canceled_at IS NULL RETURNING id`, [input.project, input.owner, input.batch, archiveNames, takeoutMetadataGroup(input.name)]);
+        metadata_group=coalesce(excluded.metadata_group,import_batch.metadata_group),book_intent=coalesce(import_batch.book_intent,excluded.book_intent),
+        expected_files=greatest(import_batch.expected_files,excluded.expected_files)
+      WHERE import_batch.canceled_at IS NULL AND (excluded.book_intent IS NULL OR import_batch.book_intent IS NULL OR import_batch.book_intent=excluded.book_intent)
+      RETURNING id`, [input.project, input.owner, input.batch, archiveNames, takeoutMetadataGroup(input.name), input.bookIntent ?? null, input.expectedFiles ?? null]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const scope = input.context ? await validateContextConsent(tx, input.owner, input.project, batch.id, input.context) : null;
-    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval,context_scope,context_target,context_activity)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval,context_scope,context_target,context_activity,counted_device_file)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [input.upload, input.owner, input.project, batch.id, input.name, input.bytes,
       input.relative ? directoryName(input.relative, input.name) : "", Boolean(parent?.review_required || input.device || input.review), parent?.approval ?? null,
-      scope?.scope ?? null, scope?.batch ?? scope?.project ?? null, input.context?.activity ?? false]);
+      scope?.scope ?? null, scope?.batch ?? scope?.project ?? null, input.context?.activity ?? false, Boolean(input.device && input.expectedFiles !== undefined && !input.archive)]);
     // Persist reconciliation before accepting any bytes. A lost last PATCH still gets processed.
     await tx.query(`INSERT INTO processing_task(kind,input_key,payload,available_at)
       VALUES ('complete',$1,$2,now()+interval '30 seconds')`, [input.upload, { upload: input.upload }]);
