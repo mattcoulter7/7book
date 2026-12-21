@@ -44,6 +44,7 @@ jobs:
       BETTER_AUTH_SECRET: 7book-wave31-ephemeral-ci-browser-fixture
       STORAGE_ROOT: ${{ github.workspace }}/.local/wave31-blobs
       WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
+      SEVEN_V23_UX: '0'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
@@ -208,6 +209,14 @@ jobs:
       - run: node --import tsx evals/v2-rollout.ts
       - run: node --import tsx evals/v2-1-context.ts
       - run: node --import tsx evals/v2-2-receipts.ts
+      - run: node --import tsx evals/v2-3-context.ts
+      - run: node --import tsx evals/v2-3-propagation.ts
+      - run: node --import tsx evals/v2-3-grants.ts
+      - run: node --import tsx evals/v2-3-attribution.ts
+      - run: node --import tsx evals/v2-3-reexport.ts
+      - run: node --import tsx evals/v2-3-recovery.ts
+      - run: node --import tsx evals/v2-3-scale.ts
+      - run: node --import tsx evals/v2-3-race.ts
       - run: |
           createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v2_test seven_v21_cutover
           DATABASE_URL="${DATABASE_URL%/*}/seven_v21_cutover" node --import tsx evals/v2-1-cutover.ts
@@ -225,6 +234,7 @@ jobs:
           setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 > .local/v2-image.log 2>&1 &
           image_pid=$!
           npm run renderer > .local/v2-renderer.log 2>&1 &
+          export SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0
           SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
@@ -262,12 +272,13 @@ jobs:
           worker_pid=$!
           node --import tsx evals/v2-1-ingest.ts
           node --import tsx evals/v2-1-browser.ts
+          # Complete new-book context membership with the worker still running.
+          node --import tsx evals/v2-2-export-recovery.ts --prepare
           kill "$worker_pid"
           wait "$worker_pid" || true
           test -s .local/v21-browser-evidence/results.json
           test -s .local/v21-browser-evidence/upload-in-flight.png
           test -s .local/v21-browser-evidence/removal-confirm.png
-          node --import tsx evals/v2-2-export-recovery.ts --prepare
           # Stop the isolated image service and its forked DuckDB lookup pool.
           test "$(ps -o pgid= -p "$image_pid" | tr -d " ")" = "$image_pid"
           kill -KILL -- "-$image_pid"
@@ -276,9 +287,54 @@ jobs:
           setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 >> .local/v2-image.log 2>&1 &
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           node --import tsx evals/v2-2-export-recovery.ts --retry
-          SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 npm run start -- --hostname 127.0.0.1 --port 5301 > .local/v22-rollback-web.log 2>&1 &
+          SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0 SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 npm run start -- --hostname 127.0.0.1 --port 5301 > .local/v22-rollback-web.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5301/ > /dev/null
           SEVEN_V22_UX=0 APP_ORIGIN=http://127.0.0.1:5301 node --import tsx evals/v2-2-rollback.ts
+          # Keep the historical browser contracts above and exercise the current
+          # shell and ingestion on separately authorised fixture accounts.
+          export SEVEN_V23_UX=1 SEVEN_V23_CONTEXT=1
+          APP_ORIGIN=http://127.0.0.1:5302 node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5302 > .local/v23-web.log 2>&1 &
+          v23_web=$!
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5302/ > /dev/null
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-shell.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-surfaces.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-gallery-layout.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-browser.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-2-navigation.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-edit-comparison.ts
+          APP_ORIGIN=http://127.0.0.1:5302 node --import tsx evals/v2-3-receipt-history.ts
+          kill "$v23_web"
+          wait "$v23_web" || true
+          createdb --maintenance-db="$DATABASE_URL" seven_v23_e2e
+          export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_e2e"
+          export APP_ORIGIN=http://127.0.0.1:5303 KAFKA_GROUP_ID=seven-v23-ci
+          npm run migrate
+          node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5303 >> .local/v23-web.log 2>&1 &
+          v23_web=$!
+          node --import tsx apps/worker/main.ts > .local/v23-worker.log 2>&1 &
+          v23_worker=$!
+          node --import tsx apps/renderer/main.ts > .local/v23-renderer.log 2>&1 &
+          v23_renderer=$!
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5303/ > /dev/null
+          node --import tsx evals/v2-3-ingestion.ts
+          node --import tsx evals/v2-3-mixed.ts
+          node --import tsx evals/v2-3-removal-browser.ts
+          node --import tsx evals/v2-3-report-links.ts
+          node --import tsx evals/v2-3-shared-proof.ts
+          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-2-ingestion.ts
+          SEVEN_V22_EVIDENCE=.local/v23-photo-only-parity node --import tsx evals/v2-3-reuse.ts
+          node --import tsx evals/v2-3-download-focus.ts
+          kill "$v23_worker"
+          wait "$v23_worker" || true
+          node --import tsx evals/v2-3-worker-recovery.ts
+          kill "$v23_web" "$v23_renderer"
+          wait "$v23_web" "$v23_renderer" || true
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v23_e2e seven_v23_rollback_template
+          export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_rollback_template"
+          node --import tsx scripts/v2-3-context.ts pause
+          node --import tsx evals/v2-3-rollback.ts
+          node --import tsx scripts/v2-3-context.ts resume
+          node --import tsx evals/v2-3-rollback-receipt.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -293,6 +349,11 @@ jobs:
             .local/v22-account-evidence/
             .local/v22-day-selection-evidence/
             .local/v22-rollback-evidence/
+            .local/v23-ui-evidence/
+            .local/v23-ingestion-evidence/
+            .local/v23-mixed-evidence/
+            .local/v23-photo-only-parity/*.png
+            .local/v23-photo-only-parity/*.pdf
             .local/v22-ingestion-evidence/*.png
             .local/v22-ingestion-evidence/downloads/results.json
             .local/v2-spatial-evidence/

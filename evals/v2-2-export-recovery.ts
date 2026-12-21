@@ -41,8 +41,13 @@ async function main() {
     assert.equal(await headBlob(`derivatives/${owner}/${asset}/v${lock.preprocessingVersion}/print.jpg`), null);
     const project = await createBookFromPhotos(owner, [asset], randomUUID());
     await changePhotoPlacement(owner, project, { op: "namePlace", assets: [asset], request: randomUUID(), place: { label: "Recovery fixture" } });
-    const proof = (await readBook(owner, project))!;
-    assert.equal(proof.blocked, false);
+    const deadline = Date.now() + 180_000;
+    let proof = (await readBook(owner, project))!;
+    while (proof.blocked && Date.now() < deadline) {
+      await delay(400);
+      proof = (await readBook(owner, project))!;
+    }
+    assert.equal(proof.blocked, false, `Context publication must finish before testing export failure: ${proof.issues.join("; ")}`);
     await writeFile(`${evidence}/recovery.json`, JSON.stringify({ project, asset, usage: await usage() }));
     console.log(JSON.stringify({ recoveryProject: project, freshPrintDerivative: true }));
     return;

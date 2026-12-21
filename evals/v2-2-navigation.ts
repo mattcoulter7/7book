@@ -82,6 +82,11 @@ async function main() {
           assert.equal(await frame.getAttribute("aria-pressed"), "true");
           await settleArtwork(page);
           await frame.evaluate((node) => { if (document.activeElement !== node) throw new Error("Frame focus was not restored"); });
+          assert.ok(await frame.evaluate(node=>{
+            const header=document.querySelector(".horizontal-header");if(!header)return true;
+            const rect=node.getBoundingClientRect(),top=header.getBoundingClientRect().bottom;
+            return rect.top>=top-1&&rect.bottom<=innerHeight+1||rect.height>innerHeight-top&&rect.top<innerHeight&&rect.bottom>top;
+          }),"The restored selected frame must be visible below the sticky header");
           await page.screenshot({ path: `${evidence}/${suffix}-returned.png` });
           // A direct entry must work without the in-app history or return state.
           // Dispose the prior page before opening an independently loaded link.

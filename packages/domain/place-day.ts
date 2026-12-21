@@ -87,7 +87,8 @@ export async function effectivePhotoPlacement(tx: Pick<Tx, "query">, owner: stri
       SELECT chosen.* FROM photo_place_decision chosen
       WHERE chosen.id IN (b.id,l.id) AND (chosen.mode IN ('manual','clear') OR
         (chosen.mode='automatic' AND chosen.input_fingerprint=f.fingerprint AND
-          (chosen.project IS NOT NULL OR NOT coalesce(b.capture_override,false) OR chosen.source='gps-sign') AND
+          (chosen.project IS NOT NULL OR (NOT coalesce(b.capture_override,false) OR chosen.source='gps-sign')
+            AND NOT coalesce(b.mode='inherit' AND b.source='context-conflict' AND b.input_fingerprint=f.fingerprint,false)) AND
           NOT (chosen.place_id::text=ANY(coalesce(choice.rejected_ids,'{}')) OR EXISTS (
             SELECT 1 FROM place_alias alias WHERE alias.place_id=chosen.place_id
               AND (alias.namespace||':'||alias.external_id)=ANY(coalesce(choice.rejected_ids,'{}'))))))

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { BookError, bookTitle, id, revision } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
-import { bookAction, editBook } from "@7book/domain/books";
+import { bookAction, editBook,readBookSizePreview } from "@7book/domain/books";
+import {isBookSize,type BookSize} from "@7book/book/formats";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
 import { assignPhotos, editMemory, editMemorySchema, readMemory, readReplacement, replacePrintPhoto, substituteStandout } from "@7book/domain/memories";
 import { retryPhoto } from "@7book/domain/photo-analysis";
@@ -55,6 +56,13 @@ export async function GET(request: Request, { params }: Context) {
     const project = id.parse((await params).id);
     const own = await getProject(user.id, project);
     const query = new URL(request.url).searchParams;
+    if(query.has("sizePreview")){
+      if(!own&&!await editableProjectOwner(pool,user.id,project))throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
+      const size=z.custom<BookSize>(isBookSize).parse(query.get("sizePreview"));
+      const expected=z.coerce.number().int().positive().parse(query.get("revision"));
+      const asset=id.optional().parse(query.get("asset")??undefined);
+      return Response.json(await readBookSizePreview(user.id,project,size,expected,asset,!own),{headers:{"cache-control":"private, no-store"}});
+    }
     if (query.has("status")) {
       if (!own && !await editableProjectOwner(pool, user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       const { rows: [status] } = await pool.query(`SELECT p.revision,EXISTS(SELECT 1 FROM export_job e WHERE e.project=p.id AND e.state IN ('pending','running')) AS exporting

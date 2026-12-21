@@ -138,7 +138,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
   </article>;
 }
 
-export function MemoryBoard({ project, initial, collaborator, conversionDraft, occurrences }: { project: string; initial: Board; collaborator?: boolean; conversionDraft?: boolean; occurrences?: OccurrenceIndex }) {
+export function MemoryBoard({ project, initial, collaborator, conversionDraft, occurrences,prototype }: { project: string; initial: Board; collaborator?: boolean; conversionDraft?: boolean; occurrences?: OccurrenceIndex;prototype?:boolean }) {
   const router = useRouter();
   const [optimistic, setOptimistic] = useState<Board | null>(null);
   const [rangeSelection, setRangeSelection] = useState(emptySelection);
@@ -250,13 +250,15 @@ export function MemoryBoard({ project, initial, collaborator, conversionDraft, o
   useLayoutEffect(() => {
     const route = "/projects/" + project;
     const header = document.querySelector<HTMLElement>(".project-head");
+    const accountHeader=document.querySelector<HTMLElement>(".horizontal-header");
+    function headerOffset(){return [header,accountHeader].reduce((height,element)=>height+(element&&getComputedStyle(element).position==="sticky"?element.offsetHeight:0),15);}
     function measureHeader() {
-      const sticky = header && getComputedStyle(header).position === "sticky";
-      board.current?.style.setProperty("--memory-jump-offset", (sticky ? header.offsetHeight + 12 : 15) + "px");
+      board.current?.style.setProperty("--memory-jump-offset", headerOffset() + "px");
     }
     measureHeader();
     const resize = new ResizeObserver(measureHeader);
     if (header) resize.observe(header);
+    if(accountHeader)resize.observe(accountHeader);
     const key = "7book-memories-scroll:" + project;
     const hash = window.location.hash.slice(1);
     const destination = /^(memory|trip)-[0-9a-f-]+$/i.test(hash) ? hash : undefined;
@@ -278,7 +280,7 @@ export function MemoryBoard({ project, initial, collaborator, conversionDraft, o
       const view = new URLSearchParams(window.location.search);
       if (!restored || window.location.pathname !== route || view.get("view") !== "memories" || view.has("memory")) return;
       const list = board.current?.querySelector("[data-board-list]");
-      const offset = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight + 24 : 30;
+      const offset=headerOffset()+12;
       // Activating an offscreen workspace tab can move focus above the timeline.
       // Keep the last position in the memories when the viewport moves up to the tabs.
       if (!list || list.getBoundingClientRect().top > offset) return;
@@ -689,7 +691,7 @@ export function MemoryBoard({ project, initial, collaborator, conversionDraft, o
     : session?.spot?.kind === "strip" ? titleFor(data, session.spot.memory) : session?.spot?.kind === "new" ? "New memory" : "";
   return <DndContext sensors={sensors} autoScroll={false} onDragStart={pickup} onDragCancel={() => finish(false)} onDragEnd={() => finish(true)}>
     <div className={library ? "board-with-library" : undefined}>
-      {library && <PhotoGallery initial={library} project={project} reuse consumed={consumedLibrary} onPhotoDrag={v2 ? undefined : (item) => {
+      {library && <PhotoGallery initial={library} project={project} reuse prototype={prototype} consumed={consumedLibrary} onPhotoDrag={v2 ? undefined : (item) => {
         if (item) present({ base: data, source: { kind: "library", ...item }, spot: null, input: "library" });
         else if (current.current?.input === "library") finish(false);
       }} assign={async (ids) => {
@@ -701,7 +703,7 @@ export function MemoryBoard({ project, initial, collaborator, conversionDraft, o
         }
         setPlacePhotos({ kind: "library", ids, lead: ids[0] }); board.current?.focus(); return false;
       }} />}
-      <section ref={board} tabIndex={-1} data-board-view="expanded" className={"workspace-section board" + (selection.length ? " is-selecting" : "")}
+      <section ref={board} tabIndex={-1} data-board-view="expanded" className={"workspace-section board" + (selection.length ? " is-selecting" : "")+(prototype?" prototype-board":"")}
         aria-label="Memory board" onDragOver={(event) => {
           if (current.current?.input !== "library" || !event.dataTransfer.types.includes(photoDragType)) return;
           event.preventDefault();

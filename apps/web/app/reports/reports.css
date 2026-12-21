@@ -23,3 +23,27 @@
   .usage-table :is(td,th) { padding-inline: .18rem; }
 }
 .reports-page nav [aria-current=page] { font-weight: 700; text-decoration: underline; }
+.prototype-reports { grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); gap: 18px; margin-top:0; }
+.prototype-reports > * { grid-column: 1/-1; }
+.prototype-reports > .report-upload-card { grid-column: 1; align-self:start; align-content:start; }
+.prototype-reports > .report-processing-card { grid-column: 2; align-self: start; }
+.report-overview { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.35fr); gap: 18px; }
+.report-balance { border-radius: 20px; padding: 28px 32px; background: var(--ink); color: var(--cream); }
+.report-balance h2 { color: var(--butter); font-size: clamp(22px,2.2vw,32px); }
+.report-balance a { color: inherit; }
+.report-overview small { text-transform: uppercase; letter-spacing: .08em; font-weight: 800; }
+.report-overview p { margin: 6px 0 0; }
+.prototype-reports .report-summary h2 { font-size: clamp(22px,2.2vw,32px); }
+.prototype-reports .report-summary { display:block; align-content:start; }
+.prototype-reports .report-summary h2,.report-balance h2 { margin:8px 0; }
+.prototype-reports .usage-chart { margin-block: 14px; }
+.prototype-reports .usage-chart > .daily-usage { display: grid; grid-template-columns:minmax(0,1fr); width:100%; justify-content:stretch; gap: 12px; padding-block: 8px; }
+.daily-usage > div { display: grid; gap: 6px; }
+.daily-usage > div > div { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.daily-usage-track { display: block; background: var(--border); height: 12px; border-radius: 999px; overflow: hidden; }
+.daily-usage-track > span { background: var(--coral); border-radius: inherit; display: block; height: 100%; }
+@media (max-width:760px) {
+  .prototype-reports,.report-overview { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .prototype-reports > :is(.report-upload-card,.report-processing-card) { grid-column: 1; }
+  .report-balance { padding: 20px; }
+}

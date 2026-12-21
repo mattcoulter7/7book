@@ -81,7 +81,12 @@ async function main(){
   await editMemory(owner,project,original.id,{op:"exclude",revision:board.memories.find((m)=>m.id===original.id)!.revision,asset:assets[4].id,excluded:true});
   const savedEditorial=(await pool.query("SELECT asset,pinned,excluded,focal_x,focal_y FROM photo_editorial_intent WHERE project=$1 ORDER BY asset",[project])).rows;
   async function render(){
-    const book=(await readBook(owner,project))!;
+    // Imported context is published by the worker. Keep the export gate closed
+    // until the actual updated book is ready, including its membership tasks.
+    const book=await until(()=>readBook(owner,project),value=>Boolean(value&&!value.blocked),"Book did not become exportable after context publication").catch(async error=>{
+      const latest=await readBook(owner,project);console.error("Pending book issues",latest?.issues);throw error;
+    });
+    assert.ok(book);
     assert.equal(book.blocked,false);
     const job=await editBook(owner,project,{op:"export",revision:book.book.revision,request:randomUUID(),manualReview:true,acceptResolution:true,expectedCover:book.cover?.id??null,expectedPreview:book.previewHash});
     const result=await until(async()=>(await pool.query<{state:string;artifact:{key:string;pages:number;pageImages:boolean};issue:string}>("SELECT state,artifact,issue FROM export_job WHERE id=$1",[job])).rows[0],(r)=>r.state==="done"||r.state==="failed","Renderer timed out");

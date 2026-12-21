@@ -18,9 +18,10 @@ export async function dirtyPlaceWindow(tx: Tx, window: string) {
 }
 
 /** Coalesce material evidence changes into bounded local-time windows, including the old window on clock changes. */
-export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: readonly string[], force = false, project: string | null = null) {
-  if (!assets.length || !await v2Owner(tx, owner)) return;
-  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft", [project, owner])).rowCount) return;
+export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: readonly string[], force = false, project: string | null = null): Promise<Set<string>> {
+  const dirty = new Set<string>();
+  if (!assets.length || !await v2Owner(tx, owner)) return dirty;
+  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft", [project, owner])).rowCount) return dirty;
   const inputTable = project ? "book_place_resolution_input" : "place_resolution_input";
   const candidateTable = project ? "book_place_resolution_candidate" : "place_resolution_candidate";
   await refreshCaptureFacts(tx, owner, assets);
@@ -59,7 +60,6 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
     LEFT JOIN ${inputTable} prior ON prior.asset=a.id ${project ? "AND prior.project=$3" : ""}
     WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) ORDER BY a.id`, [owner, assets, project,
       lock.preprocessingVersion, embeddingSpace, readableEditorialVersions, rubric, contextEnabled()]);
-  const dirty = new Set<string>();
   const changedInputs:string[]=[];
   const { rows: dependants } = await tx.query<{ window_id: string }>(`SELECT DISTINCT i.window_id
     FROM place_evidence_dependency e JOIN photo_place_decision d ON d.id=e.decision
@@ -117,14 +117,17 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
   if (!project) {
     const { rows: scopes } = await tx.query<{ project: string; assets: string[] }>(`SELECT project,array_agg(asset ORDER BY asset) AS assets FROM (
       SELECT project,asset FROM book_place_resolution_input WHERE owner=$1 AND asset=ANY($2::uuid[])
+      UNION SELECT d.project,d.asset FROM photo_place_decision d JOIN project_asset pa ON pa.project=d.project AND pa.asset=d.asset AND pa.owner=d.owner AND pa.included
+      WHERE d.owner=$1 AND d.asset=ANY($2::uuid[]) AND d.project IS NOT NULL AND (d.capture_override OR d.mode='automatic')
       UNION SELECT pa.project,pa.asset FROM project_asset pa JOIN context_import c ON c.owner=pa.owner AND c.state='active'
       WHERE $3 AND pa.owner=$1 AND pa.asset=ANY($2::uuid[]) AND pa.included AND (c.project=pa.project OR c.scope='batch' AND
         EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=c.batch AND n.asset=pa.asset) AND (
         EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=pa.project AND s.batch=c.batch AND s.owner=$1) OR
         EXISTS(SELECT 1 FROM import_batch b WHERE b.id=c.batch AND b.project=pa.project AND b.owner=$1)))
       ) scoped GROUP BY project ORDER BY project`, [owner, assets, contextEnabled()]);
-    for (const scope of scopes) await schedulePlaceEvidence(tx, owner, scope.assets, force, scope.project);
+    for (const scope of scopes) for (const window of await schedulePlaceEvidence(tx, owner, scope.assets, force, scope.project)) dirty.add(window);
   }
+  return dirty;
 }
 
 export async function scheduleOwnerCalendar(tx: Tx, owner: string) {
@@ -140,7 +143,7 @@ export async function scheduleRestoredBookEvidence(tx: Tx, owner: string, projec
         (c.project=pa.project OR c.scope='batch' AND EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.asset=pa.asset AND n.batch=c.batch)
           AND (EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=pa.project AND s.batch=c.batch AND s.owner=pa.owner)
             OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=c.batch AND b.project=pa.project AND b.owner=pa.owner))))) ORDER BY pa.asset`, [project, owner, assets ?? null, contextEnabled()]);
-  await schedulePlaceEvidence(tx, owner, rows.map(({ asset }) => asset), true, project);
+  return schedulePlaceEvidence(tx, owner, rows.map(({ asset }) => asset), true, project);
 }
 
 export async function cancelBookPlaceWork(tx: Tx, project: string) {

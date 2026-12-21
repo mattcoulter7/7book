@@ -104,7 +104,7 @@ async function writeDecision(tx: Tx, owner: string, project: string | null, asse
   // changes, manual replacement and Undo.
   await tx.query("DELETE FROM context_decision_dependency WHERE decision=$1", [saved.id]);
   await tx.query("DELETE FROM place_evidence_dependency WHERE decision=$1", [saved.id]);
-  if (saved.mode === "automatic") await tx.query(`INSERT INTO context_decision_dependency(decision,observation)
+  if (saved.mode === "automatic" || saved.source === "context-conflict") await tx.query(`INSERT INTO context_decision_dependency(decision,observation)
     SELECT $1,o.id FROM context_observation o JOIN context_import c ON c.id=o.source
     WHERE o.owner=$2 AND c.state='active' AND ('context:'||o.id::text)=ANY($3::text[])
     ON CONFLICT DO NOTHING`, [saved.id, owner, saved.evidence.filter((value): value is string => typeof value === "string")]);
@@ -183,21 +183,21 @@ export async function applyPlacement(tx: Tx, actor: string, project: string | nu
       const item = undo.items.find((row) => row.asset === asset)!;
       if (before?.revision !== item.after_revision) throw conflict();
       next = item.before_value ?? inherited();
-      if (next.mode === "automatic" && next.source === "context-sign") {
+      if (next.mode === "automatic" && next.source === "context-sign" || next.source === "context-conflict") {
         const refs = next.evidence.filter((value): value is string => typeof value === "string" && value.startsWith("context:"));
         const versions=next.evidence.filter((value): value is string => typeof value==="string"&&value.startsWith("context-version:"));
         const { rows: [status] } = await tx.query<{ valid: boolean }>(`SELECT $2::int>0 AND
           (SELECT count(*) FROM context_observation o JOIN context_import c ON c.id=o.source AND c.state='active'
             WHERE o.owner=$1 AND ('context:'||o.id::text)=ANY($3::text[]))=$2
-          AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb)
+          AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key IN ('v21_context_writes_disabled','v23_context_writes_disabled') AND value='true'::jsonb)
           AND (SELECT count(*) FROM context_import c WHERE c.owner=$1 AND c.state='active' AND ('context-version:'||c.id::text||':'||c.revision::text)=ANY($4::text[]))=cardinality($4::text[]) AS valid`,
         [owner,refs.length,refs,versions]);
-        if (!status.valid || !contextAutomatic()) next = { ...next, place_id:null,mode:"inherit",source:"inherit",evidence:[],confidence:"unplaced",algorithm:null,input_fingerprint:null };
+        if (!status.valid || !contextAutomatic() || process.env.SEVEN_V23_CONTEXT_WRITES==="0") next = { ...next, place_id:null,mode:"inherit",source:"inherit",evidence:[],confidence:"unplaced",algorithm:null,input_fingerprint:null };
       }
     } else if (action.op === "correctCapture") {
       const date = action.capture ? parseCapture(action.capture, "Your correction") : null;
       next = { ...next, capture_override: true, capture_day: action.day, capture_instant: date?.instant ?? null, capture_local_time: date?.wall ?? null };
-      if (next.mode === "automatic" && next.source !== "gps-sign") next = { ...next, ...inherited(), capture_override: true, capture_day: action.day,
+      if (next.mode === "automatic" && next.source !== "gps-sign" || next.source==="context-conflict") next = { ...next, ...inherited(), capture_override: true, capture_day: action.day,
         capture_instant: date?.instant ?? null, capture_local_time: date?.wall ?? null };
     } else {
       const mode = place ? "manual" : action.op === "clearPlace" ? "clear" : "inherit";
@@ -249,31 +249,35 @@ export type AutomaticPlacePatch = {
   asset: string; expectedRevision: string | null; fingerprint: string;
   place: { id: string; label: string; point: { latitude: number; longitude: number } | null;
     source: "personal" | "geoapify" | "overture" | "osm"; externalId: string; kind: "private" | "venue" | "site" } | null;
-  rule?: string; evidence: string[];
+  rule?: string; evidence: string[]; suppressInheritance?: boolean;
 };
 
 /** The resolver calls this only after collecting evidence outside the transaction. */
 export async function commitAutomaticPlaces(tx: Tx, owner: string, patches: AutomaticPlacePatch[],
-  guard: () => Promise<boolean>, project: string | null = null) {
+  guard: () => Promise<boolean>, project: string | null = null, options: { revocation?: boolean; receipt?: string; receipts?:Map<string,string> } = {}) {
   const assets = patches.map(({ asset }) => asset).sort();
   const { rows: books } = await tx.query<{ id: string }>(`SELECT p.id FROM project p WHERE owner=$1 AND pipeline_version=2
     AND archived_at IS NULL AND NOT library_import AND ($3::uuid IS NULL OR p.id=$3) AND EXISTS (
       SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.included AND pa.asset=ANY($2::uuid[]))
     ORDER BY p.id FOR UPDATE`, [owner, assets, project]);
   const { rows: available } = await tx.query<{ id: string }>(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[])
-    AND deleted_at IS NULL AND state='ready' AND processing_canceled_at IS NULL ORDER BY id FOR UPDATE`, [owner, assets]);
+    AND ($3 OR deleted_at IS NULL AND state='ready' AND processing_canceled_at IS NULL) ORDER BY id FOR UPDATE`, [owner, assets, Boolean(options.revocation)]);
   if (!await guard()) return null;
-  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL", [project, owner])).rowCount) return [];
-  if ((await tx.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount) return [];
-  if (!(await tx.query(`SELECT 1 FROM app_profile a WHERE id=$1 AND enabled AND NOT EXISTS (
+  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND (archived_at IS NULL OR $3)", [project, owner, Boolean(options.revocation)])).rowCount) return [];
+  if (!options.revocation && (await tx.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount) return [];
+  if (!options.revocation && !(await tx.query(`SELECT 1 FROM app_profile a WHERE id=$1 AND enabled AND NOT EXISTS (
     SELECT 1 FROM account_data_request r WHERE r.owner=a.id AND r.kind='close' AND r.state='requested')`, [owner])).rowCount) return [];
   const active = new Set(available.map(({ id }) => id));
+  const attributed = options.receipt || options.receipts?.size;
+  const receiptScopes = attributed ? [...new Set([project, ...books.map(({ id }) => id)])] : [];
+  const beforeReceipt = new Map<string | null, Map<string, string | null>>();
+  for (const scope of receiptScopes) beforeReceipt.set(scope, new Map((await effectivePhotoPlacement(tx, owner, scope, assets)).map(({ asset, place_id }) => [asset, place_id])));
   let change: string | null = null;
   const changed: string[] = [];
   for (const patch of patches) {
     if (!active.has(patch.asset)) continue;
     const before = await readDecision(tx, owner, project, patch.asset);
-    if (project && (await tx.query(`SELECT 1 FROM photo_place_decision WHERE owner=$1 AND asset=$2 AND project IS NULL AND mode IN ('manual','clear')
+    if (project && !options.revocation && (await tx.query(`SELECT 1 FROM photo_place_decision WHERE owner=$1 AND asset=$2 AND project IS NULL AND mode IN ('manual','clear')
       UNION ALL SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM project_asset WHERE project=$3 AND asset=$2 AND included)`, [owner, patch.asset, project])).rowCount) continue;
     if (before?.mode === "manual" || before?.mode === "clear" || before?.revision && before.revision !== patch.expectedRevision ||
       !before && patch.expectedRevision !== null) continue;
@@ -283,11 +287,14 @@ export async function commitAutomaticPlaces(tx: Tx, owner: string, patches: Auto
       label: patch.place.label, point: patch.place.point, source: patch.place.source, namespace: patch.place.source,
       externalId: patch.place.externalId, kind: patch.place.kind,
     }) : null;
-    if (project && place && (!before || before.mode === "inherit") && (await tx.query(`SELECT 1 FROM photo_place_decision
+    if (project && place && (!before || before.mode === "inherit" && before.source !== "context-conflict") && (await tx.query(`SELECT 1 FROM photo_place_decision
       WHERE owner=$1 AND asset=$2 AND project IS NULL AND mode='automatic' AND place_id=$3
       AND input_fingerprint=$4 AND (NOT $5::boolean OR source='gps-sign')`,
     [owner, patch.asset, place, patch.fingerprint, before?.capture_override ?? false])).rowCount) continue;
-    if (!place && before?.mode !== "automatic") continue;
+    const suppression = Boolean(project && !place && patch.suppressInheritance);
+    if (!place && before?.mode !== "automatic" && !suppression && before?.source !== "context-conflict") continue;
+    if (suppression && before?.source === "context-conflict" && before.input_fingerprint === patch.fingerprint &&
+      JSON.stringify(before.evidence) === JSON.stringify(patch.evidence)) continue;
     if (before?.place_id === place && before.mode === "automatic" && before.input_fingerprint === patch.fingerprint &&
       JSON.stringify(before.evidence) === JSON.stringify(patch.evidence)) continue;
     if (!change) {
@@ -295,14 +302,26 @@ export async function commitAutomaticPlaces(tx: Tx, owner: string, patches: Auto
         VALUES ($1,$1,$2,gen_random_uuid(),'{}','automatic') RETURNING id`, [owner, project]);
       change = record.id;
     }
-    const next: Decision = { ...(before ?? inherited()), place_id: place, mode: place ? "automatic" : "inherit", source: patch.rule ?? "retracted",
+    const next: Decision = { ...(before ?? inherited()), place_id: place, mode: place ? "automatic" : "inherit", source: suppression ? "context-conflict" : patch.rule ?? "retracted",
       evidence: patch.evidence, confidence: place ? "high" : "unplaced", algorithm: patch.rule === "context-sign" ? contextPolicyVersion : "place-resolution-v1", input_fingerprint: patch.fingerprint };
     const saved = await writeDecision(tx, owner, project, patch.asset, before, next);
     await tx.query("INSERT INTO place_change_item(change_id,asset,before_value,after_value,after_revision) VALUES ($1,$2,$3,$4,$5)",
       [change, patch.asset, before ? JSON.stringify(before) : null, JSON.stringify(saved), saved.revision]);
+    const receipt=options.receipts?.get(patch.asset)??options.receipt;
+    if(receipt)await tx.query("INSERT INTO context_receipt_change(receipt,owner,change_id,asset) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[receipt,owner,change,patch.asset]);
     changed.push(patch.asset);
   }
   for (const { id } of books) if (changed.length) await syncPlaceDayMemories(tx, id, changed);
+  if (attributed && changed.length) for (const scope of receiptScopes) {
+    const before = beforeReceipt.get(scope)!;
+    const deltas = (await effectivePhotoPlacement(tx, owner, scope, changed)).flatMap(({ asset, place_id }) => {
+      const receipt=options.receipts?.get(asset)??options.receipt;
+      return receipt&&before.has(asset)&&before.get(asset)!==place_id ? [{ receipt,asset,before_place:before.get(asset),after_place:place_id }] : [];
+    });
+    if (deltas.length) await tx.query(`INSERT INTO context_receipt_delta(receipt,asset,project,before_place,after_place)
+      SELECT x.receipt,x.asset,$1,x.before_place,x.after_place FROM jsonb_to_recordset($2::jsonb) x(receipt uuid,asset uuid,before_place uuid,after_place uuid)
+      ON CONFLICT(receipt,asset,project) DO UPDATE SET after_place=excluded.after_place`, [scope, JSON.stringify(deltas)]);
+  }
   if (change) await tx.query("UPDATE place_change SET result=$2 WHERE id=$1", [change, { assets: changed }]);
   return changed;
 }

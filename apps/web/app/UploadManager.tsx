@@ -34,6 +34,12 @@ export function UploadManager({ children }: { children: ReactNode }) {
         const transfer = serverTransfers.get(uploader)?.get(file.id) ?? file.meta.transfer;
         const remove = () => uploader.removeFile(file.id);
         return { ...file, transfer, project, batch: file.meta.batch, started: file.progress.uploadStarted ?? null, failed: Boolean(file.error), remove, cancel: async () => {
+          if (project === "context" && file.meta.batch) {
+            const response = await fetch("/api/place-details", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "cancel", receipt: file.meta.batch }) });
+            if (!response.ok) throw new Error("Could not cancel these place details.");
+            for (const item of uploader.getFiles()) if (item.meta.batch === file.meta.batch) uploader.removeFile(item.id);
+            return response.json();
+          }
           const result = transfer ? await stopActivity({ project, upload: transfer }) : undefined;
           remove();
           return result;
@@ -72,7 +78,7 @@ export function UploadManager({ children }: { children: ReactNode }) {
         rateLimitedQueue: requests,
         allowedMetaFields: ["name", "batch", "relativePath", "transfer", "contextScope", "contextTarget", "contextActivity", "bookIntent", "expectedFiles"],
         onBeforeRequest(request, file) {
-          const transfer = /\/api\/uploads\/[a-f0-9-]{36}\/([a-f0-9-]{36})$/iu.exec(request.getURL())?.[1];
+          const transfer = /\/api\/uploads\/(?:context|[a-f0-9-]{36})\/([a-f0-9-]{36})$/iu.exec(request.getURL())?.[1];
           if (transfer && transfers.get(file.id) !== transfer) {
             transfers.set(file.id, transfer);
             update();
