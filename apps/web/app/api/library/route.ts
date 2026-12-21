@@ -8,6 +8,7 @@ import { readPersonalPlaces } from "@7book/domain/personal-places";
 import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
 import { changePhotoPlacement, placementAction, requirePlacementVersion } from "@7book/domain/photo-placement";
 import { createProject, addBatchToBook } from "@7book/domain/projects";
+import { removeContextSource } from "@7book/domain/context-source";
 
 const updateLimit = 220_000;
 // Each selected UUID takes 39 bytes in a compact JSON array.
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
       throw new BookError("TOO_LARGE", "This photo update is too large.", 413);
     }
     if (input?.op === "sidecar") return Response.json(await receiveSidecar(user.id, id.parse(input.project), input));
+    if (input?.op === "removeContext") return Response.json(await removeContextSource(user.id, id.parse(input.source)));
     if (input?.op === "makeBookFromBatch") {
       const data = z.object({ title: z.string().trim().min(1).max(100), batches: z.array(id).min(1).max(100), requestKey: id }).parse(input);
       return Response.json({ project: await createProject(user.id, data) });

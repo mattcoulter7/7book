@@ -147,7 +147,7 @@ jobs:
           retention-days: 7
   v2-place-day:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     services:
       db:
         image: pgvector/pgvector:0.8.1-pg16-bookworm
@@ -206,6 +206,10 @@ jobs:
       - run: node --import tsx evals/v2-scale.ts
       - run: node --import tsx evals/v2-legacy-baseline.ts
       - run: node --import tsx evals/v2-rollout.ts
+      - run: node --import tsx evals/v2-1-context.ts
+      - run: |
+          createdb --maintenance-db="${DATABASE_URL%/*}/postgres" --template=seven_v2_test seven_v21_cutover
+          DATABASE_URL="${DATABASE_URL%/*}/seven_v21_cutover" node --import tsx evals/v2-1-cutover.ts
       - run: |
           createdb --maintenance-db="$DATABASE_URL" seven_v2_e2e
           export DATABASE_URL=postgresql://postgres:seven-v2-fixture@127.0.0.1:55439/seven_v2_e2e
@@ -215,9 +219,11 @@ jobs:
           tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
           npx playwright install --with-deps chromium firefox webkit
           npm run build
+          python -m evals.v2-1-assets .local/v21-index
+          export PLACE_INDEX_DIRECTORY="$PWD/.local/v21-index"
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 > .local/v2-image.log 2>&1 &
           npm run renderer > .local/v2-renderer.log 2>&1 &
-          npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
+          SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
@@ -240,6 +246,18 @@ jobs:
           node --import tsx evals/v2-browser-scale.ts
           test -s .local/v2-browser-evidence/active-cross-day-drag.png
           test -s .local/v2-browser-evidence/cross-day-drag.zip
+          export SEVEN_V21_CONTEXT=1 SEVEN_V21_CONTEXT_AUTOMATIC=1 SEVEN_V21_CALENDAR_FILE_ONLY=1
+          export SEVEN_V2_SPATIAL_LOOKUP=1 SEVEN_V2_PLACE_RULES=gps-sign,variant,bracket,context-sign
+          export LITELLM_URL=http://127.0.0.1:9 LITELLM_KEY=
+          node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
+          worker_pid=$!
+          node --import tsx evals/v2-1-ingest.ts
+          node --import tsx evals/v2-1-browser.ts
+          kill "$worker_pid"
+          wait "$worker_pid" || true
+          test -s .local/v21-browser-evidence/results.json
+          test -s .local/v21-browser-evidence/upload-in-flight.png
+          test -s .local/v21-browser-evidence/removal-confirm.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -247,6 +265,7 @@ jobs:
           include-hidden-files: true
           path: |
             .local/v2-browser-evidence/
+            .local/v21-browser-evidence/
             .local/v2-spatial-evidence/
             .local/v2-isolated-blobs/exports/
             .local/v2-*.log

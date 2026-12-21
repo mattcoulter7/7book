@@ -88,15 +88,17 @@ export function parseSidecar(filename: string, text: string) {
     const instant = seconds && Number.isSafeInteger(seconds) && seconds >= -4_000_000_000 && seconds < 7_258_118_400
       ? new Date(seconds * 1000).toISOString() : null;
     const capture = parseCapture(instant, "Google Photos")?.instant ?? null;
-    const { latitude, longitude } = data.geoData ?? {};
-    const places = point(latitude, longitude) ?? point(data.geoDataExif?.latitude, data.geoDataExif?.longitude);
+    const geoData = point(data.geoData?.latitude, data.geoData?.longitude);
+    const geoDataExif = point(data.geoDataExif?.latitude, data.geoDataExif?.longitude);
+    const places = geoDataExif ?? geoData;
     const people = data.people?.flatMap((person) => {
       const result = z.object({ name: z.string().trim().min(1).max(150).regex(/^[^\p{Cc}]+$/u) }).safeParse(person);
       return result.success ? [result.data.name.normalize("NFC")] : [];
     });
     const url = googlePhotoUrl(data.url);
     if (!capture && !places && !people?.length && !url) throw new BookError("SIDECAR_EMPTY", "This JSON file has no supported photo metadata.");
-    return { source: "Google Photos", title: data.title, capture, ...places, ...(people?.length ? { people } : {}), ...(url ? { url } : {}) };
+    return { source: "Google Photos", title: data.title, capture, ...places, ...(geoData ? { geoData } : {}),
+      ...(geoDataExif ? { geoDataExif } : {}), ...(people?.length ? { people } : {}), ...(url ? { url } : {}) };
   }
   if (/<!DOCTYPE|<!ENTITY/iu.test(text)) throw new BookError("SIDECAR_XML", "This XMP file could not be imported.");
   const tag = (name: string) => new RegExp(name + "=[\"']([^\"']{1,100})[\"']", "iu").exec(text)?.[1]

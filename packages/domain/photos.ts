@@ -116,7 +116,8 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     FROM upload_session s JOIN processing_task t ON t.kind='complete' AND t.input_key=s.id::text
     WHERE s.project=$1 AND s.owner=$2 AND s.state='transferring' AND s.created_at>now()-interval '7 days'
     ORDER BY t.state='failed' DESC,s.created_at DESC LIMIT 12`, [project, owner]);
-  return { ...result, transfers, photos: result.photos.slice(0, photoPageSize),
+  const context = await import("./context-source").then(({ readContextOverview }) => readContextOverview(owner, project));
+  return { ...result, transfers, context, photos: result.photos.slice(0, photoPageSize),
     next: result.photos.length > photoPageSize ? result.photos[photoPageSize - 1].id : null };
 }
 

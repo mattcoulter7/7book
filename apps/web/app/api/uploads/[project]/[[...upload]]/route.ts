@@ -3,6 +3,7 @@ import { FileStore } from "@tus/file-store";
 import { Server } from "@tus/server";
 import { BookError, id } from "@7book/contracts";
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, uploadLifetimeMs } from "@7book/contracts/photos";
+import { standaloneContextProduct, maxContextBytes, maxSmallContextBytes, type ContextScope } from "@7book/contracts/takeout";
 import { pool } from "@7book/db";
 import { origin, requireAccount, requireOrigin } from "@7book/domain/auth";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "@7book/domain/photo-ingestion";
@@ -33,12 +34,20 @@ function uploadServer() {
       const { owner, project } = requests.get(request)!;
       const batch = id.safeParse(upload.metadata?.batch);
       const name = upload.metadata?.name?.replace(/[/\\\p{Cc}]/gu, "").trim() ?? "";
-      if (!batch.success || !upload.size || !(hasPhotoExtension(name) || isPhotoArchive(name)) || Array.from(name).length > 255) {
+      // Uppy serialises every allowlisted missing metadata value as "undefined".
+      const scope = upload.metadata?.contextScope === "undefined" ? undefined : upload.metadata?.contextScope;
+      const targetValue = upload.metadata?.contextTarget === "undefined" ? undefined : upload.metadata?.contextTarget;
+      const target = targetValue ? id.safeParse(targetValue) : null;
+      if (scope && !["book", "batch", "library"].includes(scope) || target && !target.success) throw new BookError("CONTEXT_SCOPE", "Choose where to use your context files.", 400);
+      const context = scope === "book" || scope === "batch" || scope === "library" ? { scope: scope as ContextScope, target: target?.success ? target.data : null, activity: upload.metadata?.contextActivity === "1" } : undefined;
+      const product = context && standaloneContextProduct(name);
+      if (!batch.success || !upload.size || !(hasPhotoExtension(name) || isPhotoArchive(name) || product) || Array.from(name).length > 255) {
         throw new BookError("INVALID_PHOTO", "Choose a photo file or ZIP archive.", 400);
       }
-      if (!isPhotoArchive(name) && upload.size > maxPhotoBytes) throw new BookError("PHOTO_TOO_LARGE", "Photos can be up to 100 MiB.", 413);
+      const limit = product ? product === "timeline" ? maxContextBytes : maxSmallContextBytes : maxPhotoBytes;
+      if (!isPhotoArchive(name) && upload.size > limit) throw new BookError("PHOTO_TOO_LARGE", product ? "This context file is too large." : "Photos can be up to 100 MiB.", 413);
       await registerPhotoUpload({ upload: upload.id, project, owner, batch: batch.data, name, bytes: upload.size,
-        relative: upload.metadata?.relativePath ?? undefined, device: true });
+        relative: upload.metadata?.relativePath ?? undefined, device: true, context });
       return { metadata: { name } };
     },
     async onUploadFinish(_request, upload) {
