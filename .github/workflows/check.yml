@@ -234,7 +234,8 @@ jobs:
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 > .local/v2-image.log 2>&1 &
           image_pid=$!
           npm run renderer > .local/v2-renderer.log 2>&1 &
-          SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0 SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
+          export SEVEN_V23_UX=0 SEVEN_V23_CONTEXT=0
+          SEVEN_V21_CONTEXT=1 SEVEN_V21_CALENDAR_FILE_ONLY=1 npm run start -- --hostname 127.0.0.1 --port 5300 > .local/v2-web.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
