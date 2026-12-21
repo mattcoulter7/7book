@@ -50,7 +50,9 @@ async function main() {
         const bar = (await toolbar.boundingBox())!;
         const activity = (await page.locator(".activity-trigger").boundingBox())!;
         assert.ok(bar.x >= 0 && bar.x + bar.width <= width + 1, `Selection toolbar is clipped at ${width}px`);
-        assert.ok(bar.x + bar.width + 2 <= activity.x || bar.y + bar.height + 2 <= activity.y, `Selection overlaps Activity at ${width}px`);
+        assert.ok(bar.x + bar.width + 2 <= activity.x || activity.x + activity.width + 2 <= bar.x ||
+          bar.y + bar.height + 2 <= activity.y || activity.y + activity.height + 2 <= bar.y,
+          `Selection overlaps Activity at ${width}px: ${JSON.stringify({ bar, activity })}`);
       }
       await toolbar.getByRole("button", { name: "Remove from book" }).click();
       const panel = page.getByRole("dialog", { name: "Change selected photos" });

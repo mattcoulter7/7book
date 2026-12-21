@@ -467,7 +467,7 @@ html:has(.activity-trigger) { scroll-padding-bottom: max(76px, calc(env(safe-are
 .tile-stack + .tile-progress ~ .tile-review, .wave-tile:has(.tile-stack) .tile-review { right: 0; bottom: 26px; }
 @media (hover: none) { .tile-select { opacity: 1; } }
 .wave-gallery { --gallery-selection-left: 14px; --gallery-selection-right: 14px; --gallery-selection-bottom: max(12px, env(safe-area-inset-bottom)); }
-body:has(.activity-trigger) .wave-gallery { --gallery-selection-right: 164px; }
+body:has(.activity-trigger) .wave-gallery { --gallery-selection-right: calc(var(--activity-trigger-width, 164px) + max(16px, env(safe-area-inset-right)) + 6px); }
 .gallery-selection-bar { position: fixed; bottom: var(--gallery-selection-bottom); left: var(--gallery-selection-left); z-index: 5;
   max-width: calc(100% - var(--gallery-selection-left) - var(--gallery-selection-right)); display: flex; flex-wrap: wrap; gap: 3px; align-items: center;
   border: 1px solid var(--ink); border-radius: 14px; background: var(--paper); padding: 5px 8px; box-shadow: 2px 3px 0 var(--ink); }

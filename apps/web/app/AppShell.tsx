@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Activity, Archive, Bell, BookOpen, ChartNoAxesColumn, CircleHelp, Images, MapPin, PanelTop, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useUploadStatus } from "./UploadManager";
 import { ActivityList, needsAttention } from "./ActivityList";
 import { SignOut } from "./SignOut";
@@ -118,6 +118,16 @@ export function AppShell({ name, avatar, external, hosted, version, modern, prot
   const attention = shown.some((item) => item.status === "Awaiting approval" ||
     needsAttention(item) && item.finished && Date.now() - new Date(item.finished).getTime() < 86_400_000);
   const showActivity = active > 0 || fresh || attention || uploads.failed > 0;
+  const floatingActivity = !prototype && Boolean(modern || open || showActivity);
+  useLayoutEffect(() => {
+    const button = toggle.current;
+    if (!floatingActivity || !button) return;
+    const root = document.documentElement;
+    const measure = () => root.style.setProperty("--activity-trigger-width", `${Math.ceil(button.getBoundingClientRect().width)}px`);
+    const observer = new ResizeObserver(measure);
+    measure(); observer.observe(button);
+    return () => { observer.disconnect(); root.style.removeProperty("--activity-trigger-width"); };
+  }, [floatingActivity]);
   function openActivity(from: HTMLButtonElement | null) {
     activityOpener.current = from;
     setActionStatus("");
