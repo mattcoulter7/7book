@@ -10,13 +10,16 @@ import { ReportPeriod } from "./ReportPeriod";
 import { readDownloadReport, readProcessingReport, reportBounds, reportingPeriods } from "@7book/domain/processing-report";
 import { bookFormats, bookSize } from "@7book/book/formats";
 import { v2Owner } from "@7book/domain/photo-placement";
-import { v22UxEnabled } from "@7book/domain/ux-version";
+import { v22UxEnabled, v23UxEnabled } from "@7book/domain/ux-version";
 import { pool } from "@7book/db";
 import { readUploadReview, readUploadReviews, type UploadQuote } from "@7book/domain/upload-review";
 import { UploadBatchProgress } from "../UploadBatchProgress";
 import { RefreshWhilePending } from "../RefreshWhilePending";
 import { approveBatch, continuePartialUpload, discardBatch, recalculateCosts, savePrice } from "./actions";
 import "./reports.css";
+import { listContextReceipts,contextHistoryPage,contextHistoryPageSize } from "@7book/domain/account-context-import";
+import { contextEnabled } from "@7book/domain/context-types";
+import { contextLabel } from "@7book/contracts/takeout";
 
 const number = new Intl.NumberFormat("en-AU");
 const shortDate = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -30,7 +33,7 @@ function quoteCost(quote: UploadQuote) {
   return quote.toProcess === 0 ? "No processing cost" : "Add your model’s prices";
 }
 
-export default async function Reports({ searchParams }: { searchParams: Promise<{ batch?: string; period?: string; from?: string; through?: string; notice?: string; uploads?: string; downloads?: string }> }) {
+export default async function Reports({ searchParams }: { searchParams: Promise<{ batch?: string; period?: string; from?: string; through?: string; notice?: string; uploads?: string; downloads?: string;imports?:string }> }) {
   const user = await account(await headers());
   if (!user?.onboarded) redirect("/");
   const query = await searchParams;
@@ -40,21 +43,25 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const invalidDates = period === "custom" && (!from || !through || from > through);
   const v2Account = await v2Owner(pool, user.id);
   const modern = v22UxEnabled(user.id) && v2Account;
+  const prototype=modern&&v23UxEnabled();
   const operator = !hosted && (!v2Account || user.is_owner);
   const range = invalidDates ? null : await reportBounds(period, user.timezone, from, through);
   const periodQuery = new URLSearchParams({ period, ...(from ? { from } : {}), ...(through ? { through } : {}) });
+  const contextPage=contextHistoryPage(query.imports);
+  const contextReceipts=contextEnabled()&&v2Account&&range?await listContextReceipts(user.id,range,(contextPage-1)*contextHistoryPageSize,contextHistoryPageSize+1):[];
   const uploadPage = query.uploads && /^[1-9]\d{0,4}$/u.test(query.uploads) ? Number(query.uploads) : 1;
   const pageSize = 25;
   const batch = query.batch ? id.safeParse(query.batch).data : undefined;
   if (query.batch && !batch) notFound();
   const downloadPage = Math.max(1, Math.min(10000, Number.parseInt(query.downloads ?? "1", 10) || 1));
+  const contextReportPath=(page:number)=>`/reports?${new URLSearchParams({...Object.fromEntries(periodQuery),...(uploadPage>1?{uploads:String(uploadPage)}:{}),...(downloadPage>1?{downloads:String(downloadPage)}:{}),...(page>1?{imports:String(page)}:{})})}`;
   const [rows, batches, price, review, balance, downloads] = await Promise.all([
     invalidDates ? [] : readProcessingReport(user.id, period, user.timezone, from, through), invalidDates && modern ? [] : readUploadReviews(user.id, (uploadPage - 1) * pageSize, pageSize + 1, undefined, modern ? range ?? undefined : undefined), loadAssessmentPrice(user.id),
     batch ? readUploadReview(user.id, batch).catch((error: unknown) => {
       if (error instanceof BookError && error.status === 404) notFound();
       throw error;
     }) : null,
-    hosted && batch ? getCreditBalance(user.id) : null,
+    hosted && (batch||prototype) ? getCreditBalance(user.id) : null,
     modern && range ? readDownloadReport(user.id, range, (downloadPage - 1) * 25) : [],
   ]);
   const timestamp = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: user.timezone });
@@ -74,8 +81,20 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     ...(hosted ? [{ label: "Credits used", values: rows.map((row) => row.credits) }]
       : currencies.map((currency) => ({ label: "Cost · " + currency,
         values: rows.map((row) => row.spend.find((entry) => spendKey(entry) === currency)?.cost ?? 0) })))];
-  return <section className="workspace-content reports-page">
+  const processed=rows.reduce((sum,row)=>sum+row.photos,0);
+  const costSummary=[...totals].map(([key,cost])=>money(cost,key.split(" ")[0])+" "+key.split(" ")[1]).join(" · ");
+  return <section className={`workspace-content reports-page${prototype?" prototype-reports":""}`}>
     <header className="section-heading"><h1>Reports</h1>{modern && <ReportPeriod key={period} period={period} from={from} through={through} />}</header>
+    {prototype&&<div className="report-overview">
+      <section className="report-balance"><small>{hosted?"Credits available":"Processing costs"}</small><h2>{hosted&&balance?plural(balance.available,"credit")+" left":costSummary||"No priced assessments"}</h2>
+        <p>{hosted?<Link href="/billing">View credits</Link>:unpriced?plural(unpriced,"assessment")+" without a price":"Costs for the selected period."}</p></section>
+      <section className="workspace-section report-summary"><small>Processing</small><h2>{plural(processed,"photo")}{hosted&&` · ${plural(credits,"credit")}`}</h2>
+        <p>{plural(assessments,"completed assessment")}{modern&&` · ${plural(downloads.filter(job=>job.state==="done").length,"download")} shown`}</p></section>
+    </div>}
+    {contextEnabled()&&v2Account&&range&&(contextReceipts.length>0||contextPage>1)&&<section className="workspace-section"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
+      <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map(receipt=><li key={receipt.id}><span><strong>{receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details"}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time></span><strong>0 credits</strong><Link href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>{receipt.state==="confirmed"||receipt.checking?"View progress":"Import details"}</Link></li>)}</ul>
+      {(contextPage>1||contextReceipts.length>contextHistoryPageSize)&&<nav className="photo-actions" aria-label="Place detail report pages">{contextPage>1&&<Link href={contextReportPath(contextPage-1)}>Newer imports</Link>}{contextReceipts.length>contextHistoryPageSize&&<Link href={contextReportPath(contextPage+1)}>Older imports</Link>}</nav>}
+    </section>}
     {review && batch && <section className="workspace-section report-review" aria-labelledby="review-upload">
       <Link href="/photos">← Photo library</Link>
       <h2 id="review-upload">{review.entry.name.join(", ") || "Upload details"}</h2>
@@ -150,8 +169,9 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         <button className="quiet" type="submit">Recalculate historical costs</button>
       </form>}
     </details>}
-    {(batches.length > 0 || uploadPage > 1) && <section className="workspace-section">
+    {(prototype||batches.length > 0 || uploadPage > 1) && <section className="workspace-section report-upload-card">
       <h2>Uploads</h2>
+      {prototype&&!batches.length&&<p>No photo uploads in this period.</p>}
       <RefreshWhilePending pending={Boolean(batches.some((entry) => entry.preparing || entry.progress?.processing?.active))} timeout={0} />
       <ul className="report-uploads">{batches.slice(0, pageSize).map((entry) => <li key={entry.id}>
         <span><strong>{entry.name}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time></span>
@@ -163,8 +183,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         {batches.length > pageSize && <Link className="quiet" href={"/reports?uploads=" + (uploadPage + 1) + "&" + periodQuery}>Older uploads</Link>}
       </nav>}
     </section>}
-    <section className="workspace-section">
-      <div className="section-heading"><h2>Photo processing</h2>
+    <section className="workspace-section report-processing-card">
+      <div className="section-heading"><h2>{prototype?hosted?"Credits by day":"Photo processing by day":"Photo processing"}</h2>
         {!modern && <ReportPeriod key={period} period={period} from={from} through={through} />}
       </div>
       {invalidDates && <p role="status">Choose a start and end date in order.</p>}
@@ -179,9 +199,13 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         const maximum = series.values.reduce((max, value) => Math.max(max, value), 0);
         return maximum > 0 && <figure key={series.label} className="usage-chart">
           <figcaption>{series.label}</figcaption>
+          {prototype&&rows.length<=14?<div className="daily-usage" aria-hidden="true">{series.values.map((value,index)=><div key={rows[index].day}>
+            <div><span>{shortDate.format(new Date(rows[index].day))}</span><strong>{series.label==="Photos processed"?plural(value,"photo"):series.label==="Credits used"?plural(value,"credit"):money(value,series.label.split(" · ")[1].split(" ")[0])}</strong></div>
+            <span className="daily-usage-track"><span style={{width:`${value/maximum*100}%`}}/></span></div>)}</div>:<>
           <div className="usage-bars" aria-hidden="true">{series.values.map((value, index) =>
             <span key={rows[index].day} style={{ height: value ? Math.max(3, value / maximum * 100) + "%" : "0" }} />)}</div>
           <div aria-hidden="true">{shortDate.format(new Date(rows[0].day))}<span>{shortDate.format(new Date(rows.at(-1)!.day))}</span></div>
+          </>}
         </figure>;
       })}
       <details><summary>Daily figures</summary><table className="usage-table"><thead><tr>

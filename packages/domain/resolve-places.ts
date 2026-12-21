@@ -14,7 +14,9 @@ import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type Inge
 import { selectivePlaceVision } from "./place-vision";
 import { hosted } from "./credits";
 import { calendarFileOnly, contextAutomatic, contextEnabled, contextPolicyVersion } from "./context-types";
+import { contextEpoch, lockOwnerContext } from "./context-epoch";
 import { contextCandidates, loadContextWindow,contextCameraDevice } from "./context-retrieval";
+import { contextReceiptAttribution } from "./context-backfill";
 
 type Window = { id: string; owner: string; project: string | null; requested_version: string; local_day: string | null; hour_bucket: number | null };
 type Input = {
@@ -108,7 +110,12 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
   const started = performance.now();
   const disabled = Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount);
   const shadow = options.shadow ?? (disabled || process.env.SEVEN_V2_AUTOMATIC !== "1");
-  const contextWrites = contextAutomatic() && (options.rules ?? enabledRules()).has("context-sign") && !(await pool.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount;
+  const contextPaused = process.env.SEVEN_V23_CONTEXT_WRITES==="0" || Boolean((await pool.query("SELECT 1 FROM service_setting WHERE key='v23_context_writes_disabled' AND value='true'::jsonb")).rowCount);
+  const contextWrites = !contextPaused && contextAutomatic() && (options.rules ?? enabledRules()).has("context-sign") && !(await pool.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount;
+  const epoch = contextEnabled() ? await contextEpoch(pool, window.owner) : null;
+  const contextRefresh = epoch !== null && Boolean((await pool.query(`SELECT 1 FROM place_resolution_window
+    WHERE id=$1 AND context_requested_version>completed_version`,[id])).rowCount);
+  if(contextPaused&&contextRefresh&&!options.shadow){await releaseIngestionTask(task,120,false);return;}
   // In shadow mode record candidate outcomes with each experimental rule, without changing decisions.
   const rules = new Set(options.rules ?? (shadow ? new Set(allRules) : enabledRules()));
   if (!shadow && !contextWrites) rules.delete("context-sign");
@@ -131,6 +138,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
     const photos: PlacePhoto[] = [];
     const fingerprints = new Map<string, string>();
     const context = contextEnabled() && (contextWrites || shadow) ? await loadContextWindow(window, inputs) : null;
+    if(context?.incomplete)retry=true;
     for (const row of inputs) {
       signal.throwIfAborted();
       const point: Place | null = row.latitude != null && row.longitude != null ? { latitude: row.latitude, longitude: row.longitude } : null;
@@ -157,7 +165,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
           if (provider === spatialPlaceProvider && venues.some((v) => v.source === "overture" || v.source === "osm")) break;
         }
       }
-      if (!options.providers && row.target && !sign && point && venues.length && visionFrames < 3
+      if (!options.providers && !contextRefresh && row.target && !sign && point && venues.length && visionFrames < 3
         && venues.some((venue) => venue.source !== "personal") && process.env.SEVEN_V2_SELECTIVE_VISION === "1") {
         visionFrames++;
         try {
@@ -185,7 +193,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
       }) : {matches:[],stops:[]};
       const contextual=gathered.matches;
       const qualified = contextual.filter((match) => match.verified);
-      if (!options.providers && row.target && sign && !premises && qualified.length && visionFrames < 3 &&
+      if (!options.providers && !contextRefresh && row.target && sign && !premises && qualified.length && visionFrames < 3 &&
         process.env.SEVEN_V2_SELECTIVE_VISION === "1") {
         visionFrames++;
         try {
@@ -261,15 +269,39 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
       for (const { left_asset, right_asset } of pairs) different.add([left_asset, right_asset].sort().join(":"));
     }
     const decisions = resolvePlacePhotos(photos, rules, different);
+    const scopedConflicts = new Map<string,string[]>();
+    if (window.project && contextWrites && context && !context.incomplete && !retry) {
+      const {rows} = await pool.query<{asset:string;refs:string[]}>(`SELECT d.asset,array_agg(DISTINCT 'context:'||local.id::text ORDER BY 'context:'||local.id::text) AS refs
+        FROM photo_place_decision d JOIN context_decision_dependency dep ON dep.decision=d.id
+        JOIN context_observation base ON base.id=dep.observation
+        JOIN context_observation local ON local.owner=d.owner AND local.origin_group=base.origin_group AND local.kind=base.kind
+        JOIN context_import grant_local ON grant_local.id=local.source AND grant_local.state='active'
+        WHERE d.owner=$1 AND d.project IS NULL AND d.mode='automatic' AND d.asset=ANY($3::uuid[])
+        AND (grant_local.project=$2 OR grant_local.scope='batch' AND EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.asset=d.asset AND n.batch=grant_local.batch)
+          AND (EXISTS(SELECT 1 FROM project_source_batch b WHERE b.project=$2 AND b.batch=grant_local.batch) OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=grant_local.batch AND b.project=$2)))
+        AND ROW(local.start_at,local.end_at,local.status,local.name,local.address,local.latitude,local.longitude)
+          IS DISTINCT FROM ROW(base.start_at,base.end_at,base.status,base.name,base.address,base.latitude,base.longitude)
+        AND (coalesce((local.details->>'sequence')::int,0),coalesce(local.details->>'modified','')) >=
+          (coalesce((base.details->>'sequence')::int,0),coalesce(base.details->>'modified',''))
+        GROUP BY d.asset`,[window.owner,window.project,targets.map(row=>row.asset)]);
+      for(const row of rows)scopedConflicts.set(row.asset,row.refs);
+    }
     const patches: AutomaticPlacePatch[] = targets.flatMap((row) => {
       const decision = decisions.get(row.asset)!;
-      if (shadow || decision.outcome === "manual" || retry && decision.outcome !== "automatic") return [];
+      if (shadow || decision.outcome === "manual" || (retry||context?.incomplete) && decision.outcome !== "automatic") return [];
+      if (!contextWrites && (row.source === "context-sign" || row.source === "context-conflict")) return [];
       // Disconnect removes new Calendar evidence, while saved placements remain available.
       if (!calendar.connection && !options.calendar && row.source === "calendar-sign" && decision.outcome !== "automatic") return [];
+      const conflicts = decision.outcome !== "automatic" ? scopedConflicts.get(row.asset) : undefined;
       return [{ asset: row.asset, expectedRevision: row.revision, fingerprint: row.capture_fingerprint,
-        place: decision.place ? byIdentity.get(decision.place) ?? null : null, rule: decision.rule, evidence: decision.evidence }];
+        place: decision.place ? byIdentity.get(decision.place) ?? null : null, rule: decision.rule,
+        evidence: conflicts ?? decision.evidence, suppressInheritance:Boolean(conflicts?.length) }];
     });
     const committed = await transaction(async (tx) => {
+      if (epoch !== null) {
+        await lockOwnerContext(tx, window.owner);
+        if (await contextEpoch(tx, window.owner) !== epoch) return false;
+      }
       const valid = async () => {
         // Locks are taken after project and asset locks by the shared commit command.
         if (!(await tx.query("SELECT 1 FROM place_resolution_window WHERE id=$1 AND requested_version=$2 FOR UPDATE", [id, window.requested_version])).rowCount) return false;
@@ -280,7 +312,7 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
         [inputs.filter(({ public_approved }) => public_approved).map(({ asset }) => asset)])).rowCount) return false;
         if (calendar.connection && (await calendarRetired() || !(await tx.query("SELECT 1 FROM google_calendar_connection WHERE id=$1 AND owner=$2 AND NOT needs_reconnect", [calendar.connection, window.owner])).rowCount)) return false;
         if (context) {
-          if (contextWrites && (await tx.query("SELECT 1 FROM service_setting WHERE key='v21_context_writes_disabled' AND value='true'::jsonb")).rowCount) return false;
+          if (contextWrites && (await tx.query("SELECT 1 FROM service_setting WHERE key IN ('v21_context_writes_disabled','v23_context_writes_disabled') AND value='true'::jsonb")).rowCount) return false;
           if ((await tx.query(`SELECT 1 FROM jsonb_to_recordset($1::jsonb) x(id uuid,revision bigint)
             LEFT JOIN context_import c ON c.id=x.id AND c.owner=$2 AND c.state='active' WHERE c.revision IS DISTINCT FROM x.revision LIMIT 1`,
           [JSON.stringify(context.versions), window.owner])).rowCount) return false;
@@ -301,7 +333,8 @@ export async function runPlaceResolution(task: IngestionTask, signal: AbortSigna
           : [JSON.stringify(inputs.map(({ asset, input_fingerprint }) => ({ asset, input_fingerprint })))]);
         return !stale.length;
       };
-      const changed = await commitAutomaticPlaces(tx, window.owner, patches, valid, window.project);
+      const receipts=epoch===null?undefined:await contextReceiptAttribution(tx,window.owner,id,patches);
+      const changed = await commitAutomaticPlaces(tx, window.owner, patches, valid, window.project, { receipts });
       if (!changed) return false;
       assignments += changed.length;
       const questionChanges: string[] = [];

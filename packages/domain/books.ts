@@ -20,6 +20,8 @@ import { addBookMapArtwork } from "./book-map-artwork";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
 import { v22UxEnabled } from "./ux-version";
 import { effectivePhotoPlacement, placeDayKey, auditPlaceDayMemories } from "./place-day";
+import { contextPublicationPending } from "./context-backfill";
+import { lockOwnerContext } from "./context-epoch";
 
 type Book = { id: string; owner: string; title: string; revision: number; pipeline_version: number; conversion_draft: boolean; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
   photo_fit: "fill" | "fit"; pick_count: number; size: BookSize;
@@ -59,9 +61,10 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   if (!book) return null;
   book.size = bookSize(book.size);
   const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">
-    & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean; place_source: string | null }>(`SELECT
+    & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean; place_source: string | null; photo_count:number }>(`SELECT
     m.id,m.title,m.title_manual,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,m.latitude,m.longitude,location_confirmed,
-    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,m.place_id,canonical.source AS place_source,CASE WHEN m.note_printable THEN m.context_note END AS note
+    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,m.place_id,canonical.source AS place_source,CASE WHEN m.note_printable THEN m.context_note END AS note,
+    (SELECT count(*)::int FROM visible_memory_asset ma WHERE ma.memory=m.id) AS photo_count
     FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip LEFT JOIN place canonical ON canonical.id=m.place_id WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
@@ -109,13 +112,27 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   const cover = book.include_cover ? (override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y } : suggested) : undefined;
   const memoryRevisions = Object.fromEntries(published.map(({ memory }) => [memory.id, memory.revision]));
   const visits = ordered.map(({ memory, day, location }) => ({ id: memory.id, placeId: memory.place_id ?? null,
-    title: location || rememberedName(memory.title) || day || "Undated memory", day, included: memory.included }));
+    title: location || rememberedName(memory.title) || day || "Undated memory", day, included: memory.included, photoCount:memory.photo_count }));
   return { book, stories, photos, cover, coverPhotos, memoryRevisions, visits, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
 }
 
 async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<ReturnType<typeof loadBook>>>, strict: boolean) {
   return layoutBook(book.title, book.revision, stories, book.map, strict, cover, book.map ? await mapRegions() : undefined,
     { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit, size: book.size });
+}
+
+/** Read-only, revision-bound size preview using the same print layout as the saved book. */
+export async function readBookSizePreview(viewer:string,project:string,size:BookSize,expectedRevision:number,asset?:string,editor=false){
+  return transaction(async tx=>{
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const data=await loadBook(tx,viewer,project,editor?"edit":null);
+    if(!data||data.book.pipeline_version!==2||data.book.conversion_draft)throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
+    if(data.book.revision!==expectedRevision)throw new BookError("PREVIEW_CHANGED","The book changed. Open the current size preview.",409);
+    const cover=data.book.cover_asset&&!data.invalidCover?data.cover:data.book.include_cover?suggestCover(data.coverPhotos,data.stories.map(story=>story.hero),size):undefined;
+    const scene=await sceneForBook({...data,book:{...data.book,size},cover},false);
+    const page=scene.pages.find(page=>page.memory&&page.frames.some(frame=>frame.asset===asset))??scene.pages.find(page=>page.memory&&page.frames.length)??scene.pages[0];
+    return {revision:data.book.revision,size,width:scene.width,height:scene.height,page,pages:scene.pages.length,collages:scene.pages.filter(page=>page.frames.length>1).length};
+  });
 }
 
 export async function readBookOccurrences(owner: string, project: string, editor = false, existingTx?: Tx) {
@@ -238,6 +255,10 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
   let coverageBlocked = false;
   if (book.pipeline_version === 2) {
     coverageBlocked = Boolean(pending.transferring) || !scene.pages.some((page) => page.memory && page.frames.length);
+    if (await contextPublicationPending(tx, book.owner, book.id)) {
+      issues.push("Updating places. You can download the refreshed book when its places are up to date.");
+      coverageBlocked = true;
+    }
     const { rows: conflicts } = await tx.query<{ title: string; place_pick_conflict: string }>(`SELECT title,place_pick_conflict FROM memory
       WHERE project=$1 AND included AND place_pick_conflict IS NOT NULL AND EXISTS(SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=memory.id)`, [book.id]);
     for (const memory of conflicts) {
@@ -277,6 +298,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
 
 export async function editBook(owner: string, project: string, data: z.infer<typeof bookAction>) {
   return transaction(async (tx) => {
+    if (data.op === "export") await lockOwnerContext(tx,owner);
     const current = await lockProject(tx, owner, project, data.op !== "export" && data.op !== "retryExport");
     if (data.op === "export" && current.pipeline_version === 2) {
       const scope = `book:export:${project}`;

@@ -89,9 +89,9 @@ async function clearStaging(upload: string) {
   await Promise.all(["", ".json"].map((suffix) => rm(storagePath(`${photoStaging}/${upload}${suffix}`), { force: true })));
 }
 
-type ContextSession = { owner: string; project: string; batch: string; name: string; context_scope: ContextScope | null; context_target: string | null; context_activity: boolean };
+type ContextSession = { owner: string; project: string; batch: string; name: string; created_at: Date; context_scope: ContextScope | null; context_target: string | null; context_activity: boolean };
 function contextConsent(session: ContextSession): ContextConsent | null {
-  return contextEnabled() && session.context_scope ? { scope: session.context_scope, target: session.context_target, activity: session.context_activity } : null;
+  return contextEnabled() && session.context_scope ? { scope: session.context_scope, target: session.context_target, activity: session.context_activity, confirmedAt:session.created_at } : null;
 }
 
 async function completeContextFile(task: IngestionTask, upload: string, path: string, session: ContextSession & { name: string }, product: ContextProduct, consent: ContextConsent, signal?: AbortSignal) {

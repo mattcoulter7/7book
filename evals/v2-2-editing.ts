@@ -86,7 +86,11 @@ async function main() {
       }, savedSize);
       console.log(`Changing size from ${savedSize} to ${value}`);
       try {
-        await mutate(() => sizeControl.selectOption(value));
+        if(await page.locator(".prototype-book-settings").count()){
+          await sizeControl.selectOption(value);await page.locator(`[data-size-preview="${value}"]`).waitFor();
+          assert.equal((await readBook(owner,project))!.book.size,savedSize);
+          await mutate(()=>page.getByRole("button",{name:"Apply size",exact:true}).click());
+        }else await mutate(() => sizeControl.selectOption(value));
       } catch (error) {
         console.log("Size control after failed action", await page.locator("#book-settings select").first().evaluate((node: HTMLSelectElement) => ({ value: node.value, disabled: node.disabled, open: node.closest("details")?.open })));
         await page.screenshot({ path: `${evidence}/size-change-failure.png` });

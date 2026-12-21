@@ -1,21 +1,24 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Activity, Archive, Bell, BookOpen, ChartNoAxesColumn, CircleHelp, Images, MapPin, PanelTop, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUploadStatus } from "./UploadManager";
 import { ActivityList, needsAttention } from "./ActivityList";
 import { SignOut } from "./SignOut";
 import type { readActivity } from "@7book/domain/activity";
+import type { listContextReceipts } from "@7book/domain/account-context-import";
 
 type Item = Awaited<ReturnType<typeof readActivity>>[number];
-export function AppShell({ name, avatar, external, hosted, version, modern, children }: {
-  name: string; avatar?: number; external: boolean; hosted: boolean; version: string; modern?: boolean; children: ReactNode;
+export function AppShell({ name, avatar, external, hosted, version, modern, prototype, placeDetails, children }: {
+  name: string; avatar?: number; external: boolean; hosted: boolean; version: string; modern?: boolean; prototype?: boolean; placeDetails?: boolean; children: ReactNode;
 }) {
   const pathname = usePathname();
+  const query = useSearchParams();
   const project = /^\/projects\/([a-f0-9-]{36})$/iu.exec(pathname)?.[1];
   const [activity, setActivity] = useState<Item[]>([]);
+  const [details,setDetails]=useState<Awaited<ReturnType<typeof listContextReceipts>>>([]);
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
@@ -89,6 +92,13 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
   }, []);
 
   useEffect(() => { if (open) panel.current?.focus({ preventScroll: true }); }, [open]);
+  useEffect(()=>{
+    if(!placeDetails)return;
+    const stop=new AbortController();
+    const read=async()=>{try{const response=await fetch("/api/place-details",{cache:"no-store",signal:stop.signal});if(response.ok&&!stop.signal.aborted)setDetails(await response.json())}catch{}};
+    void read();const timer=window.setInterval(read,8000);window.addEventListener("7book-transfer-finished",read);
+    return()=>{stop.abort();window.clearInterval(timer);window.removeEventListener("7book-transfer-finished",read)};
+  },[placeDetails]);
   useEffect(() => {
     if (!profile) return;
     function outside(event: PointerEvent) {
@@ -100,7 +110,9 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
   const localIds = new Set(uploads.files.map((file) => file.transfer));
   const shown = activity.filter((item) => (!item.upload || !localIds.has(item.upload)) &&
     (!isComplete(item) || !dismissed.includes(item.id)));
-  const active = (activity[0]?.currentTotal ?? 0) + uploads.files.filter((file) =>
+  const contextActive=details.filter(receipt=>receipt.state==="confirmed"||receipt.checking||receipt.state==="inspecting"&&!uploads.files.some(file=>file.project==="context"&&file.batch===receipt.id)).length;
+  const returnPath=pathname==="/"?"/photos":pathname+(query.size?`?${query}`:"");
+  const active = (activity[0]?.currentTotal ?? 0) + contextActive + uploads.files.filter((file) =>
     !file.failed && !activity.some((item) => item.cancelable && item.upload === file.transfer)).length;
   const fresh = shown.some((item) => item.status === "Ready" && item.finished && Date.now() - new Date(item.finished).getTime() < 90_000);
   const attention = shown.some((item) => item.status === "Awaiting approval" ||
@@ -114,7 +126,7 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
   function closeActivity() {
     const opener = activityOpener.current;
     setOpen(false);
-    (opener === toggle.current && !showActivity ? profileToggle.current : opener)?.focus({ preventScroll: true });
+    (opener === toggle.current && !prototype && !showActivity ? profileToggle.current : opener)?.focus({ preventScroll: true });
   }
   function dismiss() {
     const next = [...new Set([...dismissed, ...shown.filter(isComplete).map((item) => item.id)])].slice(-160);
@@ -138,18 +150,24 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
     finally { setCanceling(false); }
   }
   const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]?.toUpperCase()).join("") || "7";
+  const activityButton = <button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
+    aria-controls={open ? "activity-overlay" : undefined} onClick={(event) => open ? closeActivity() : openActivity(event.currentTarget)}>
+    <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " in progress or waiting"}>{active}</span>}
+  </button>;
   return <>
-    <header className="site-header rail wave-rail">
+    <header className={prototype ? "site-header horizontal-header" : "site-header rail wave-rail"}>
       <div className="identity"><Link className="wordmark" href="/">7book</Link>{!hosted && <span className="pill">Free beta</span>}</div>
       <nav aria-label="Workspace">
-        <Link href="/" aria-current={pathname === "/" ? "page" : undefined}><BookOpen size={18} /> My books</Link>
+        <Link href="/" aria-current={pathname === "/" || prototype && Boolean(project) ? "page" : undefined}><BookOpen size={18} /> My books</Link>
         <Link href="/photos" aria-current={pathname === "/photos" ? "page" : undefined}><Images size={18} /> All photos</Link>
         <Link href="/places" aria-current={pathname === "/places" ? "page" : undefined}><MapPin size={18} /> Your places</Link>
-        {!modern && <><Link href="/reports"><ChartNoAxesColumn size={18} /> Reports</Link>
+        {prototype && <Link href="/reports" aria-current={pathname === "/reports" ? "page" : undefined}><ChartNoAxesColumn size={18} /> Reports</Link>}
+        {!prototype && !modern && <><Link href="/reports"><ChartNoAxesColumn size={18} /> Reports</Link>
           {hosted && <><Link href="/archive"><Archive size={18} /> Archive</Link><Link href="/notifications"><Bell size={18} /> Notifications</Link><Link href="/help"><CircleHelp size={18} /> Help</Link></>}
           {project && <div className="rail-book"><small>Current book</small><Link href={pathname + "?view=memories"} scroll={false}><PanelTop size={17} /> Memories</Link>
             <Link href={pathname + "?view=book"}><BookOpen size={17} /> Book preview</Link></div>}</>}
       </nav>
+      {prototype && <div className="header-activity">{activityButton}</div>}
       <div ref={profileMenu} className="rail-profile" onBlur={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProfile(false);
       }} onKeyDown={(event) => {
@@ -166,13 +184,13 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
         {profile && <div className="profile-menu" id="profile-menu">
           <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
           {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
-          {modern && <><Link onClick={() => setProfile(false)} href="/reports">Reports</Link>
+          {(modern || prototype) && <>{!prototype && <Link onClick={() => setProfile(false)} href="/reports">Reports</Link>}
             <Link onClick={() => setProfile(false)} href="/archive">Archived books</Link>
             {hosted && <Link onClick={() => setProfile(false)} href="/notifications">Notifications</Link>}
             {hosted && <Link onClick={() => setProfile(false)} href="/help">Help</Link>}</>}
           <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
           <Link onClick={() => setProfile(false)} href="/how-it-works">How it works</Link>
-          {hosted && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
+          {(hosted || placeDetails) && <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>}
           <button className="quiet" type="button" onClick={() => {
             setProfile(false);
             if (open) { activityOpener.current = profileToggle.current; panel.current?.focus({ preventScroll: true }); }
@@ -183,14 +201,13 @@ export function AppShell({ name, avatar, external, hosted, version, modern, chil
         </div>}
       </div>
     </header>
-    {(modern || open || showActivity) && <div ref={dock} className="activity-dock"><button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
-      aria-controls={open ? "activity-overlay" : undefined} onClick={(event) => open ? closeActivity() : openActivity(event.currentTarget)}>
-      <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " in progress or waiting"}>{active}</span>}
-    </button></div>}
+    {!prototype && (modern || open || showActivity) && <div ref={dock} className="activity-dock">{activityButton}</div>}
     {open && <aside ref={panel} tabIndex={-1} className="activity-overlay panel" id="activity-overlay" aria-label="Activity"
       onKeyDown={(event) => { if (event.key === "Escape") closeActivity(); }}>
       <div className="section-heading"><h2>Activity</h2><button className="icon-button" aria-label="Close activity" title="Close activity" onClick={closeActivity}><X size={19} /></button></div>
       <div className="activity-content">
+        {placeDetails && <Link href={`/place-details?${new URLSearchParams({return:returnPath,...(project?{fromBook:project}:{})})}`} className="quiet button" onClick={closeActivity}>Add place details</Link>}
+        {details.filter(receipt=>receipt.state==="inspecting"||receipt.state==="confirmed"||receipt.checking||receipt.state==="active").slice(0,6).map(receipt=><div className="context-activity" key={receipt.id}><strong>Place details</strong><small>{receipt.checking||receipt.state==="confirmed"?"Updating places":receipt.state==="active"?"Details saved · 0 credits":receipt.files.length===receipt.expectedFiles&&receipt.files.every(file=>file.state!=="transferring")?"Ready to confirm":"Checking files"}</small><Link href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(returnPath)}`} onClick={closeActivity}>View details</Link></div>)}
         {external && <p>Photo processing may send photos to an external service.</p>}
         {actionStatus && <p role="status">{actionStatus}</p>}
         <ActivityList items={shown} uploads={uploads} canceling={canceling} cancel={cancel} close={closeActivity} modern={modern} />

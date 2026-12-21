@@ -6,6 +6,7 @@ type Stop = { anchor: string; label: string; trip?: string; year?: string };
 
 export function MemoryScrubber({ stops, jump, placeDays = false }: { stops: Stop[]; jump: (stop: Stop) => void; placeDays?: boolean }) {
   const [active, setActive] = useState(0);
+  const scrubber=useRef<HTMLDivElement>(null);
   const landing = useRef<number | "moving">(undefined);
   const settle = useRef(0);
   useEffect(() => {
@@ -16,8 +17,7 @@ export function MemoryScrubber({ stops, jump, placeDays = false }: { stops: Stop
         if (landing.current === "moving" || landing.current === window.scrollY) return;
         landing.current = undefined;
         let next = 0;
-        const header = document.querySelector<HTMLElement>(".project-head");
-        const top = header && getComputedStyle(header).position === "sticky" ? header.offsetHeight + 17 : 20;
+        const top=(scrubber.current?Number.parseFloat(getComputedStyle(scrubber.current).top)||15:15)+5;
         for (const [index, stop] of stops.entries()) {
           const node = document.getElementById(stop.anchor);
           if (node?.getClientRects().length && node.getBoundingClientRect().top <= top) next = index;
@@ -47,7 +47,7 @@ export function MemoryScrubber({ stops, jump, placeDays = false }: { stops: Stop
     cancelAnimationFrame(settle.current);
     settle.current = requestAnimationFrame(() => { landing.current = window.scrollY; });
   }
-  return <div className="memory-scrubber">
+  return <div className="memory-scrubber" ref={scrubber}>
     <span aria-hidden="true">{year}</span>
     <div className="memory-scrubber-track">
     <input type="range" min={0} max={stops.length - 1} value={Math.min(active, stops.length - 1)}

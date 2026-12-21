@@ -27,7 +27,7 @@ async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, 
 }
 
 async function run() {
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_e2e");
+  assert.ok(["/seven_v2_e2e","/seven_v23_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use an isolated ingestion database");
   const owner = randomUUID(), token = randomUUID(), reference = randomUUID();
   await mkdir(evidence, { recursive: true });
   await transaction(async (tx) => {
@@ -56,7 +56,8 @@ async function run() {
     const page = await context.newPage();
     page.setDefaultTimeout(90_000);
     await page.goto("/");
-    await page.getByRole("link", { name: "Make a book", exact: true }).click();
+    const firstRun=page.getByRole("link",{name:"Add my photos",exact:true});
+    if(await firstRun.count())await firstRun.click();else await page.getByRole("link", { name: "Make a book", exact: true }).click();
     await page.waitForURL(/\/photos\?make=1&intent=/);
     intent = new URL(page.url()).searchParams.get("intent")!;
     const chooser = page.waitForEvent("filechooser");
@@ -117,6 +118,11 @@ async function run() {
     await page.getByRole("button", { name: "Export book", exact: true }).click();
     const downloadLink = page.getByRole("link", { name: "Download PDF", exact: true });
     await downloadLink.waitFor({ timeout: 180_000 });
+    if(process.env.SEVEN_V23_UX!=="0"){
+      assert.equal(new URL(page.url()).searchParams.get("download"),"1");
+      await page.getByText("Ready to download",{exact:true}).waitFor();
+      assert.equal(await page.locator("#book-pages").isVisible(),false);
+    }
     await page.screenshot({ path: `${evidence}/download.png`, fullPage: true });
     const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
     await download.saveAs(`${evidence}/initial.pdf`);

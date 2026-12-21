@@ -31,6 +31,10 @@ export async function libraryImport(owner: string) {
   return row.id;
 }
 
+export async function existingLibraryImport(owner: string) {
+  return (await pool.query<{id:string}>("SELECT id FROM project WHERE owner=$1 AND library_import",[owner])).rows[0]?.id ?? null;
+}
+
 type Status = "done" | "running" | "pending" | "retrying" | "failed" | "waiting" | "previous" | "blocked" | "canceled";
 export type GalleryUpload = { id: string; at: string; archiveNames: string[]; approved?: boolean };
 export type GalleryMemory = { id: string; title: string; project: string };

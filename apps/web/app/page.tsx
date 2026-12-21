@@ -11,7 +11,9 @@ import { PublicFooter } from "./PublicFooter";
 import { BookCollection } from "./BookCollection";
 import { sharedProjects } from "@7book/domain/sharing";
 import { newBookPipelineVersion } from "@7book/domain/photo-placement";
-import { v22UxEnabled } from "@7book/domain/ux-version";
+import { v22UxEnabled, v23UxEnabled } from "@7book/domain/ux-version";
+import Image from "next/image";
+import { accountContextEnabled } from "@7book/domain/account-context-import";
 import { pendingBookIntents } from "@7book/domain/projects";
 import { pool } from "@7book/db";
 import Link from "next/link";
@@ -35,6 +37,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   const v2 = user?.onboarded && v22UxEnabled(user.id) && await newBookPipelineVersion(pool, user.id) === 2;
   const { signin, profile, project, books: bookFilter } = await searchParams;
   const message = typeof signin === "string" && Object.hasOwn(signInMessages, signin) ? signInMessages[signin] : null;
+  const firstRun=Boolean(user&&v2&&v23UxEnabled()&&!bookFilter&&!(await pool.query(`SELECT 1 FROM project p WHERE NOT p.library_import AND p.archived_at IS NULL
+    AND (p.owner=$1 OR EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$1)) LIMIT 1`,[user.id])).rowCount);
+  const makePath=`/photos?make=1&intent=${randomUUID()}`;
   return <>
     {!user?.onboarded && <AccountHeader signedIn={Boolean(user)} showProfile={false} />}
     {!user ? <section className="welcome">
@@ -46,24 +51,32 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       <h1>Set up your profile</h1>
       <ProfileForm name={user.display_name} status={profile} />
     </section> : <>
-      <section className="panel dashboard">
+      {firstRun?<section className="welcome-hero">
+        <div><h1>From photos<br/> to pages.</h1><p>Add your photos. We’ll find the places, choose the highlights and make your book.</p>
+          <div className="photo-actions"><Link className="button coral" href={makePath+"#add-photos"}>Add my photos</Link>
+            <Link className="quiet button" href="/photos">Choose from All photos</Link></div>
+          {accountContextEnabled()&&<Link className="back-link" href="/place-details?mixed=1&return=%2Fphotos">Add from Google Takeout</Link>}
+          <ResumeImports owner={user.id}/>
+        </div>
+        <Image src="/welcome-prints.png" alt="" width={1254} height={1254} sizes="(max-width:760px) 90vw, 500px" priority/>
+      </section>:<section className="panel dashboard">
         <h1>My books</h1>
         {project === "archived" && <p role="status">Book archived. Its photos are still in your library.</p>}
-        {v2 ? <Link className="button coral" href={`/photos?make=1&intent=${randomUUID()}#add-photos`}>Make a book</Link> : <form className="create" action={makeBook}>
+        {v2 ? <Link className="button coral" href={makePath+"#add-photos"}>Make a book</Link> : <form className="create" action={makeBook}>
           <input type="hidden" name="requestKey" value={randomUUID()} />
           <label>Book title<input name="title" required maxLength={100} placeholder="Give your book a name" /></label>
           <button className="button">Make a book</button>
           {typeof project === "string" && project !== "archived" && <p role="alert">{Object.hasOwn(bookErrors, project) ? bookErrors[project] : "Could not make the book. Try again."}</p>}
         </form>}
         {v2 && <ResumeImports owner={user.id} />}
-      </section>
+      </section>}
       {v2 && <nav className="project-tabs" aria-label="My books filters">
         <Link href="/" aria-current={!bookFilter ? "page" : undefined}>All</Link>
         <Link href="/?books=owned" aria-current={bookFilter === "owned" ? "page" : undefined}>Owned</Link>
         <Link href="/?books=shared" aria-current={bookFilter === "shared" ? "page" : undefined}>Shared</Link>
         <Link href="/archive">Archived</Link>
       </nav>}
-      {(!v2 || bookFilter !== "shared") && <Projects owner={user.id} />}
+      {!firstRun&&(!v2 || bookFilter !== "shared") && <Projects owner={user.id} />}
       {(!v2 || bookFilter !== "owned") && <SharedProjects viewer={user.id} showEmpty={v2 && bookFilter === "shared"} />}
       {hosted && <section className="workspace-section local-story">
         <h2>Made in Melbourne</h2>

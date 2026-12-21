@@ -59,8 +59,11 @@ async function main() {
     assert.ok(await confirmation.getByText(proof.book.title, { exact: true }).isVisible());
     await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Add to book", exact: true }).click();
-    await page.getByRole("button", { name: "Make a book with 1 photo", exact: true }).click();
-    await page.waitForURL(/\/projects\//);
+    const createBook=page.getByRole("button", { name: /^(Make a book with 1 photo|Make a new book)$/ });
+    const [creation] = await Promise.all([page.waitForResponse(response=>response.url().endsWith("/api/library")&&response.request().method()==="POST"),
+      createBook.click()]);
+    assert.ok(creation.ok(),await creation.text());
+    await page.waitForURL(/\/projects\//,{waitUntil:"domcontentloaded"});
     const second = new URL(page.url()).pathname.split("/").at(-1)!;
     assert.notEqual(second, project);
     const secondProof = (await readBook(owner, second))!;
@@ -117,7 +120,16 @@ async function main() {
     assert.deepEqual(externalRequests, []);
     await page.goto("/reports?period=all");
     await page.getByRole("heading", { name: "Downloads", exact: true }).waitFor();
-    assert.ok(await page.locator(`a[href*="${job}/book.pdf"]`).count());
+    const earlierDownload=page.locator(`a[href*="${job}/book.pdf"]`);
+    for(let reportPage=1;reportPage<=100&&!await earlierDownload.count();reportPage++){
+      const older=page.getByRole("link",{name:"Older downloads",exact:true});
+      if(!await older.count())break;
+      const destination=new URL((await older.getAttribute("href"))!,origin);
+      await Promise.all([page.waitForURL(destination.href),older.click()]);
+      const previous=Number(destination.searchParams.get("downloads"))-1;
+      await page.locator(`nav[aria-label="Download report pages"] a[href*="downloads=${previous}&"]`).waitFor();
+    }
+    assert.ok(await earlierDownload.count());
     assert.ok(await page.getByText(`${before} completed assessments in this period.`, { exact: true }).isVisible());
     await page.screenshot({ path: `${evidence}/reports.png`, fullPage: true });
     await page.goto("/reports?period=custom&from=2024-01-01&through=2024-01-01");

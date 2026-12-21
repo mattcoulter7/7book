@@ -23,9 +23,10 @@ function keepSearchFocusVisible(target: HTMLElement) {
   }
 }
 
-export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange, restore }: {
+export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange, restore,placeholder }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
   visibleCount?: number; compact?: boolean; sharedLibrary?: boolean;
+  placeholder?:string;
   initialDay?: string; onBrowse?: (target: PhotoMapTarget) => void;
   onChange: (matches: PhotoMatches | null) => void;
   restore?: PhotoSearchQuery;
@@ -172,7 +173,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
           <input ref={input} type="search" role="combobox" aria-autocomplete="list" aria-expanded={expanded}
             aria-controls={expanded ? listId : undefined} aria-activedescendant={expanded && selected >= 0 ? `${listId}-${selected}` : undefined}
             autoComplete="off" aria-label="Search photos" maxLength={160} value={text}
-            placeholder={shared ? "People or tags" : "People, tags, places…"}
+            placeholder={placeholder??(shared ? "People or tags" : "People, tags, places…")}
             onChange={(event) => { setText(event.target.value); setDescription(undefined); setSuggestions([]); setShowSuggestions(true); setActiveSuggestion(-1); }}
             onKeyDown={(event) => {
               if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestionsToShow.length && !showMap && facets.length < 12) {

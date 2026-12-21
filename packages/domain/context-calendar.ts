@@ -122,9 +122,19 @@ export function calendarOccurrences(rows: CalendarObservation[], from: number, t
       }
       if (event.isRecurring()) {
         const iterator = event.iterator();
+        let earlierShift=0;
+        for(const component of components.keys()){
+          const recurrence=component.getFirstProperty("recurrence-id");
+          if(String(recurrence?.getParameter("range")??"").toUpperCase()!=="THISANDFUTURE")continue;
+          const original=recurrence?.getFirstValue(),moved=component.getFirstPropertyValue("dtstart");
+          if(original instanceof ICAL.Time&&moved instanceof ICAL.Time){
+            const shift=Date.parse(original.toString().slice(0,19)+"Z")-Date.parse(moved.toString().slice(0,19)+"Z");
+            if(Number.isFinite(shift))earlierShift=Math.max(earlierShift,shift);
+          }
+        }
         for (let count = 0; count < 20_000; count++) {
           const occurrence = iterator.next();
-          if (!occurrence || Date.parse(occurrence.toString().slice(0, 19) + "Z") > to + 2 * 86_400_000) break;
+          if (!occurrence || Date.parse(occurrence.toString().slice(0, 19) + "Z") > to + 2 * 86_400_000 + earlierShift) break;
           const detail = event.getOccurrenceDetails(occurrence);
           append(detail.item, detail.startDate, detail.endDate);
         }

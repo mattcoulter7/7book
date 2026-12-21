@@ -79,6 +79,11 @@ async function main() {
           assert.equal(await frame.getAttribute("aria-pressed"), "true");
           await settleArtwork(page);
           await frame.evaluate((node) => { if (document.activeElement !== node) throw new Error("Frame focus was not restored"); });
+          assert.ok(await frame.evaluate(node=>{
+            const header=document.querySelector(".horizontal-header");if(!header)return true;
+            const rect=node.getBoundingClientRect(),top=header.getBoundingClientRect().bottom;
+            return rect.top>=top-1&&rect.bottom<=innerHeight+1||rect.height>innerHeight-top&&rect.top<innerHeight&&rect.bottom>top;
+          }),"The restored selected frame must be visible below the sticky header");
           await page.screenshot({ path: `${evidence}/${suffix}-returned.png` });
           await page.goto(occurrenceLink(project, secondary), { waitUntil: "domcontentloaded" });
           await page.locator(`[data-frame-asset="${secondary.asset}"][aria-pressed="true"]`).waitFor();

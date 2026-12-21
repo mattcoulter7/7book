@@ -3,6 +3,7 @@ import { pool, transaction } from "@7book/db";
 import { hosted, lockBilling } from "./credits";
 import { notify } from "./notifications";
 import { disconnectGoogleCalendar } from "./google-calendar";
+import { lockOwnerContext } from "./context-epoch";
 
 export async function checkAccountInactivity() {
   if (!hosted) return;
@@ -38,6 +39,7 @@ export async function checkAccountInactivity() {
 export async function requestAccountClosure(owner: string, confirm: string) {
   if (!hosted || confirm !== "close") throw new BookError("CONFIRM_CLOSURE", "Confirm the account closure request to continue.", 400);
   await transaction(async (tx) => {
+    await lockOwnerContext(tx,owner);
     await lockBilling(tx, owner);
     const { rows: [request] } = await tx.query<{ id: string }>(`INSERT INTO account_data_request(owner,kind,execute_after)
       VALUES ($1,'close',now()) ON CONFLICT(owner,kind) WHERE state='requested' DO UPDATE
@@ -49,6 +51,7 @@ export async function requestAccountClosure(owner: string, confirm: string) {
 
 export async function cancelAccountClosure(owner: string) {
   return transaction(async (tx) => {
+    await lockOwnerContext(tx,owner);
     await lockBilling(tx, owner);
     await tx.query("UPDATE account_data_request SET state='canceled' WHERE owner=$1 AND kind='close' AND state='requested'", [owner]);
   });

@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Maximize2, Minimize2 } from "lucide-react";
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { BookOpen,ChevronLeft, ChevronRight, Maximize2, Minimize2 } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { PrintPage } from "../../../../../packages/book/PrintPage";
 import type { Page, Scene } from "../../../../../packages/book/types";
 import type { BookDimensions } from "../../../../../packages/book/formats";
@@ -58,13 +58,14 @@ function TurningLeaf({ turn, dimensions, front, back, source, shared }: {
 
 type CropEdit = { memory: string; asset: string; before: CropPoint; point: CropPoint; expectedRevision?: number; bookRevision?: number; page?: number };
 
-export type BookVisit = { id: string; placeId: string | null; title: string; day: string | null; included: boolean };
+export type BookVisit = { id: string; placeId: string | null; title: string; day: string | null; included: boolean; photoCount?:number };
 
-export function BookPages({ scene, requested, memory, project, zoom, shared, memoryRevisions, onCropPending, visits, collaborator, onChangeCover, keptAssets = [] }: {
+export function BookPages({ scene, requested, memory, project, zoom, shared, memoryRevisions, onCropPending, visits, collaborator, onChangeCover, keptAssets = [], prototype, settings }: {
   scene: Scene; requested?: string; memory?: string; project: string; zoom: boolean; shared?: boolean;
   memoryRevisions?: Record<string, number>; onCropPending?: (pending: boolean) => void; visits?: BookVisit[]; collaborator?: boolean;
   onChangeCover?: () => void;
   keptAssets?: string[];
+  prototype?: boolean; settings?: ReactNode;
 }) {
   const { pages, width, height } = scene;
   const dimensions = useMemo(() => ({ width, height }), [width, height]);
@@ -92,11 +93,11 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const [phone, setPhone] = useState(false);
   const [wholeSpread, setWholeSpread] = useState(false);
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 560px)");
+    const media = window.matchMedia(prototype ? "(max-width: 760px)" : "(max-width: 560px)");
     const update = () => setPhone(media.matches);
     update(); media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
-  }, []);
+  }, [prototype]);
   const singlePage = Boolean(visits && phone && !wholeSpread);
   const [exploreMap, setExploreMap] = useState(false);
   const [mapPhoto, setMapPhoto] = useState<{ asset: string; opener: HTMLElement }>();
@@ -122,6 +123,10 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const inspecting = Boolean(visits && search.get("inspect") === "1" && selected && !placeId);
   const selectionKey = selected && `${selected.page}:${selected.frame}`;
   const [returnFocus, setReturnFocus] = useState(false);
+  const proofSelectionScroll=useRef<{key:string;top:number}|undefined>(undefined);
+  const proofReturnScroll=useRef<{key:string;top:number}|undefined>(undefined);
+  const editedFrame=useRef<string|undefined>(undefined);
+  const layerWasOpen=useRef(Boolean(inspecting||placeId));
   useEffect(() => {
     // Ordinary background refresh is paused while cropping. If a direct link or
     // access change replaces the selected frame, retain the unsaved edit.
@@ -134,16 +139,39 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   useEffect(() => {
     if (!nextAsset || awaitingScene > scene.revision) return;
     const occurrence = resolveOccurrence(indexByAsset, { asset: nextAsset, role: "interior", page: selected?.page });
-    if (occurrence) selectFrame(occurrence);
+    if (occurrence) {if(prototype)editedFrame.current=`${occurrence.page}:${occurrence.frame}`;selectFrame(occurrence);}
     else setFrameIssue("The changed photo no longer appears in the current proof.");
     setNextAsset(undefined);
   }, [indexByAsset, nextAsset, awaitingScene, scene.revision]);
+  useEffect(()=>{
+    if(!prototype||zoom||inspecting||placeId||!selectionKey||editedFrame.current!==selectionKey||number!==selected?.page)return;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const frame=frameButtons.current.get(selectionKey);if(!frame)return;
+      const rect=frame.getBoundingClientRect(),header=document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0;
+      if(rect.top<header||rect.bottom>innerHeight)frame.scrollIntoView({block:"center",behavior:"instant"});
+      frame.focus({preventScroll:true});proofSelectionScroll.current={key:selectionKey,top:scrollY};editedFrame.current=undefined;
+    }));
+  },[selectionKey,number,indexByAsset,prototype,zoom,inspecting,placeId,nextAsset]);
   useEffect(() => {
-    if (placeId && !placeDialog.current?.open) placeDialog.current?.showModal();
-    if (!inspecting && !placeId && selectionKey && returnFocus) {
-      requestAnimationFrame(() => frameButtons.current.get(selectionKey)?.focus({ preventScroll: true }));
+    if (placeId && !placeDialog.current?.open) {
+      if(prototype&&!zoom)placeDialog.current?.show();else placeDialog.current?.showModal();
     }
-  }, [placeId, inspecting, selectionKey, returnFocus]);
+    const returning=layerWasOpen.current&&!inspecting&&!placeId;
+    layerWasOpen.current=Boolean(inspecting||placeId);
+    if (!inspecting && !placeId && selectionKey && (returnFocus||returning)) {
+      requestAnimationFrame(() => requestAnimationFrame(()=>{
+        const frame=frameButtons.current.get(selectionKey);
+        if(!frame)return;
+        if(prototype&&!zoom&&returning){
+          const saved=proofReturnScroll.current;
+          if(saved?.key===selectionKey)window.scrollTo({top:saved.top,behavior:"instant"});
+          const rect=frame.getBoundingClientRect(),header=document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0;
+          if(rect.top<header||rect.bottom>innerHeight)frame.scrollIntoView({block:"center",behavior:"instant"});
+        }
+        frame.focus({preventScroll:true});
+      }));
+    }
+  }, [placeId, inspecting, selectionKey, returnFocus,prototype,zoom]);
   const [draft, setDraft] = useState<{ memory: string; asset: string; point: CropPoint }>();
   const [cropEdit, setCropEdit] = useState<(CropEdit & { revision?: number })>();
   const [undoCrop, setUndoCrop] = useState<CropEdit & { revision: number }>();
@@ -185,6 +213,12 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const page = spread?.[0];
   const isMap = spread?.some(({ label }) => label === "Memory map");
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
+  useEffect(() => {
+    if (!prototype || !visits || asset || !focusedPage || turn || zoom || search.get("download")==="1") return;
+    const lead = focusedPage.frames[0];
+    const occurrence = lead && indexByAsset.byAsset[lead.asset]?.find((entry) => entry.page === focusedPage.number);
+    if (occurrence) window.history.replaceState(null, "", occurrenceLink(project, occurrence, zoom));
+  }, [prototype, visits, asset, focusedPage, turn, zoom, indexByAsset, project,search]);
   const memoryPages = [...new Map((spread ?? []).filter(({ memory }) => memory).map((item) => [item.memory, item])).values()];
   const projected = draft ?? (cropEdit && (cropEdit.revision === undefined ||
     (memoryRevisions?.[cropEdit.memory] ?? 0) < cropEdit.revision) ? cropEdit : undefined);
@@ -219,7 +253,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
         window.history.replaceState(null, "", occurrenceLink(project, { ...selected, asset: target }, zoom));
         setNextAsset(target);
         requestAnimationFrame(() => router.refresh());
-      } else router.refresh();
+      } else {if(op==="frameSwitch")setNextAsset(previous);router.refresh();}
     } catch (error) { setFrameIssue(error instanceof Error ? error.message : "Could not save this photo change."); }
     finally { setFrameBusy(false); }
   }
@@ -306,6 +340,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const pageUrl = (value: number, enlarged = zoom) =>
     `/projects/${project}?view=book&page=${value}${enlarged ? "&zoom=1" : ""}#book-pages`;
   function selectFrame(occurrence: Occurrence) {
+    if(prototype&&!zoom)proofSelectionScroll.current={key:`${occurrence.page}:${occurrence.frame}`,top:window.scrollY};
     setNumber(occurrence.page);
     window.history.replaceState(null, "", occurrenceLink(project, occurrence, zoom));
   }
@@ -315,6 +350,10 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
     else router.replace(selected ? occurrenceLink(project, selected, zoom) : pageUrl(focusedPage?.number ?? 1), { scroll: false });
   }
   function openLayer(url: string) {
+    if(prototype&&!zoom&&!inspecting&&!placeId&&selectionKey){
+      const prior=proofSelectionScroll.current;
+      proofReturnScroll.current={key:selectionKey,top:prior?.key===selectionKey?prior.top:window.scrollY};
+    }
     setReturnFocus(true);
     const target = new URL(url, window.location.origin);
     if (selected && target.searchParams.has("place")) {
@@ -411,15 +450,43 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
   const center = (items?: Page[]) => items?.length === 1 ? (items[0].side === "right" ? -25 : 25) : 0;
   const offset = center(spread) + (turn?.progress ?? 0) * (center(target) - center(spread));
   const shadow = turn ? Math.sin(turn.progress * Math.PI) : 0;
+  const pageControls = page && <div className="photo-actions page-controls">
+    <button type="button" className="quiet page-arrow" aria-label={prototype ? "Previous page" : undefined} aria-disabled={singlePage ? number === pages[0].number : index === 0 || !!turn} onClick={() => turnPage(-1)}>{prototype ? <ChevronLeft size={22} /> : "← Previous"}</button>
+    <span aria-live="polite">{prototype ? focusedPage?.label === "Title" ? "Cover" : `${focusedPage?.number} / ${pages.length}` : `${singlePage ? `Page ${focusedPage?.number}` : spread.length === 2 ? `Pages ${page.number}–${spread[1].number}` : `Page ${page.number}`} of ${pages.length}`}</span>
+    <button type="button" className="quiet page-arrow" aria-label={prototype ? "Next page" : undefined} aria-disabled={singlePage ? number === pages.at(-1)?.number : index === spreads.length - 1 || !!turn} onClick={() => turnPage(1)}>{prototype ? <ChevronRight size={22} /> : "Next →"}</button>
+  </div>;
+  const contents = visits && <details className="book-contents"><summary>{prototype&&<BookOpen size={16}/>}Contents</summary><div className="book-contents-grid">
+    {pages.map((item) => {
+      const lead = item.frames.find(({ asset }) => !asset.startsWith("map-"));
+      const occurrence = lead && indexByAsset.byAsset[lead.asset]?.find((entry) => entry.page === item.number);
+      const day = visits.find((visit) => visit.id === item.memory)?.day;
+      return <Link key={item.number} href={occurrence ? occurrenceLink(project, occurrence, zoom) : pageUrl(item.number)} scroll={false}
+        onClick={(event) => {
+          if (prototype) (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open");
+          requestAnimationFrame(() => stage.current?.scrollIntoView({ block: "nearest" }));
+        }}>
+        {lead ? <img src={shared || collaborator ? source(lead.asset) : thumbnail(lead.asset)} loading="lazy" alt="" /> : <span style={{ background: item.background }} aria-hidden="true" />}
+        <strong>{item.label === "Title" ? "Cover" : `Page ${item.number} · ${item.label}`}</strong>{day && <small>{dayLabel(day)}</small>}
+      </Link>;
+    })}
+  </div></details>;
   const content = <>
-    <div className="section-heading"><h2>{spread ? spreadLabel(spread) : "Book preview"}</h2>
+    {prototype && page && <div className="print-nav prototype-pager">
+      <div className="proof-navigation"><Link className="back-link prototype-proof-back" href="/">← <span className="proof-back-long">My books</span><span className="proof-back-short">Back</span></Link>{contents}</div>
+      {pageControls}
+      <div className="proof-navigation proof-settings">{settings}
+        {focusedPage && <Link ref={zoom ? undefined : enlarge} href={selected ? occurrenceLink(project, selected, !zoom) : pageUrl(focusedPage.number, !zoom)} className="icon-button" scroll={false}
+          aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>{zoom ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</Link>}
+      </div>
+    </div>}
+    {!prototype && <div className="section-heading"><h2>{spread ? spreadLabel(spread) : "Book preview"}</h2>
       {visits && phone && <button className="quiet" type="button" aria-pressed={wholeSpread} onClick={() => setWholeSpread(!wholeSpread)}>{wholeSpread ? "One page" : "Whole spread"}</button>}
       {visits && focusedPage?.label === "Title" && onChangeCover && !zoom && <button type="button" className="quiet" onClick={onChangeCover}>Change cover</button>}
       {focusedPage && <Link ref={zoom ? undefined : enlarge} href={selected ? occurrenceLink(project, selected, !zoom) : pageUrl(focusedPage.number, !zoom)} className="icon-button" scroll={false}
         aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>
         {zoom ? <Minimize2 size={22} /> : <Maximize2 size={22} />}
       </Link>}
-    </div>
+    </div>}
     {page ? <>
       {isMap && !shared && <div className="photo-actions"><button type="button" className="quiet" aria-pressed={exploreMap}
         onClick={() => setExploreMap(!exploreMap)}>{exploreMap ? "Show print map" : "Explore on Google Maps"}</button></div>}
@@ -443,9 +510,16 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
       </div>}
       {asset && !selected && <p role="status">This photo is no longer on a page in this book.</p>}
       {selected && Number(search.get("page")) !== selected.page && <p role="status">This photo moved to page {selected.page}.</p>}
+      {prototype && focusedPage && focusedPage.frames.length > 1 && visits && <div className="collage-choices" role="group" aria-label="Collage photos"><strong>Collage</strong>
+        {focusedPage.frames.map((frame, index) => {
+          const occurrence = indexByAsset.byAsset[frame.asset]?.find((item) => item.page === focusedPage.number && item.frame === index);
+          return occurrence && <button key={index} type="button" className="collage-choice" aria-label={`Select collage photo ${index + 1}`} aria-pressed={selected?.asset === frame.asset && selected.page === focusedPage.number}
+            disabled={cropMode || waitingForCrop || frameBusy} onClick={() => selectFrame(occurrence)}><img src={shared || collaborator ? source(frame.asset) : thumbnail(frame.asset)} alt="" /></button>;
+        })}
+      </div>}
       {selected && <div className="book-frame-tray" role="group" aria-label="Selected photo">
         <img src={shared || collaborator ? source(selected.asset) : thumbnail(selected.asset)} alt="" />
-        <div><strong>{occurrenceLabel(selected)}</strong>{visit && <small>{visit.title} · {dayLabel(visit.day)}</small>}</div>
+        <div><strong>{prototype&&visit?visit.title:occurrenceLabel(selected)}</strong>{visit && <small>{prototype?dayLabel(visit.day)+" · "+occurrenceLabel(selected):visit.title+" · "+dayLabel(visit.day)}</small>}</div>
         {cropMode ? <div className="photo-actions"><button type="button" className="quiet" onClick={() => { setDraft(undefined); setCropMode(false); cropIntent.current = undefined;
           try { sessionStorage.removeItem(cropStorage); } catch {} }}>Cancel</button>
           <button type="button" className="quiet" onClick={() => {
@@ -464,7 +538,7 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
           {visit?.placeId && <button type="button" className="quiet" onClick={() => openLayer(occurrenceLink(project, selected, zoom).replace("#book-pages", `&place=${visit.placeId}#book-pages`))}>{visit.title}</button>}
           {!shared && visit && <Link className="quiet button" href={`/projects/${project}?view=memories&memory=${visit.id}&photo=${selected.asset}&page=${selected.page}`}>View memory</Link>}
           {!shared && selected.memory && memoryRevisions?.[selected.memory] !== undefined && <>
-            <button type="button" className="quiet" disabled={frameBusy || waitingForCrop} onClick={() => frameTool === "swap" ? setFrameTool(undefined) : void openSwap()}>Swap</button>
+            <button type="button" className={prototype?"quiet frame-swap":"quiet"} disabled={frameBusy || waitingForCrop} onClick={() => frameTool === "swap" ? setFrameTool(undefined) : void openSwap()}>Swap</button>
             {pages.find((item) => item.number === selected.page)!.frames.length > 1 && <button type="button" className="quiet" disabled={frameBusy || waitingForCrop}
               onClick={() => setFrameTool(frameTool === "switch" ? undefined : "switch")}>Switch positions</button>}
             <button type="button" className="quiet" aria-pressed={keptAssets.includes(selected.asset)} disabled={frameBusy || waitingForCrop} onClick={() => void editFrame("pinPick")}>{keptAssets.includes(selected.asset) ? "Unpin photo" : "Keep this photo"}</button>
@@ -504,19 +578,25 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
               : <p>No other distinct photos are available from this visit.</p>;
           })()}
       </div>}
-      {inspecting && selected && <PhotoLightbox key={selected.asset} asset={selected.asset} project={project} label="Photo in book"
+      {inspecting && selected && <PhotoLightbox key={selected.asset} asset={selected.asset} project={project} label="Photo in book" prototype={prototype&&!zoom}
         collaborator={Boolean(shared || collaborator)} frameContent={shared || collaborator ? <img src={source(selected.asset)} alt="Photo in book" /> : undefined}
         date={visit?.day} place={visit?.title} close={closeLayer} occurrences={indexByAsset.byAsset[selected.asset]}
         scopedPlace={visit?.placeId ? { id: visit.placeId, title: visit.title } : undefined} scopedMemory={visit?.id}
-        onLocate={(url) => openLayer(url)} returnFocus={frameButtons.current.get(selectionKey ?? "")} />}
-      {placeId && <dialog ref={placeDialog} className="lightbox book-place-detail" aria-label="Visits to this place" onCancel={(event) => { event.preventDefault(); closeLayer(); }}>
-        <div className="panel form-stack"><div className="section-heading"><h2>{placeVisits[0]?.title ?? "Place unavailable"}</h2>
-          <button type="button" className="quiet" onClick={closeLayer}>Back</button></div>
+        onLocate={(url) => openLayer(url)} returnFocus={frameButtons.current.get(selectionKey ?? "")}>
+        {prototype&&visit&&<div className="photo-visit-thumbs"><strong>On these pages</strong><div className="collage-choices" role="group" aria-label="Photos on this visit's pages">
+          {[...new Map((indexByAsset.byMemory[visit.id]??[]).map(entry=>[entry.asset,entry])).values()].map(entry=><button key={entry.asset} type="button" className="collage-choice quiet"
+            aria-label={`View photo on ${occurrenceLabel(entry)}`} aria-pressed={entry.asset===selected.asset} onClick={()=>openLayer(occurrenceLink(project,entry,zoom).replace("#book-pages","&inspect=1#book-pages"))}>
+            <img src={shared||collaborator?source(entry.asset):thumbnail(entry.asset)} alt=""/></button>)}
+        </div></div>}
+      </PhotoLightbox>}
+      {placeId && <dialog ref={placeDialog} className={`lightbox book-place-detail${prototype&&!zoom?" prototype-visits":""}`} aria-label="Visits to this place" onKeyDown={event=>{if(prototype&&event.key==="Escape"){event.preventDefault();closeLayer();}}} onCancel={(event) => { event.preventDefault(); closeLayer(); }}>
+        <div className="panel form-stack"><div className="section-heading"><button type="button" className="quiet" onClick={closeLayer}>{prototype?"← Back":"Back"}</button><h2>{placeVisits[0]?.title ?? "Place unavailable"}</h2>
+          {!shared&&!collaborator&&prototype&&<Link className="back-link" href={`/places?place=${placeId}`}>View in Your places</Link>}</div>
           {placeVisits.map((item) => {
             const occurrences = indexByAsset.byMemory[item.id] ?? [];
             const first = occurrences[0];
             return <div className="book-visit" key={item.id}>{first && <img src={shared || collaborator ? source(first.asset) : thumbnail(first.asset)} alt="" />}
-              <div><strong><time dateTime={item.day ?? undefined}>{dayLabel(item.day)}</time></strong><div className="photo-actions">
+              <div><strong><time dateTime={item.day ?? undefined}>{dayLabel(item.day)}</time></strong>{prototype&&item.photoCount!==undefined&&<small>{item.photoCount} {item.photoCount===1?"photo":"photos"}</small>}<div className="photo-actions">
                 {occurrences.filter((entry, index) => occurrences.findIndex((candidate) => candidate.page === entry.page) === index).map((entry) => <Link className="quiet button" key={entry.page}
                   href={occurrenceLink(project, entry, zoom)} scroll={false} onClick={(event) => {
                     if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openLayer(occurrenceLink(project, entry, zoom)); }
@@ -542,12 +622,8 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
             onClick={() => void saveCrop({ memory: undoCrop.memory, asset: undoCrop.asset,
               point: undoCrop.before, before: undoCrop.point, expectedRevision: undoCrop.revision, bookRevision: visits ? scene.revision : undefined,
               page: resolveOccurrence(indexByAsset, { asset: undoCrop.asset, role: "interior" })?.page }, true)}>Undo crop</button></div>}
-      <div className="section-heading print-nav">
-        <div className="photo-actions">
-          <button type="button" className="quiet" aria-disabled={singlePage ? number === pages[0].number : index === 0 || !!turn} onClick={() => turnPage(-1)}>← Previous</button>
-          <span aria-live="polite">{singlePage ? `Page ${focusedPage?.number}` : spread.length === 2 ? `Pages ${page.number}–${spread[1].number}` : `Page ${page.number}`} of {pages.length}</span>
-          <button type="button" className="quiet" aria-disabled={singlePage ? number === pages.at(-1)?.number : index === spreads.length - 1 || !!turn} onClick={() => turnPage(1)}>Next →</button>
-        </div>
+      <div className={prototype ? "section-heading proof-secondary-nav" : "section-heading print-nav"}>
+        {!prototype && pageControls}
         {!shared && (!visits || !selected) && memoryPages.length > 0 && <div className="photo-actions" aria-label="Edit the displayed memories">
           {memoryPages.map((item) => <Link key={item.memory} className="quiet button"
             href={`/projects/${project}?view=memories&memory=${item.memory}&page=${item.number}`}>
@@ -557,23 +633,20 @@ export function BookPages({ scene, requested, memory, project, zoom, shared, mem
             })()}
           </Link>)}
         </div>}
+        {prototype && visits && phone && spread.length === 2 && <button className="quiet" type="button" aria-pressed={wholeSpread} onClick={() => setWholeSpread(!wholeSpread)}>{wholeSpread ? "One page" : "Whole spread"}</button>}
+        {prototype&&phone&&focusedPage&&<Link href={selected?occurrenceLink(project,selected,!zoom):pageUrl(focusedPage.number,!zoom)} className="quiet button" scroll={false}>{zoom?"Minimise preview":"Enlarge preview"}</Link>}
+        {prototype && visits && focusedPage?.label === "Title" && onChangeCover && !zoom && <button type="button" className="quiet" onClick={onChangeCover}>Change cover</button>}
       </div>
-      <nav className="spread-index" aria-label="Jump to a spread">
+      {prototype ? <nav className="book-page-strip" aria-label="Jump to a page">
+        {pages.filter((item) => pages.length <= 24 || Math.abs(item.number - number) <= 10).map((item) => <button key={item.number} type="button" className="quiet" aria-current={item.number === number ? "page" : undefined} aria-label={item.label === "Title" ? "Show cover" : `Show page ${item.number}`} disabled={cropMode || waitingForCrop || frameBusy || !!turn}
+          onClick={() => { setNumber(item.number); window.history.replaceState(null, "", pageUrl(item.number)); }}>
+          <span className="book-page-thumb" style={{ aspectRatio: width / height }}>{sheet(dimensions, (asset) => shared || collaborator || asset.startsWith("map-") ? source(asset) : thumbnail(asset), Boolean(shared || collaborator), item)}</span>{item.label === "Title" ? "Cover" : item.number}
+        </button>)}
+      </nav> : <nav className="spread-index" aria-label="Jump to a spread">
         {spreads.map((items, position) => <button type="button" className="quiet" key={items[0].number} aria-disabled={!!turn}
           onClick={() => { if (!turn) go(position); }} aria-current={index === position ? "page" : undefined}>{spreadLabel(items)}</button>)}
-      </nav>
-      {visits && <details className="book-contents"><summary>Contents</summary><div className="book-contents-grid">
-        {pages.map((item) => {
-          const lead = item.frames.find(({ asset }) => !asset.startsWith("map-"));
-          const occurrence = lead && indexByAsset.byAsset[lead.asset]?.find((entry) => entry.page === item.number);
-          const day = visits.find((visit) => visit.id === item.memory)?.day;
-          return <Link key={item.number} href={occurrence ? occurrenceLink(project, occurrence, zoom) : pageUrl(item.number)} scroll={false}
-            onClick={() => requestAnimationFrame(() => stage.current?.scrollIntoView({ block: "nearest" }))}>
-            {lead ? <img src={shared || collaborator ? source(lead.asset) : thumbnail(lead.asset)} loading="lazy" alt="" /> : <span style={{ background: item.background }} aria-hidden="true" />}
-            <strong>{item.label === "Title" ? "Cover" : `Page ${item.number} · ${item.label}`}</strong>{day && <small>{dayLabel(day)}</small>}
-          </Link>;
-        })}
-      </div></details>}
+      </nav>}
+      {!prototype && contents}
     </> : <p>Include a page to see your book here.</p>}
   </>;
 

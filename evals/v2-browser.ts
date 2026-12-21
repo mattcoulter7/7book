@@ -57,7 +57,8 @@ async function main() {
   const sunday = initial.memories.find((card) => card.day === "2025-02-02")!;
   await mkdir(evidence, { recursive: true });
   const results: { browser: string; width: number; route: string; axe?: unknown }[] = [];
-  for (const engine of process.argv.includes("--drag-only") ? [] : [chromium, firefox, webkit]) {
+  const browserName=process.argv.find(arg=>arg.startsWith("--browser="))?.split("=")[1];
+  for (const engine of process.argv.includes("--drag-only") ? [] : [chromium, firefox, webkit].filter(engine=>!browserName||engine.name()===browserName)) {
     const browser = await engine.launch();
     try {
       const screens = engine === chromium ? viewports : [{ width: 390, height: 844 }];
@@ -97,6 +98,7 @@ async function main() {
             assert.equal(await scrubber.inputValue(), "2");
             await scrubber.scrollIntoViewIfNeeded();
             const track = (await scrubber.boundingBox())!;
+            assert.ok(await scrubber.evaluate(node=>{const box=node.getBoundingClientRect();return node.contains(document.elementFromPoint(box.left+box.width/2,box.top+8));}),"The memory scrubber must remain reachable below the header");
             await page.touchscreen.tap(track.x + track.width / 2, track.y + 8);
             await page.waitForTimeout(150);
             assert.equal(await scrubber.inputValue(), "0");
@@ -106,8 +108,11 @@ async function main() {
             const check = page.locator(`[data-gallery-photo="${asset}"] .tile-select`);
             // Keep the actual touch target away from fixed dev/Activity chrome.
             await check.evaluate((node) => node.scrollIntoView({ block: "center", inline: "center" }));
+            await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+            assert.ok(await check.evaluate(node=>{const box=node.getBoundingClientRect();return node.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));}),"Photo check must have a reachable touch target");
             await check.tap();
-            await page.locator(`[data-gallery-photo="${asset}"] .tile-select[aria-pressed="true"]`).waitFor();
+            try{await page.locator(`[data-gallery-photo="${asset}"] .tile-select[aria-pressed="true"]`).waitFor();}
+            catch(error){await page.screenshot({path:`${evidence}/${engine.name()}-${viewport.width}-touch-failure.png`});throw error;}
             assert.equal(await check.getAttribute("aria-pressed"), "true");
             await check.tap();
             await page.locator(`[data-gallery-photo="${asset}"] .tile-select[aria-pressed="false"]`).waitFor();
@@ -131,6 +136,7 @@ async function main() {
     } finally { await browser.close(); }
   }
   if (results.length) await writeFile(evidence + "/matrix-results.json", JSON.stringify(results, null, 2));
+  if (browserName) { console.log(JSON.stringify({browser:browserName,screenshots:results.length})); return; }
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: { width: 1440,height: 900 }, reducedMotion: "no-preference",
@@ -173,17 +179,23 @@ async function main() {
     assert.ok(moved.memories.some((card) => card.location === "Café" && card.day === "2025-02-02" && card.photos.some(({id}) => id === assets[3])));
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await page.getByText("Change undone.", { exact: true }).waitFor();
-    await page.reload();
+    await Promise.all([page.waitForResponse(response=>response.url().includes("/api/activity?snapshot=1")&&response.ok()),page.reload({waitUntil:"domcontentloaded"})]);
     await page.locator(`[data-memory-card="${sunday.id}"] [data-board-photo="${assets[3]}"]`).waitFor();
+    await settle(page);
     // A failed keyboard move must leave the source placement and the rendered cards intact.
     await page.route(`**/api/projects/${project}/workspace`, async (route) => {
       if (route.request().method() === "POST") await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "Fixture connection interrupted." }) });
       else await route.continue();
     });
+    const order=await page.locator("[data-memory-card]").evaluateAll(cards=>cards.map(card=>card.getAttribute("data-memory-card")));
+    const direction=order.indexOf(cafe.id)<order.indexOf(sunday.id)?"ArrowUp":"ArrowDown";
     await source.focus();
-    await page.keyboard.press("Space");
-    await page.keyboard.press("ArrowUp");
-    for (let step = 0; step < 3 && !await preview.count(); step++) await page.keyboard.press("ArrowUp");
+    assert.ok(await source.evaluate(node=>document.activeElement===node),"Keyboard drag source must retain focus");
+    await source.press("Space");
+    try{await page.waitForFunction(()=>[...document.querySelectorAll('[role="status"]')].some(node=>node.textContent?.startsWith("Moving photos.")));}
+    catch(error){await page.screenshot({path:evidence+"/keyboard-pickup-failure.png"});throw error;}
+    await page.keyboard.press(direction);
+    for (let step = 0; step < order.length && !await preview.count(); step++) await page.keyboard.press(direction);
     await preview.waitFor({ state: "visible" });
     assert.match(await preview.innerText(), /Café.*2025-02-02/su);
     await page.screenshot({ path: evidence + "/active-keyboard-drag.png" });

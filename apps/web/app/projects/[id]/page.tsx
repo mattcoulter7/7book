@@ -33,13 +33,15 @@ import { PlaceQuestions } from "./PlaceQuestions";
 import { readPlaceQuestions, readProofOpportunity } from "@7book/domain/place-questions";
 import { readUploadReviews } from "@7book/domain/upload-review";
 import { galleryPageSize } from "@7book/contracts/photos";
-import { v22UxEnabled } from "@7book/domain/ux-version";
+import { v22UxEnabled, v23UxEnabled } from "@7book/domain/ux-version";
+import { accountContextEnabled } from "@7book/domain/account-context-import";
 
 export default async function ProjectPage({ params, searchParams }: {
   params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; memory?: string; page?: string; zoom?: string; photo?: string; section?: string; day?: string; place?: string; unplaced?: string; memoryMissing?: string }>;
 }) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
+  const prototype = v23UxEnabled();
   const key = id.safeParse((await params).id);
   if (!key.success) notFound();
   const query = await searchParams;
@@ -66,30 +68,29 @@ export default async function ProjectPage({ params, searchParams }: {
       const editorModern = version.rows[0]?.pipeline_version === 2 && v22UxEnabled(editor);
       const occurrences = editorModern && view === "memories"
         ? await readBookOccurrences(user.id, key.data, true) : null;
+      const editorProof=prototype&&editorModern&&book;
+      const editorTabs=<nav className="project-tabs" aria-label="Book workspace">
+        <Link href={path + "?view=memories"} scroll={false} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
+        <Link href={path + "?view=book"} aria-current={view !== "memories" ? "page" : undefined}>Book</Link>
+      </nav>;
       return <section className="workspace-content">
-        <Link href="/" className="back-link">← My books</Link>
-        <p>Shared with you · Can edit</p>
+        {!editorProof&&<><Link href="/" className="back-link">← My books</Link><p>Shared with you · Can edit</p>{editorTabs}</>}
         {query.memoryMissing === "1" && <p role="status">This visit has changed. Here are the current memories in this book.</p>}
-        <nav className="project-tabs" aria-label="Book workspace">
-          <Link href={path + "?view=memories"} scroll={false} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
-          <Link href={path + "?view=book"} aria-current={view !== "memories" ? "page" : undefined}>Book</Link>
-        </nav>
         <WorkspaceRefresh enabled project={version.rows[0]?.pipeline_version === 2 ? key.data : undefined} revision={version.rows[0]?.revision} />
-        {book && <><h1>{book.book.title}</h1><BookPreview project={key.data} book={book} requested={query.page}
-          memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} collaborator modern={editorModern} /></>}
+        {book && <>{!editorProof&&<h1>{book.book.title}</h1>}<BookPreview project={key.data} book={book} requested={query.page}
+          memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} collaborator modern={editorModern} prototype={prototype}
+          header={editorProof?<section className="project-head"><div><h1>{book.book.title}</h1><div className="project-summary-row"><p className="summary">Shared with you · Can edit</p></div></div>{editorTabs}</section>:undefined} /></>}
         {memory && collection && <MemoryEditor key={memory.memory.id} project={key.data} initial={memory} memories={collection.memories}
           initialPhoto={photo.success ? photo.data : undefined} returnPage={query.page} occurrences={occurrences ?? undefined} collaborator />}
-        {board && <MemoryBoard project={key.data} initial={board} occurrences={occurrences ?? undefined} collaborator />}
+        {board && <MemoryBoard project={key.data} initial={board} occurrences={occurrences ?? undefined} collaborator prototype={prototype&&editorModern} />}
       </section>;
     }
     const shared = user.onboarded && await readSharedBook(user.id, key.data);
     if (!shared) notFound();
     const photos = await sharedPhotos(user.id, key.data);
     return <section className="workspace-content">
-      <Link href="/" className="back-link">← My books</Link>
-      <h1>{shared.scene.title}</h1>
-      <p>Shared with you · Can view</p>
-      <BookPages scene={shared.scene} visits={shared.modern ? shared.visits : undefined} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
+      {prototype&&shared.modern?<section className="project-head"><div><h1>{shared.scene.title}</h1><p className="summary">Shared with you · Can view</p></div></section>:<><Link href="/" className="back-link">← My books</Link><h1>{shared.scene.title}</h1><p>Shared with you · Can view</p></>}
+      <BookPages scene={shared.scene} visits={shared.modern ? shared.visits : undefined} prototype={prototype && shared.modern} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
       <SharedPhotos project={key.data} photos={photos} />
     </section>;
   }
@@ -136,44 +137,48 @@ export default async function ProjectPage({ params, searchParams }: {
   const targetPhoto = photo.success && gallery && !gallery.photos.some(({ id }) => id === photo.data)
     ? (await readAccountGallery(user.id, project.id, false, [photo.data])).photos[0] : undefined;
   const workspaceOccurrences = modern && (gallery || board || selected) ? await readBookOccurrences(user.id, project.id) : null;
-  const galleryView = gallery && <PhotoGallery project={project.id} initial={gallery} conversionDraft={project.conversion_draft}
+  const galleryView = gallery && <PhotoGallery project={project.id} initial={gallery} prototype={prototype&&modern} conversionDraft={project.conversion_draft}
     accountScope={user.id} receiptSurface={modern && !project.conversion_draft}
     initialDay={query.day && /^\d{4}-\d{2}-\d{2}$/.test(query.day) ? query.day : undefined}
     initialFilter={query.unplaced === "1" ? "unplaced" : undefined}
     occurrences={workspaceOccurrences?.byAsset}
     initialPhoto={photo.success && (targetPhoto || gallery.photos.some(({ id }) => id === photo.data)) ? photo.data : undefined} />;
-  return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
-    <section className="project-head">
+  const proofHeader = prototype && modern && view === "book";
+  const projectActions = <div key="project-actions" className="photo-actions project-actions">
+    {!project.conversion_draft && <ShareProject project={project.id} initial={recipients} />}
+    {view !== "photos" && !project.conversion_draft && <Link className={proofHeader ? "quiet button" : "button coral"} href={path + (v2 ? "?view=photos" : "") + "#add-photos"}>Add photos</Link>}
+  </div>;
+  const projectHeader = <section key="project-header" className="project-head">
       <div>
-        <Link href="/" className="back-link">← My books</Link>
+        {!proofHeader && <Link href="/" className="back-link">← My books</Link>}
         <InlineBookTitle project={project.id} title={project.title} revision={project.revision} />
         {project.conversion_draft && <p className="summary">Conversion preview</p>}
-        <p className="summary"><ProjectPhotoCount />{v2 && ` · ${project.placed} placed`} · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</p>
+        <div className="project-summary-row"><p className="summary">{proofHeader && book ? <>{project.memories} {project.memories === 1 ? "memory" : "memories"} · {book.scene.pages.length} {book.scene.pages.length === 1 ? "page" : "pages"}{project.processing > 0 && ` · ${project.processing} processing`}</> : <><ProjectPhotoCount />{v2 && ` · ${project.placed} placed`} · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</>}</p>
+          {proofHeader && !project.conversion_draft && <details className="book-action-menu"><summary>Book actions</summary>{projectActions}</details>}</div>
       </div>
-      <div className="photo-actions">
-          {!project.conversion_draft && <ShareProject project={project.id} initial={recipients} />}
-        {view !== "photos" && !project.conversion_draft && <Link className="button coral" href={path + (v2 ? "?view=photos" : "") + "#add-photos"}>Add photos</Link>}
-      </div>
+      {!proofHeader && projectActions}
       <nav className="project-tabs" aria-label="Book workspace">
         {(["photos", "memories", "book", "review"] as const).filter((tab) => !v2 || tab !== "review").map((tab) => <Link key={tab} href={tab === "photos" && !v2 ? path : path + "?view=" + tab} scroll={tab !== "memories"}
           aria-current={view === tab ? "page" : undefined}>
-          {tab === "photos" ? <ProjectPhotoCount tab /> : tab === "memories" ? `Memories · ${project.memories}` : tab === "review" ? "Action required" : "Book"}</Link>)}
+          {tab === "photos" ? proofHeader ? "Photos" : <ProjectPhotoCount tab /> : tab === "memories" ? proofHeader ? "Memories" : `Memories · ${project.memories}` : tab === "review" ? "Action required" : "Book"}</Link>)}
       </nav>
-    </section>
+    </section>;
+  return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
+    {!proofHeader && projectHeader}
     <WorkspaceRefresh enabled={v2 || view !== "review" && (view !== "photos" || project.processing > 0 || exporting)} project={v2 ? project.id : undefined} revision={project.revision} />
     {query.memoryMissing === "1" && <p role="status">This visit has changed. Here are the current memories in this book.</p>}
     {!v2 && <VenueReview project={project.id} revision={project.revision} />}
-    {view === "photos" && photos && (project.conversion_draft ? galleryView : <BookPhotos project={project.id} initial={photos} modern={modern} external={process.env.AI_PRIVACY_MODE === "external"} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()}>
+    {view === "photos" && photos && (project.conversion_draft ? galleryView : <BookPhotos project={project.id} initial={photos} accountContext={v2 && accountContextEnabled()} modern={modern} prototype={prototype&&modern} external={process.env.AI_PRIVACY_MODE === "external"} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()}>
       {galleryView}
     </BookPhotos>)}
     {view === "memories" && collection && selected && <MemoryEditor key={selected.memory.id} project={project.id} initial={selected}
       memories={collection.memories} initialPhoto={photo.success ? photo.data : undefined} returnPage={query.page} occurrences={workspaceOccurrences ?? undefined} />}
     {view === "memories" && board && <>
       {v2 && !modern && <PlaceQuestions project={project.id} groups={await readPlaceQuestions(user.id, project.id)} />}
-      <MemoryBoard project={project.id} initial={board} conversionDraft={project.conversion_draft} occurrences={workspaceOccurrences ?? undefined} />
+      <MemoryBoard project={project.id} initial={board} conversionDraft={project.conversion_draft} occurrences={workspaceOccurrences ?? undefined} prototype={prototype&&modern} />
     </>}
     {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
-      memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} modern={modern} />}
+      memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} modern={modern} prototype={prototype} header={proofHeader ? projectHeader : undefined} />}
     {modern && view === "book" && book && <PlaceQuestions project={project.id} groups={opportunity ? [opportunity.group] : []} proofKey={opportunity?.key} />}
     {review && <PhotoReview key={printReview ? "print" : photo.data ?? "all"} project={project.id} library={await libraryImport(user.id)} initial={review} focus={photo.data} printOnly={printReview} />}
     {standouts && gallery && book && <StandoutPhotos project={project.id} data={book}

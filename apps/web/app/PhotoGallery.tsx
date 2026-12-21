@@ -39,7 +39,7 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, conversionDraft = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope, occurrences, initialFilter, accountScope, receiptSurface = false }: {
+export function PhotoGallery({ initial, project, reuse = false, conversionDraft = false, books = [], assign, onPhotoDrag, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope, occurrences, initialFilter, accountScope, receiptSurface = false,prototype=false }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
   initialDay?: string; initialMap?: PhotoMapTarget; placeScope?: string;
   assign?: (assets: string[]) => Promise<boolean>;
@@ -52,6 +52,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   initialFilter?: "unplaced";
   accountScope?: string;
   receiptSurface?: boolean;
+  prototype?:boolean;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -64,6 +65,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   const [attachBatch, setAttachBatch] = useState<string | null>(null);
   const batchOpener = useRef<HTMLButtonElement | null>(null);
   const [selection, setSelection] = useState(emptySelection);
+  const [selectionMode,setSelectionMode]=useState(false);
   const selectionVersions = useRef(new Map<string, string | null>());
   const previousLocalSelection = useRef(new Set<string>());
   const [snapshot, setSnapshot] = useState<{ token: string; count: number; except: string[] }>();
@@ -116,6 +118,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   const lightboxOpener = useRef<HTMLButtonElement | null>(null);
   const actionOpener = useRef<HTMLButtonElement | null>(null);
   const actionPanel = useRef<HTMLDivElement>(null);
+  const reuseDialog = useRef<HTMLDialogElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const longPressed = useRef(false);
@@ -224,7 +227,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     return () => controller.abort();
   }, [action, allSelected, project, impactAttempt, snapshot]);
   const selectionCount = snapshot ? snapshot.count - snapshot.except.length : allSelected.size;
-  const selecting = selectionCount > 0;
+  const selecting = selectionCount > 0 || selectionMode;
   const selectionBar = useRef<HTMLDivElement>(null);
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
   useLayoutEffect(() => {
@@ -234,7 +237,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     const observer = new ResizeObserver(measure);
     measure(); observer.observe(bar);
     return () => observer.disconnect();
-  }, [selecting]);
+  }, [selectionCount > 0]);
   useEffect(() => {
     const present = new Set(gallery.photos.map(({ id }) => id));
     const removed = new Set([...previousPhotos.current].filter((id) => !present.has(id)));
@@ -248,6 +251,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   }, [gallery.photos]);
   useEffect(() => {
     if (!action) return;
+    if (selecting && reuseDialog.current && !reuseDialog.current.open) reuseDialog.current.showModal();
     if (selecting) actionPanel.current?.focus({ preventScroll: true });
     else setAction(null);
   }, [action, selecting]);
@@ -307,7 +311,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   const uploadReviews = gallery.uploadReviews ?? [];
   const hasUploads = (!project || reuse) && (uploadReviews.length > 0 || gallery.photos.some((photo) => photo.upload));
   const grouping = matches?.visual ? "matches" : groupBy === "upload" && !hasUploads ? "date"
-    : groupBy ?? (hasUploads && !project ? "upload" : "date");
+    : groupBy ?? (hasUploads && !project && !prototype ? "upload" : "date");
   const geographic = useMemo(() => {
     if (!visibleOnMap) return filtered;
     const mapped = new Set(visibleOnMap);
@@ -323,8 +327,8 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     const nearby = new Set(similarPhotos);
     return geographic.filter(({ id }) => nearby.has(id));
   }, [geographic, similarPhotos]);
-  const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project),
-    [visible, width, grouping, books, membership, project]);
+  const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project,prototype),
+    [visible, width, grouping, books, membership, project,prototype]);
   async function makeBatchBook(batch: string, title: string) {
     if (busy) return;
     const requestKey = batchRequests.current.get(batch) ?? crypto.randomUUID();
@@ -447,15 +451,18 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
   }
   function closeAction() {
     if (busy) return;
+    reuseDialog.current?.close();
     setAction(null);
     actionOpener.current?.focus({ preventScroll: true });
   }
   function clear(restoreFocus = false) {
+    reuseDialog.current?.close();
     if (restoreFocus) {
       const anchor = rangeOrigin.current && photoButtons.current.get(rangeOrigin.current);
       (anchor || filterButton.current)?.focus({ preventScroll: true });
     }
     setSelection(emptySelection());
+    setSelectionMode(false);
     setSnapshot(undefined);
     selectionVersions.current.clear();
     if (filter === "selected") setFilter(previousFilter.current);
@@ -525,14 +532,16 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     } finally { setBusy(false); }
   }
 
-  async function selectResults() {
+  async function selectResults(makeBook=false) {
     if (busy || matches?.visual || visibleOnMap || similarPhotos || assign) return;
     setBusy(true); setError("");
     try {
       const result = await libraryMutation({ op: "selectResults", project, reuse, place: placeScope, filter, day, membership, search: matches?.query,
         loaded: searchPhotos.slice(0, 20000).map((photo) => photo.id) });
-      setSnapshot({ token: result.token, count: result.count, except: [] });
+      const selectedSnapshot={ token: result.token, count: result.count, except: [] as string[] };
+      setSnapshot(selectedSnapshot);
       setSelection({ ...emptySelection(), base: new Set<string>(result.selected) });
+      if(makeBook&&result.count)await makeSelectedBook(selectedSnapshot);
     } catch (error) { setError(error instanceof Error ? error.message : "Could not select the results."); }
     finally { setBusy(false); }
   }
@@ -574,17 +583,18 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     finally { setBusy(false); }
   }
 
-  async function makeSelectedBook() {
-    if (busy || project || !gallery.batchBooks) return;
+  async function makeSelectedBook(fresh?:{token:string;count:number;except:string[]}) {
+    if (busy&&!fresh || project || !gallery.batchBooks) return;
+    const currentSnapshot=fresh??snapshot;
     setBusy(true); setActionError("");
-    const key = JSON.stringify(snapshot ? [snapshot.token, [...snapshot.except].sort()] : [...allSelected].sort());
+    const key = JSON.stringify(currentSnapshot ? [currentSnapshot.token, [...currentSnapshot.except].sort()] : [...allSelected].sort());
     if (newBookRequest.current?.key !== key) newBookRequest.current = { key, request: crypto.randomUUID() };
     const { request } = newBookRequest.current;
     try {
-      const result = await libraryMutation(snapshot ? { op: "snapshotMakeBook", token: snapshot.token, except: snapshot.except, request }
+      const result = await libraryMutation(currentSnapshot ? { op: "snapshotMakeBook", token: currentSnapshot.token, except: currentSnapshot.except, request }
         : { op: "makeBookFromPhotos", assets: [...allSelected], request });
       clear(); router.push(`/projects/${result.project}`);
-    } catch (error) { setActionError(error instanceof Error ? error.message : "Could not make the book."); }
+    } catch (error) { (fresh?setError:setActionError)(error instanceof Error ? error.message : "Could not make the book."); }
     finally { setBusy(false); }
   }
 
@@ -620,7 +630,24 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
     finally { setLoadingMore(false); }
   }
 
-  return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
+  const groupSelect=(gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+    onChange={(event)=>setGroupBy(event.target.value as GalleryGrouping)}>
+    {hasUploads&&<option value="upload">Upload batch</option>}<option value="date">{prototype?"By day":"Capture date"}</option>
+    {!reuse&&<>{!project&&<option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
+  </select>;
+  const selectControl=prototype&&gallery.total>0&&<button type="button" className="quiet" aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>Select</button>;
+  const filterControl=<button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><ListFilter size={18}/></button>;
+  const viewTools=<div className="photo-view-tools">
+    {!reuse&&<PhotoMap project={project} assets={mapScope.current} target={mapTarget} onVisible={setVisibleOnMap} openPhoto={(id,opener)=>{lightboxOpener.current=opener;openPhoto(id);}}/>}
+    <SimilarityView assets={similarityAssets} photos={geographic} areaFiltered={Boolean(visibleOnMap)} inBook={Boolean(project&&!reuse)} project={reuse?undefined:project} scopeQuery={similarityQuery}
+      onFilter={setSimilarPhotos} openPhoto={(id,opener)=>{lightboxOpener.current=opener;openPhoto(id);}}/>
+  </div>;
+  const canSelectResults=v2&&gallery.total>0&&!assign&&!visibleOnMap&&!similarPhotos&&!matches?.visual&&filter!=="selected";
+  const selectResultsLabel=complete?`Select all ${complete.total.toLocaleString("en-AU")} results`:filter==="all"&&!day&&!membership?`Select all ${(matches?.ids.length??gallery.total).toLocaleString("en-AU")} results`:"Select all results";
+  const usePhotos = prototype && !project && action === "attach" && selecting;
+  const selectedForReuse = usePhotos ? searchPhotos.filter(photo => allSelected.has(photo.id)) : [];
+  const reuseMembershipKnown = selectedForReuse.length === selectionCount;
+  return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}${prototype?" prototype-gallery":""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
     style={{ "--gallery-selection-height": `${selectionBarHeight}px` } as CSSProperties}
     onKeyDown={(event) => {
       if (inspecting || event.defaultPrevented || event.key !== "Escape" || busy) return;
@@ -629,22 +656,17 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
         event.stopPropagation(); clear(Boolean((event.target as HTMLElement).closest(".gallery-selection-bar")));
       }
     }}>
-    <div className="section-heading"><h2>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
+    <div className={`section-heading${prototype&&!project&&!reuse?" gallery-minimal-heading":""}`}><h2 className={prototype&&!project&&!reuse?"gallery-context-heading":undefined}>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
       <div className="photo-actions">
-        {(gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
-          onChange={(event) => setGroupBy(event.target.value as GalleryGrouping)}>
-          {hasUploads && <option value="upload">Upload batch</option>}<option value="date">Capture date</option>
-          {!reuse && <>{!project && <option value="book">Photo book</option>}
-            <option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
-        </select>}
-        <button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><ListFilter size={18} /></button>
+        {!prototype&&groupSelect}
+        {(!prototype||project||reuse)&&<>{selectControl}{filterControl}</>}
         {headerAction}
       </div>
     </div>
-    {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision} restore={restoreSearch}
+    {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision} restore={restoreSearch} placeholder={prototype?"Find a photo, date or place":undefined}
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
-    {showFilters && <div className="photo-actions gallery-filters">
-      <label>Show <select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
+    {(showFilters||prototype&&gallery.total>0) && <div className="photo-actions gallery-filters">
+      <label><span className="gallery-filter-label">Show</span><select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option>{!v2 && <option value="review">Needs a date or place</option>}<option value="processing">Processing</option>
         <option value="missing-date">{v2 ? "No date" : "Missing capture date"}</option><option value="missing-place">{v2 ? "No place" : "Missing place name"}</option>
         {v2 && <option value="unplaced">Unplaced</option>}{occurrences && <><option value="on-page">On a page</option><option value="not-on-page">Not on a page</option></>}
@@ -653,26 +675,34 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
         {!project && <><option value="in-book">In a photo book</option><option value="outside-books">Outside every photo book</option></>}
         <option value="selected">My current selection</option><option value="unpicked">Alternatives</option><option value="standouts">Standouts</option>
       </select></label>
-      <label>Sort <select aria-label="Sort photos" value={sort} onChange={(event) => {
+      <label><span className="gallery-filter-label">Sort</span><select aria-label="Sort photos" value={sort} onChange={(event) => {
         setSort(event.target.value);
         if (!v2 && !reuse) setGroupBy(event.target.value === "default" ? null : "all");
       }}>
-        <option value="default">Default order</option>
+        <option value="default">{prototype?"Newest first":"Default order"}</option>
         {v2 && <><option value="earliest">Earliest capture</option><option value="latest">Latest capture</option><option value="recent">Recently added</option></>}
         <option value="fewest-people">Fewest people</option><option value="most-people">Most people</option>
         <option value="highest-score">Highest assessment score</option><option value="lowest-score">Lowest assessment score</option>
       </select></label>
-      <label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>
-      {!project && books.length > 0 && <label>Book <select value={membership} onChange={(event) => setMembership(event.target.value)}>
-        <option value="">All books</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
+      {(!prototype||showFilters)&&<label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>}
+      {!project && books.length > 0 && <label className="gallery-book-filter"><span className="gallery-filter-label">Book</span><select aria-label="Filter by book" value={membership} onChange={(event) => setMembership(event.target.value)}>
+        <option value="">{prototype?"Every book":"All books"}</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}
+      {prototype&&groupSelect}
     </div>}
+    {prototype&&gallery.total>0&&<div className="gallery-current-count">{!findingResults&&<strong>{(complete?.total??matches?.gallery?.total??(matches||filter!=="all"||day||membership?visible.length:gallery.total)).toLocaleString("en-AU")} photos</strong>}
+      {!project&&filter!=="outside-books"&&<button type="button" className="quiet" onClick={()=>setFilter("outside-books")}>Outside books</button>}
+      {canSelectResults&&<div className="gallery-result-action">
+        {!project&&!reuse&&gallery.batchBooks&&!selecting&&!findingResults&&visible.length>0?<button type="button" className="quiet" disabled={busy} onClick={()=>void selectResults(true)}>Make a book from results</button>
+          :<button type="button" className="quiet" disabled={busy||Boolean(snapshot)} onClick={()=>void selectResults()}>{snapshot?"All results selected":selectResultsLabel}</button>}
+      </div>}
+      <details className="gallery-extra-tools" open={mapTarget||visibleOnMap||similarPhotos?true:undefined}><summary>Map &amp; similar photos</summary>{viewTools}</details>
+      {!project&&!reuse&&<div className="gallery-count-actions">{selectControl}{filterControl}</div>}</div>}
     {findingResults && <p role="status">Finding all matching photos…</p>}
     {!findingResults && (complete ? complete.truncated : matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing {searchPhotos.length.toLocaleString("en-AU")} of {(complete?.total ?? matches?.gallery?.total ?? gallery.total).toLocaleString("en-AU")} photos.
       {(complete ? complete.next : matches?.gallery?.next || !matches && gallery.next) && <button type="button" className="quiet" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Opening photos…" : "Load more photos"}</button>}</p>}
-    {v2 && gallery.total > 0 && !snapshot && !assign && !visibleOnMap && !similarPhotos && !matches?.visual && filter !== "selected" && <button type="button" className="quiet" disabled={busy} onClick={() => void selectResults()}>
-      {complete ? `Select all ${complete.total.toLocaleString("en-AU")} results` : filter === "all" && !day && !membership ? `Select all ${(matches?.ids.length ?? gallery.total).toLocaleString("en-AU")} results` : "Select all results"}</button>}
-    {notice && <p role="status">{notice} {undo && <button className="quiet" disabled={busy} onClick={async () => {
+    {!prototype&&canSelectResults&&!snapshot&&<button type="button" className="quiet" disabled={busy} onClick={() => void selectResults()}>{selectResultsLabel}</button>}
+    {notice && <p role="status">{notice} {prototype && undo && (undo.op === "undoAttach" || undo.op === "undoAttachment") && <Link href={`/projects/${undo.project}?view=book`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
         await libraryMutation(undo);
@@ -685,13 +715,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
       finally { setBusy(false); }
     }}>{undo.op === "undoTrash" ? "Restore to library" : "Undo"}</button>}</p>}
     {error && <p role="alert">{error}</p>}
-    <div className="photo-view-tools">
-      {!reuse && <PhotoMap project={project} assets={mapScope.current}
-        target={mapTarget} onVisible={setVisibleOnMap}
-        openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />}
-      <SimilarityView assets={similarityAssets} photos={geographic} areaFiltered={Boolean(visibleOnMap)} inBook={Boolean(project && !reuse)} project={reuse ? undefined : project} scopeQuery={similarityQuery}
-        onFilter={setSimilarPhotos} openPhoto={(id, opener) => { lightboxOpener.current = opener; openPhoto(id); }} />
-    </div>
+    {!prototype&&viewTools}
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
     {!placeScope && !receiptSurface && uploadReviews.filter((entry) => entry.pending || entry.preparing || entry.failed || entry.progress?.processing?.active
       || (grouping === "upload" && !gallery.photos.some((photo) => photo.upload?.id === entry.id))).map((entry) =>
@@ -718,7 +742,7 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
         const completeDate = v2 && grouping === "date" && !assign && !visibleOnMap && !similarPhotos && !matches?.visual &&
           Boolean(snapshot || gallery.truncated || matches?.gallery?.truncated || complete?.truncated);
         const groupAction = completeDate ? `Toggle all ${groupLabel} photos in these results` : (checked ? "Deselect " : "Select ") + groupLabel + " photos";
-        const reservedHeight = (upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + 6, 0);
+        const reservedHeight = (upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + (prototype?10:6), 0);
         return <section key={group.key} className={grouping === "upload" ? "gallery-group gallery-upload-group" : "gallery-group"} data-gallery-group={group.key}
           style={{ width: group.width, contentVisibility: visible.length <= 200 ? "visible" : undefined, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
           <div className="gallery-day">
@@ -845,7 +869,19 @@ export function PhotoGallery({ initial, project, reuse = false, conversionDraft 
       {!reuse && !conversionDraft && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
       {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
     </div>}
-    {action && selecting && <div ref={actionPanel} tabIndex={-1} className="panel gallery-action" role="dialog" aria-label="Change selected photos">
+    {usePhotos && <dialog ref={reuseDialog} className="reuse-dialog" aria-labelledby="reuse-heading" onCancel={event=>{event.preventDefault();closeAction();}}>
+      <div className="reuse-dialog-heading"><h2 id="reuse-heading">Use {selectionCount} {selectionCount === 1 ? "photo" : "photos"}</h2><button type="button" className="icon-button" disabled={busy} aria-label="Cancel" onClick={closeAction}><X size={20}/></button></div>
+      <p>Reusing photos needs no extra credits.</p>
+      {hidden > 0 && <p>This includes {hidden} selected photos outside the current view.</p>}
+      {gallery.batchBooks && <button type="button" className="coral" disabled={busy} onClick={()=>void makeSelectedBook()}><BookPlus size={19}/>Make a new book</button>}
+      {books.length > 0 && <div className="reuse-destinations"><h3>Add to a book</h3>{books.map(book=>{
+        const count = reuseMembershipKnown ? selectedForReuse.filter(photo=>!photo.projects.includes(book.id)).length : null;
+        return <button type="button" className="quiet reuse-destination" key={book.id} disabled={busy || count === 0} onClick={()=>void apply("attach",{project:book.id})}><strong>{book.title}</strong><span>{count === 0 ? "Already added" : count === null ? "Add photos" : `Add ${count}`}</span></button>;
+      })}</div>}
+      {!gallery.batchBooks && books.length === 0 && <p><Link href="/">Make a book</Link> to add these photos.</p>}
+      {actionError && <p role="alert">{actionError}</p>}
+    </dialog>}
+    {action && selecting && !usePhotos && <div ref={actionPanel} tabIndex={-1} className="panel gallery-action" role="dialog" aria-label="Change selected photos">
       {hidden > 0 && <p>This applies to all {selectionCount} selected photos, including {hidden} hidden or outside the loaded photos.</p>}
       {action === "share" && <PhotoAccessControls selection={[...allSelected]} />}
       {action === "attach" && <>
