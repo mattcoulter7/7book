@@ -9,14 +9,18 @@ import { libraryMutation, PhotoGallery } from "../../PhotoGallery";
 import { GoogleDriveImport } from "../../GoogleDriveImport";
 import type { googleDriveConfig } from "@7book/domain/google-drive";
 import { useWorkspace } from "./workspace-client";
+import Link from "next/link";
+import { UploadBatchProgress } from "../../UploadBatchProgress";
+import type { readProjectUploadReceipts } from "@7book/domain/upload-review";
 
 type Transfer = { id: string; name: string; bytes: number; size: number; error: boolean };
 type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery").readAccountGallery>>;
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
 
-export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, drive, heading, children }: {
-  project: string; initial: PhotoPage; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; drive?: ReturnType<typeof googleDriveConfig>; heading?: string; children?: ReactNode;
+type PhotoPageWithReceipts = PhotoPage & { receipts?: Awaited<ReturnType<typeof readProjectUploadReceipts>>; credits?: number };
+export function BookPhotos({ project, initial, allowReuse = false, credits, allowGoogle = false, drive, heading, children, bookIntent, external, modern }: {
+  project: string; initial: PhotoPageWithReceipts; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; drive?: ReturnType<typeof googleDriveConfig>; heading?: string; children?: ReactNode; bookIntent?: string; external?: boolean; modern?: boolean;
 }) {
   const forBook = useBookUploads();
   const uploads = useUploadStatus();
@@ -27,7 +31,9 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const [canUseFolder, setCanUseFolder] = useState(false);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [page, setPage] = useState(initial);
+  const photoPageUrl = `/api/projects/${project}/photos${bookIntent ? `?intent=${bookIntent}` : ""}`;
   const [notice, setNotice] = useState("");
+  const [approving, setApproving] = useState<string>();
   const [dragging, setDragging] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [googleOpen, setGoogleOpen] = useState(false);
@@ -46,6 +52,8 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const transferring = transfers.filter((file) => !file.error).length;
   const context = page.context;
   const chosenScope = contextChoice || (context?.library ? context.batches[0] ? `batch:${context.batches[0].id}` : "batch:" : "book");
+  const receipts = modern ? page.receipts?.filter((entry) => bookIntent ? entry.intent === bookIntent : entry.pending || entry.preparing || entry.progress?.processing?.active || entry.failed) ?? [] : [];
+  const needsApproval = receipts.some((entry) => entry.key && entry.quote && (entry.quote.credits !== null || entry.quote.cost !== null || !entry.quote.toProcess));
 
   useEffect(() => {
     const openFromLink = (event?: Event) => {
@@ -132,13 +140,14 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     const stop = new AbortController();
     const refresh = async () => {
       try {
-        const response = await fetch(`/api/projects/${project}/photos`, { signal: stop.signal });
+        const response = await fetch(photoPageUrl, { signal: stop.signal });
         if (response.ok && !stop.signal.aborted) setPage(await response.json());
       } catch {}
     };
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 4000);
-    return () => { stop.abort(); window.clearInterval(timer); };
-  }, [project]);
+    window.addEventListener("7book-transfer-finished", refresh);
+    return () => { stop.abort(); window.clearInterval(timer); window.removeEventListener("7book-transfer-finished", refresh); };
+  }, [photoPageUrl]);
 
   async function add(files: FileList, consent?: { scope: ContextScope; target?: string; activity: boolean }) {
     const all = Array.from(files);
@@ -160,9 +169,13 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     if (photos.length) sessionStorage.setItem(storageKey, batch);
     const messages: string[] = [];
     if (rejected.length) messages.push(`${rejected.length} files could not be added.`);
+    const separateArchive = (file: File) => isPhotoArchive(file.name) && !(consent?.scope === "batch" && !consent.target);
+    const expectedFiles = photos.filter((file) => !separateArchive(file)).length;
     try {
       forBook(project).addFiles(photos.map((file) => ({ data: file, name: file.name, type: file.type,
-        meta: { batch: isPhotoArchive(file.name) && !(consent?.scope === "batch" && !consent.target) ? crypto.randomUUID() : batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}),
+        meta: { batch: separateArchive(file) ? crypto.randomUUID() : batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}),
+          ...(modern ? { expectedFiles: String(separateArchive(file) ? 1 : expectedFiles) } : {}),
+          ...(bookIntent ? { bookIntent } : {}),
           ...(consent ? { contextScope: consent.scope, ...(consent.target ? { contextTarget: consent.target } : {}), contextActivity: consent.activity ? "1" : "0" } : {}) } })));
     } catch { messages.push("Some files were already added. Check the transfer list."); }
     let linked = 0;
@@ -197,9 +210,21 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       await libraryMutation({ op: "removeContext", source: id });
       setRemovingSource(null);
       setNotice("Context removed. 7book will check affected photo places again.");
-      const response = await fetch(`/api/projects/${project}/photos`, { cache: "no-store" });
+      const response = await fetch(photoPageUrl, { cache: "no-store" });
       if (response.ok) setPage(await response.json());
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not remove this context."); }
+  }
+
+  async function approve(batch: string, key: string) {
+    if (approving) return;
+    setApproving(batch); setNotice("");
+    try { await libraryMutation({ op: "approveUpload", project, batch, key }); setNotice("Upload approved. You can return while 7book prepares your photos."); }
+    catch (error) { setNotice(error instanceof Error ? error.message : "Could not approve this upload. Check the current estimate and try again."); }
+    finally {
+      const response = await fetch(photoPageUrl, { cache: "no-store" }).catch(() => null);
+      if (response?.ok) setPage(await response.json());
+      setApproving(undefined);
+    }
   }
 
   return <><section className="photo-panel" aria-label="Photo uploads">
@@ -210,7 +235,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
           onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
           onDrop={(event) => { event.preventDefault(); setDragging(false); closeSources(); void add(event.dataTransfer.files); }}>
-          <button ref={sourceTrigger} className="button coral source-toggle" type="button" aria-expanded={sourcesOpen}
+          <button ref={sourceTrigger} className={`button ${needsApproval ? "quiet" : "coral"} source-toggle`} type="button" aria-expanded={sourcesOpen}
             aria-controls={sourcesOpen ? "photo-sources" : undefined}
             onClick={() => { if (sourcesOpen) closeSources(); else setSourcesOpen(true); }}>
             <ImagePlus size={18} /> Add photos <ChevronDown size={16} />
@@ -230,13 +255,14 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
               <p>To keep dates from Google Takeout, choose the ZIP under Photos or add the extracted folder with its JSON files.</p>
               {allowGoogle ? <form method="post" action="/api/imports/google/start" className="service-option form-stack">
                 <input type="hidden" name="project" value={project} />
+                {bookIntent && <input type="hidden" name="bookIntent" value={bookIntent} />}
                 <label><input type="checkbox" name="consent" value="selected-photos" required />
                   Allow 7book to download the photos I select. I’ll review the estimate before processing starts.</label>
                 <button type="submit">Open Google Photos</button>
                 <a href="/legal/privacy">Privacy policy</a>
               </form> : <p role="status">Direct import isn’t available here yet.</p>}
             </>}
-            {drive && <GoogleDriveImport project={project} config={drive} close={() => closeSources()} />}
+            {drive && <GoogleDriveImport project={project} config={drive} close={() => closeSources()} bookIntent={bookIntent} library={Boolean(heading)} />}
             {context && <>
               <button type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen(!contextOpen)}>Takeout context</button>
               {contextOpen && <div className="service-option form-stack takeout-context-options">
@@ -277,6 +303,31 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       } />
     </div>}
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
+    {receipts.map((entry) => <section className="workspace-section form-stack" key={entry.id} aria-label="Upload receipt">
+      <div className="section-heading"><h2>Photo upload</h2><Link href={`/reports?batch=${entry.id}`}>Upload details</Link></div>
+      {entry.name !== "Photo upload" && <small>{entry.name}</small>}
+      <UploadBatchProgress progress={entry.progress} pending={entry.preparing ? 0 : entry.pending} approval={Boolean(entry.key && entry.quote)} />
+      {entry.expectedFiles !== null && <p>{Math.min(entry.receivedFiles, entry.expectedFiles)} of {entry.expectedFiles} selected files received.</p>}
+      {entry.missingFiles > 0 && !transferring && !entry.activeFiles && <p role="status">{entry.missingFiles} {entry.missingFiles === 1 ? "file hasn't" : "files haven't"} arrived. You can add files again.</p>}
+      {entry.missingFiles > 0 && entry.receivedFiles > 0 && !transferring && !entry.activeFiles && <button type="button" className="quiet" onClick={async () => {
+        try { await libraryMutation({ op: "finishPartialUpload", batch: entry.id }); const response = await fetch(photoPageUrl); if (response.ok) setPage(await response.json()); }
+        catch (error) { setNotice(error instanceof Error ? error.message : "Could not finish the partial upload."); }
+      }}>Continue with received files</button>}
+      {entry.preparing > entry.missingFiles && <p role="status">Checking your files…</p>}
+      {entry.failed > 0 && <p>{entry.failed} {entry.failed === 1 ? "file" : "files"} couldn’t open. Choose other files or see upload details.</p>}
+      {entry.quote && <>
+        <p>{entry.quote.toProcess} to process · {entry.quote.duplicates} reused or duplicate photos{entry.quote.paused > 0 && ` · ${entry.quote.paused} paused`}</p>
+        {entry.quote.credits !== null ? <p><strong>Up to {entry.quote.credits} credits</strong> · {page.credits ?? credits ?? 0} available. Credits are used for successful assessments, including photos left out of the book.</p>
+          : entry.quote.cost !== null && entry.quote.rate ? <p><strong>{new Intl.NumberFormat("en-AU", { style: "currency", currency: entry.quote.rate.currency, maximumFractionDigits: 4 }).format(entry.quote.cost)}</strong> estimated processing cost.</p>
+            : entry.quote.toProcess > 0 ? <p>The processing estimate is unavailable. See upload details.</p> : <p>No processing cost.</p>}
+        {external && entry.quote.toProcess > 0 && <p>Photo assessment may send photos to an external service.</p>}
+        <small>Later files may require their own approval. Exact duplicates reuse your existing photos.</small>
+        {entry.key && (entry.quote.credits !== null || entry.quote.cost !== null || !entry.quote.toProcess) && <button type="button" className="coral" disabled={Boolean(approving)} onClick={() => void approve(entry.id, entry.key!)}>
+          {approving === entry.id ? "Approving…" : entry.quote.credits !== null ? `Approve up to ${entry.quote.credits} credits` : "Approve processing"}</button>}
+      </>}
+      {entry.intentIssue && <p role="status">{entry.intentIssue}</p>}
+      {entry.draft && <Link className={`button ${needsApproval ? "quiet" : "coral"}`} href={`/projects/${entry.draft}`}>View book</Link>}
+    </section>)}
     {context && (context.sources.length > 0 || context.uploads.length > 0) && <details className="workspace-section imported-context" open>
       <summary>Imported context</summary>
       {context.checking && <p role="status">Checking photo places…</p>}
@@ -297,7 +348,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
       </div>)}
     </details>}
     {transfers.length > 0 && <div className="photo-transfers">
-      <p role="status">{transferring > 0 && `Transferring ${transferring} ${transferring === 1 ? "file" : "files"}. `}
+      <p role="status">{transferring > 0 && `Transferring ${transferring} ${transferring === 1 ? "file" : "files"}. Keep this tab open. `}
         {transferring < transfers.length && "Some transfers need attention."}</p>
       <ul className="transfer-list">{transfers.slice(0, 12).map((file) => <li key={file.id}>
         <span>{file.name}</span>

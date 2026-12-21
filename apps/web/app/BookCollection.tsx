@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Archive, Check, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { emptySelection, extendSelection, selectedIds, toggleSelection } from "@7book/selection/ranges";
 import type { listProjects } from "@7book/domain/projects";
 import { PrintPage } from "../../../packages/book/PrintPage";
@@ -21,10 +21,24 @@ export function BookCollection({ cards }: { cards: Card[] }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [undo, setUndo] = useState<ArchiveChange>();
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("recent");
+  const [resume, setResume] = useState<Record<string, string>>({});
+  useEffect(() => {
+    try {
+      setResume(Object.fromEntries(cards.flatMap(({ project }) => {
+        const saved = localStorage.getItem(`7book-resume:${project.id}`);
+        return project.pipeline_version === 2 && saved?.startsWith(`/projects/${project.id}?`) ? [[project.id, saved]] : [];
+      })));
+    } catch {}
+  }, [cards]);
   const checks = useRef(new Map<string, HTMLButtonElement>());
-  const order = cards.map(({ project }) => project.id);
-  const chosen = [...selectedIds(selection)].filter((id) => order.includes(id));
-  const visible = undo ? cards.filter(({ project }) => !undo.some((record) => record.id === project.id)) : cards;
+  const visible = cards.filter(({ project }) => (!undo || !undo.some((record) => record.id === project.id)) &&
+    project.title.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim())).sort((left, right) => sort === "title" ? left.project.title.localeCompare(right.project.title)
+      : sort === "created" ? new Date(right.project.created_at).getTime() - new Date(left.project.created_at).getTime() : 0);
+  const order = visible.map(({ project }) => project.id);
+  const chosen = [...selectedIds(selection)].filter((id) => cards.some(({ project }) => project.id === id));
+  const hidden = chosen.filter((id) => !order.includes(id));
 
   function toggle(id: string, range: boolean) {
     if (!busy) setSelection((current) => range ? extendSelection(current, order, id) : toggleSelection(current, id));
@@ -56,8 +70,10 @@ export function BookCollection({ cards }: { cards: Card[] }) {
     {notice && <div className="photo-actions"><span role="status">{notice}</span>
       {undo && <button type="button" className="quiet" disabled={busy} onClick={() => void archive(true)}>Undo</button>}
     </div>}
-    {visible.length === 0 && <div className="empty-block"><h2>{undo ? "All books archived" : "Make your first book"}</h2>
-      {!undo && <p>Start with a title, then add the photos you want to remember.</p>}
+    {cards.length > 1 && <div className="photo-actions"><input type="search" aria-label="Find books" placeholder="Find a book" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <select aria-label="Sort books" value={sort} onChange={(event) => setSort(event.target.value)}><option value="recent">Recent</option><option value="title">Title A–Z</option><option value="created">Date created</option></select></div>}
+    {visible.length === 0 && <div className="empty-block"><h2>{query ? "No matching books" : undo ? "All books archived" : "Make your first book"}</h2>
+      {!undo && !query && <p>Add the photos you want to remember. 7book prepares the pages for you.</p>}
     </div>}
     <ul className="books">{visible.map(({ project, cover }) => {
       const selected = chosen.includes(project.id);
@@ -73,8 +89,9 @@ export function BookCollection({ cards }: { cards: Card[] }) {
             : <span className="cover empty-book-cover" aria-hidden="true">{project.title}</span>}
           <strong>{project.title}</strong>
           <span className="counts">{project.memories} {project.memories === 1 ? "memory" : "memories"} · {project.photos} {project.photos === 1 ? "photo" : "photos"}</span>
-          <span className="pill">{project.processing ? `${project.processing} processing` : !project.photos ? "Add photos" : "Open workspace"}</span>
+          <span className="pill">{project.memories ? "View book" : project.processing ? "Making your book" : !project.photos ? "Add photos" : "Find places"}</span>
         </Link>
+        {!chosen.length && resume[project.id] && <Link href={resume[project.id]} className="quiet book-resume" aria-label={`Resume ${project.title}`}>Resume</Link>}
         <button type="button" className="check-circle tile-select" aria-pressed={selected}
           ref={(button) => { if (button) checks.current.set(project.id, button); else checks.current.delete(project.id); }}
           aria-label={(selected ? "Deselect " : "Select ") + project.title}
@@ -83,7 +100,8 @@ export function BookCollection({ cards }: { cards: Card[] }) {
       </li>;
     })}</ul>
     {chosen.length > 0 && <div className="gallery-selection-bar" role="toolbar" aria-label="Selected book actions">
-      <strong aria-live="polite">{chosen.length} selected</strong>
+      <strong aria-live="polite">{chosen.length} selected{hidden.length > 0 && ` · ${hidden.length} hidden`}</strong>
+      {hidden.length > 0 && <button type="button" className="quiet" onClick={() => setSelection({ ...emptySelection(), base: new Set(chosen.filter((id) => order.includes(id))) })}>Clear hidden selection</button>}
       <button type="button" className="quiet" disabled={busy} onClick={() => void archive()}><Archive size={18} /> Archive</button>
       <button className="icon-button" type="button" aria-label="Clear book selection" title="Clear book selection" disabled={busy}
         onClick={() => { checks.current.get(chosen[0])?.focus(); setSelection(emptySelection()); }}><X size={18} /></button>

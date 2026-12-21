@@ -48,9 +48,33 @@ export async function readPlaceQuestions(owner: string, project: string, db: Pic
   })).sort((a, b) => b.assets.length - a.assets.length || a.id.localeCompare(b.id));
 }
 
+/** Suggest at most one settled, potentially missing visit in the current proof. */
+export async function readProofOpportunity(owner: string, project: string, db: Pick<Tx, "query"> = pool) {
+  const { rows: [book] } = await db.query<{ proof_opportunity_dismissed: string | null }>(`SELECT proof_opportunity_dismissed FROM project
+    WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft`, [project, owner]);
+  if (!book) return null;
+  const { rows: evidence } = await db.query<{ asset: string; fingerprint: string; settled: boolean }>(`SELECT c.asset,c.fingerprint,w.completed_version=w.requested_version AS settled
+    FROM (SELECT owner,asset,window_id,fingerprint FROM book_place_resolution_candidate WHERE project=$2
+      UNION ALL SELECT owner,asset,window_id,fingerprint FROM place_resolution_candidate l WHERE NOT EXISTS(
+        SELECT 1 FROM book_place_resolution_candidate b WHERE b.project=$2 AND b.asset=l.asset)) c
+    JOIN place_resolution_window w ON w.id=c.window_id JOIN project_asset pa ON pa.project=$2 AND pa.asset=c.asset AND pa.owner=$1 AND pa.included
+    JOIN asset a ON a.id=c.asset AND a.deleted_at IS NULL WHERE c.owner=$1 ORDER BY c.asset`, [owner, project]);
+  if (!evidence.length || evidence.some(({ settled }) => !settled)) return null;
+  const key = createHash("sha256").update(JSON.stringify(evidence.map(({ asset, fingerprint }) => [asset, fingerprint]))).digest("hex");
+  if (key === book.proof_opportunity_dismissed) return null;
+  const groups = await readPlaceQuestions(owner, project, db);
+  const { rows: known } = await db.query<{ day: string; place: string; aliases: string[] }>(`SELECT m.start_date::text AS day,m.place_id AS place,
+    ARRAY(SELECT alias.namespace||':'||alias.external_id FROM place_alias alias WHERE alias.place_id=m.place_id AND alias.owner=$1) AS aliases
+    FROM memory m WHERE m.project=$2 AND m.included AND EXISTS(SELECT 1 FROM selection_item s WHERE s.memory=m.id)`, [owner, project]);
+  const missing = groups.filter((group) => group.options.length && group.day && group.options.some((option) => !known.some((visit) => visit.day === group.day &&
+    (visit.place === option.id || visit.aliases.includes(`${option.source}:${option.externalId}`)))));
+  missing.sort((left, right) => left.options.length - right.options.length || Math.min(7, right.assets.length) - Math.min(7, left.assets.length) || left.id.localeCompare(right.id));
+  return missing[0] ? { key, group: missing[0] } : null;
+}
+
 export const groupPlaceAction = z.object({ group: z.string().regex(/^[a-f0-9]{64}$/u), request: id,
   excluded: z.array(id).max(1500).default([]), decision: z.enum(["use", "choose", "skip", "reject"]),
-  candidate: z.string().max(600).optional(), place: placeInput.optional(), canonicalPlaceId: id.optional() });
+  candidate: z.string().max(600).optional(), place: placeInput.optional(), canonicalPlaceId: id.optional(), proofKey: z.string().regex(/^[a-f0-9]{64}$/u).optional() });
 
 export async function decidePlaceGroup(owner: string, project: string, action: z.infer<typeof groupPlaceAction>) {
   return transaction(async (tx) => {
@@ -64,6 +88,10 @@ export async function decidePlaceGroup(owner: string, project: string, action: z
       return prior.result;
     }
     const group = (await readPlaceQuestions(owner, project, tx)).find(({ id }) => id === action.group);
+    if (action.proofKey) {
+      const opportunity = await readProofOpportunity(owner, project, tx);
+      if (opportunity?.key !== action.proofKey || opportunity.group.id !== action.group) throw new BookError("PLACE_CHANGED", "This question changed. Review your updated book.", 409);
+    }
     if (!group || action.excluded.some((asset) => !group.assets.includes(asset))) throw new BookError("PLACE_CHANGED", "This group changed. Review the updated photos.", 409);
     const assets = group.assets.filter((asset) => !action.excluded.includes(asset));
     if (!assets.length) throw new BookError("PHOTO_SELECTION", "Choose at least one photo.", 409);
@@ -106,6 +134,7 @@ export async function decidePlaceGroup(owner: string, project: string, action: z
       result = { ...result, ...await applyPlacement(tx, owner, project, { op: "setPlace", assets, request: action.request, revision: book.revision, place }) };
     }
     if (action.decision === "skip" || action.decision === "reject") await tx.query("UPDATE project SET revision=revision+1,updated_at=now() WHERE id=$1", [project]);
+    if (action.proofKey) await tx.query("UPDATE project SET proof_opportunity_dismissed=$2 WHERE id=$1", [project, action.proofKey]);
     await tx.query("INSERT INTO idempotency(owner,scope,key,result) VALUES ($1,'place-group',$2,$3)", [owner, action.request, result]);
     return result;
   });

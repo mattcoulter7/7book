@@ -5,11 +5,13 @@ import { embeddingSpace, lock } from "@7book/ai";
 import { photoTags } from "@7book/ai/photo-tags";
 import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, point, type Place, type RawMetadata } from "@7book/clustering/metadata";
-import { pool } from "@7book/db";
+import { pool, type Tx } from "@7book/db";
 import { readAccountGallery } from "./account-gallery";
 import { readReceivedPhotos } from "./photo-access";
 import { effectivePhotoPlacement, type EffectivePlacement } from "./place-day";
 import { v2Owner } from "./photo-placement";
+import { galleryPageSize } from "@7book/contracts/photos";
+import { v22UxEnabled } from "./ux-version";
 
 type SearchRow = {
   id: string | null; owner_access: boolean; name: string; note: string; width: number | null; height: number | null;
@@ -78,7 +80,7 @@ function searchData(row: SearchRow, placement?: EffectivePlacement) {
   const exif = row.owner_access ? [raw["IFD0:Make"], raw["IFD0:Model"], raw["ExifIFD:LensModel"]] : [];
   const wording = [shape, row.result?.shotType, ...Object.values(fields).flat(), ...meta?.people ?? [],
     ...(row.owner_access ? [row.title, row.name, row.note, ...exif] : [])].filter((value): value is string => typeof value === "string");
-  return { id: row.id!, fields, wording: key(wording.join(" ")), place, people };
+  return { id: row.id!, fields, wording: key(wording.join(" ")), place, people, placeId: placement?.place_id };
 }
 
 async function similarToWords(owner: string | null, ids: string[], text: string, requestSignal: AbortSignal) {
@@ -103,7 +105,7 @@ async function similarToWords(owner: string | null, ids: string[], text: string,
   return rows.map(({ id }) => id);
 }
 
-export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal: AbortSignal) {
+export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal: AbortSignal, db: Pick<Tx, "query"> = pool) {
   const { project, memory, reuse, text, visual, facets, area, details, ready, me, sharedLibrary } = input;
   const args = [viewer, project ?? null, memory ?? null, Boolean(reuse), Boolean(ready), Boolean(sharedLibrary)];
   const access = `WITH scope AS (SELECT $1::uuid AS owner,true AS owner_access WHERE $2::uuid IS NULL UNION ALL
@@ -114,7 +116,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
       LEFT JOIN project_share shared ON shared.project=p.id AND shared.viewer=$1
       WHERE p.id=$2 AND p.archived_at IS NULL AND (p.owner=$1 OR (NOT $4 AND NOT p.library_import
         AND (shared.role='edit' OR shared.role='view' AND $3::uuid IS NULL))))`;
-  const { rows } = await pool.query<SearchRow & { scope_owner: string }>(`${access}
+  const { rows } = await db.query<SearchRow & { scope_owner: string }>(`${access}
     SELECT scope.owner AS scope_owner,scope.owner_access,g.* FROM scope LEFT JOIN LATERAL (
       SELECT a.id,a.name,a.context_note AS note,a.width,a.height,CASE WHEN scope.owner_access THEN md.raw END AS raw,pa.overrides,m.title,editorial.result,
         m.location AS memory_place,m.latitude AS memory_latitude,m.longitude AS memory_longitude,
@@ -135,9 +137,9 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   if (!rows.length) throw new BookError("PHOTO_SEARCH_SCOPE", "These photos are unavailable.", 404);
   const scope = rows.find((row) => row.owner_access);
   const v2 = scope && (input.project && !input.reuse
-    ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [input.project, scope.scope_owner])).rowCount)
-    : await v2Owner(pool, scope.scope_owner));
-  const effective = new Map(v2 && scope ? (await effectivePhotoPlacement(pool, scope.scope_owner,
+    ? Boolean((await db.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [input.project, scope.scope_owner])).rowCount)
+    : await v2Owner(db, scope.scope_owner));
+  const effective = new Map(v2 && scope ? (await effectivePhotoPlacement(db, scope.scope_owner,
     input.reuse ? null : input.project ?? null, rows.flatMap((row) => row.owner_access && row.id ? [row.id] : []))).map((row) => [row.asset, row]) : []);
   const needle = key(text), terms = needle.split(/[\s,]+/u).filter(Boolean);
   const suggestions = new Map<string, SearchFacet & { count: number }>();
@@ -158,8 +160,9 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
     for (const person of photo.people) knownPeople.set(person.personKey, person);
     if (area && (!photo.place || !insidePhotoSearchArea(photo.place, area))) continue;
     if (me && !linkedToMe) continue;
-    if (!facets.every((facet) => facet.kind === "person" ? photo.people.some((person) => matchesPerson(facet, person))
-      : photo.fields[facet.kind].some((value) => key(value) === key(facet.label)))) continue;
+    if (!facets.filter((facet) => facet.kind === "person").every((facet) => photo.people.some((person) => matchesPerson(facet, person)))) continue;
+    if (![...Map.groupBy(facets.filter((facet) => facet.kind !== "person"), (facet) => facet.kind)].every(([kind, choices]) =>
+      choices.some((facet) => facet.placeId ? photo.placeId === facet.placeId : photo.fields[kind].some((value) => key(value) === key(facet.label))))) continue;
     if (input.peopleMode === "only" && (selectedPeople.size || me)) {
       const actual = photo.people.length + (row.owner_access ? 0 : Math.max(0, row.people_count - row.profiles.length));
       const own = photo.people.find(({ personKey }) => personKey === viewer);
@@ -179,10 +182,11 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
       if (kind === "person" || kind === "date" && !needle) continue;
       for (const label of new Set(values)) {
         if (label.length > 140 || needle && !key(label).includes(needle)) continue;
-        const id = kind + ":" + key(label);
+        const placeId = kind === "place" ? photo.placeId ?? undefined : undefined;
+        const id = kind + ":" + (placeId ?? key(label));
         const item = suggestions.get(id);
         if (item) item.count++;
-        else if (!facets.some((facet) => facet.kind === kind && key(facet.label) === key(label))) suggestions.set(id, { label, kind, count: 1 });
+        else if (!facets.some((facet) => facet.kind === kind && (placeId ? facet.placeId === placeId : key(facet.label) === key(label)))) suggestions.set(id, { label, kind, placeId, count: 1 });
       }
     }
     if (visual || terms.every((term) => photo.wording.includes(term))) matching.push(photo.id);
@@ -192,7 +196,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
     : needle || facets.length || area || me || sharedLibrary ? matching : [];
   if (visual && (project || sharedLibrary)) {
     const checkPeople = Boolean(me || selectedPeople.size);
-    const { rows: permitted } = await pool.query<{ id: string | null; people_count: number; profiles: SearchRow["profiles"] }>(`${access}
+    const { rows: permitted } = await db.query<{ id: string | null; people_count: number; profiles: SearchRow["profiles"] }>(`${access}
       SELECT authorized.* FROM scope LEFT JOIN LATERAL (
         SELECT a.id,coalesce(cardinality(md.people_keys),0) AS people_count,
           coalesce((SELECT jsonb_agg(jsonb_build_object('key',b.person_key,'id',b.profile,'name',p.display_name))
@@ -221,7 +225,8 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   const recommended = (["person", "tag", "place", "date"] as const).flatMap((kind) => (byKind.get(kind) ?? []).slice(0, needle ? 4 : 2));
   const limited = Boolean(visual && ids.length > 120);
   if (limited) ids = ids.slice(0, 120);
-  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids) : undefined;
+  const modern = v2 && v22UxEnabled(viewer);
+  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids, modern || input.after ? { after: input.after, limit: modern ? galleryPageSize : undefined } : undefined, db) : undefined;
   const received = details && sharedLibrary ? await readReceivedPhotos(viewer, undefined, ids) : undefined;
   const omitVisualIdentities = visual && (sharedLibrary || !ownerAccess);
   const personOptions = [...knownPeople.values()].sort((a, b) => a.label.localeCompare(b.label));

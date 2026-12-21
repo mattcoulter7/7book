@@ -29,6 +29,8 @@ For v1, capture metadata inferred from a calendar, image comparison, or surround
 
 ## 7. Book invariants
 In v2 every canonical destination and reliable local capture day in a book becomes a flat memory. Each eligible, included place-day gets an actual interior photo frame by default, with deliberate omissions respected. Use small place and date captions. The trip caption requirement below applies to v1 books.
+
+In v2.2 start with photos and show the personalised proof as soon as it is usable, after any necessary processing approval. All photos, Your places and Reports remain discoverable at account scope. Each frame in a collage supports direct navigation and permitted edits. Preserve temporary selection, lasting picks and printed occurrences as distinct states. All formats use the same layout and print pipeline; a download must represent the accepted preview and earlier downloads remain frozen.
 Use one photo-led visual style across landscape, square and portrait books. A memory starts on a fresh page, and its photos determine how many pages it fills. Use clean binding margins and gutters, with stronger photos taking more space and room for edge-to-edge photos when crop and resolution suit them. Use small place and trip captions. In the editing workspace, identify memories by their places and capture dates. Notes can appear near the relevant photos. Preview, print warnings and export use the same physical dimensions, page order, crop and type. Keep the legacy size available for existing books. Show where customers can order prints separately and distinguish the exported page files from a printer-specific proof or order.
 
 ## 8. SaaS surfaces

@@ -15,7 +15,7 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
     const memberships = grouping === "book" ? photo.projects.filter((id) => !bookFilter || bookFilter === id)
       .map((id) => ({ id, title: bookNames.get(id) ?? "Photo book" }))
       : grouping === "memory" ? (photo.memories ?? []).filter(({ project }) => !bookFilter || bookFilter === project)
-      : grouping === "place" && photo.placeGroup ? [{ id: photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
+      : grouping === "place" && photo.placeGroup ? [{ id: photo.placeId ?? photo.placeGroup.normalize("NFC").toLowerCase(), title: photo.placeGroup }] : [];
     if (memberships.length) return memberships.map(({ id, title }) => { labels.set(id, title); return id; });
     return [grouping === "matches" || grouping === "all" ? grouping : grouping === "date" ? photo.day ?? "unknown"
       : grouping === "upload" ? photo.upload?.id ?? "unknown-upload" : "unassigned"];

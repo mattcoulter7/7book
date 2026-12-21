@@ -102,10 +102,15 @@ async function main() {
             assert.equal(await scrubber.inputValue(), "0");
             await openWorkspace(page, `/projects/${project}?view=photos`);
             await settle(page);
-            const check = page.locator("[data-gallery-photo] .tile-select").first();
+            const asset = await page.locator("[data-gallery-photo]").first().getAttribute("data-gallery-photo");
+            const check = page.locator(`[data-gallery-photo="${asset}"] .tile-select`);
+            // Keep the actual touch target away from fixed dev/Activity chrome.
+            await check.evaluate((node) => node.scrollIntoView({ block: "center", inline: "center" }));
             await check.tap();
+            await page.locator(`[data-gallery-photo="${asset}"] .tile-select[aria-pressed="true"]`).waitFor();
             assert.equal(await check.getAttribute("aria-pressed"), "true");
             await check.tap();
+            await page.locator(`[data-gallery-photo="${asset}"] .tile-select[aria-pressed="false"]`).waitFor();
             assert.equal(await check.getAttribute("aria-pressed"), "false");
             if (engine === webkit) {
               await openWorkspace(page, `/projects/${project}?view=memories`);
@@ -140,6 +145,13 @@ async function main() {
     await source.evaluate((node) => node.scrollIntoView({ block: "center" }));
     await page.waitForTimeout(500);
     const from = (await source.boundingBox())!;
+    assert.ok(from && from.width > 0 && from.height > 0);
+    await source.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!node.contains(hit)) throw new Error(`Drag source is obscured by ${hit?.tagName} ${hit?.className}`);
+    });
+    await page.screenshot({ path: evidence + "/before-cross-day-drag.png" });
     await page.mouse.move(from.x + from.width/2, from.y + from.height/2);
     await page.mouse.down();
     await page.mouse.move(from.x + from.width/2 + 12, from.y + from.height/2, { steps: 5 });

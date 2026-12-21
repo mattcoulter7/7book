@@ -9,6 +9,7 @@ import { lock } from "@7book/ai";
 import { createProject } from "@7book/domain/projects";
 import { changePhotoPlacement } from "@7book/domain/photo-placement";
 import { readBoard } from "@7book/domain/board";
+import { editLibrary, undoLibraryAttachment } from "@7book/domain/library";
 import { authenticate, origin } from "./wave31-fixture";
 import { storagePath } from "@7book/storage";
 
@@ -125,6 +126,30 @@ async function main() {
             await page.screenshot({ path: `${evidence}/scale-${count}-${width}-${view}-scrolled.png` });
           }
         }
+      }
+      if (width === 1440) {
+        await page.goto(`/projects/${large}?view=photos`);
+        await page.getByRole("button", { name: "Select all 523 results", exact: true }).click();
+        const toolbar = page.getByRole("toolbar", { name: "Selected photo actions" });
+        await toolbar.getByText("523 selected", { exact: true }).waitFor();
+        const tiles = page.locator("[data-gallery-photo]");
+        await tiles.nth(0).getByRole("button", { name: "Deselect photo", exact: true }).click();
+        await tiles.nth(1).getByRole("button", { name: "Deselect photo", exact: true }).click();
+        await toolbar.getByText("521 selected", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+        await page.getByLabel("Sort photos").selectOption("latest");
+        await toolbar.getByText("521 selected", { exact: true }).waitFor();
+        const { rows: [newcomer] } = await pool.query<{ asset: string }>("SELECT asset FROM project_asset WHERE project=$1 AND included AND NOT EXISTS(SELECT 1 FROM project_asset p WHERE p.project=$2 AND p.asset=project_asset.asset AND p.included) LIMIT 1", [project, large]);
+        const attachment = await editLibrary(owner, large, { op: "attach", assets: [newcomer.asset] });
+        assert.ok(attachment && typeof attachment === "object" && attachment.change);
+        try {
+          const tile = page.locator(`[data-gallery-photo="${newcomer.asset}"]`);
+          await tile.waitFor();
+          assert.equal(await tile.getByRole("button", { name: "Select photo", exact: true }).getAttribute("aria-pressed"), "false");
+          await toolbar.getByText("521 selected", { exact: true }).waitFor();
+          await page.screenshot({ path: `${evidence}/v22-fixed-521-selection.png` });
+          await toolbar.getByRole("button", { name: "Clear selection" }).click();
+        } finally { await undoLibraryAttachment(owner, large, attachment.change); }
       }
       await context.close();
     }

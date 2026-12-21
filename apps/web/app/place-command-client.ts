@@ -1,7 +1,5 @@
 ﻿/** Translate the existing picker and date controls to the scoped v2 command. */
-export async function savePhotoPlacement(project: string | undefined, assets: string[], fields: Record<string, unknown>,
-  versions?: Record<string, string | null>, revision?: number | null) {
-  const selection = { assets, versions, revision: revision ?? undefined, request: crypto.randomUUID() };
+export function photoPlacementInput(fields: Record<string, unknown>, selection: Record<string, unknown>) {
   let input: Record<string, unknown>;
   if (typeof fields.capture === "string" || typeof fields.day === "string") {
     input = { ...selection, op: "correctCapture", day: fields.day ?? String(fields.capture).slice(0, 10), capture: fields.capture };
@@ -16,6 +14,12 @@ export async function savePhotoPlacement(project: string | undefined, assets: st
   } else {
     input = { ...selection, op: "clearPlace" };
   }
+  return input;
+}
+
+export async function savePhotoPlacement(project: string | undefined, assets: string[], fields: Record<string, unknown>,
+  versions?: Record<string, string | null>, revision?: number | null) {
+  const input = photoPlacementInput(fields, { assets, versions, revision: revision ?? undefined, request: crypto.randomUUID() });
   const response = await fetch(project ? `/api/projects/${project}/workspace` : "/api/library", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify(project ? { type: "placement", input } : input),

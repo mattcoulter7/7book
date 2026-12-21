@@ -4,6 +4,8 @@ import Link from "next/link";
 import { CircleStop } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { readActivity } from "@7book/domain/activity";
+import type { readUploadReviews } from "@7book/domain/upload-review";
+import { UploadBatchProgress } from "./UploadBatchProgress";
 import { stopActivity, type UploadSummary } from "./UploadManager";
 
 type ActivityItem = Awaited<ReturnType<typeof readActivity>>[number];
@@ -29,10 +31,21 @@ function StopButton({ label, disabled, onClick }: { label: string; disabled: boo
   </button>;
 }
 
-export function ActivityList({ items, uploads, canceling, cancel, close }: {
+export function ActivityList({ items, uploads, canceling, cancel, close, modern }: {
   items: ActivityItem[]; uploads: UploadSummary; canceling: boolean; cancel: (action: () => Promise<unknown>) => Promise<void>;
   close: () => void;
+  modern?: boolean;
 }) {
+  const [receipts, setReceipts] = useState<Awaited<ReturnType<typeof readUploadReviews>>>([]);
+  useEffect(() => {
+    if (!modern) return;
+    const abort = new AbortController();
+    const refresh = async () => {
+      try { const response = await fetch("/api/activity?receipts=1", { signal: abort.signal }); if (response.ok && !abort.signal.aborted) setReceipts(await response.json()); } catch {}
+    };
+    void refresh(); const timer = window.setInterval(refresh, 5000);
+    return () => { abort.abort(); window.clearInterval(timer); };
+  }, [modern]);
   const [confirm, setConfirm] = useState<string | null>(null);
   const confirmationButton = useRef<HTMLButtonElement>(null);
   const lastBatchButton = useRef<HTMLButtonElement | null>(null);
@@ -78,6 +91,18 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
       <progress aria-label="Photo transfer" max={uploads.total || 1} value={uploads.bytes} />
     </div>}
     {uploads.failed > 0 && <p>Some uploads need attention. Open the book’s photo uploads to resume them.</p>}
+    {modern && transferring > 0 && <small>Keep this tab open until device transfers finish. Processing continues after you leave.</small>}
+    {modern && receipts.length > 0 && <section aria-label="Current uploads">
+      <p>{receipts[0].total} {receipts[0].total === 1 ? "upload" : "uploads"} in progress or needing attention</p>
+      {receipts.map((entry) => <div key={entry.id} className="gallery-review-upload">
+        <strong>{entry.name}</strong>
+        {entry.expectedFiles !== null && <small>{Math.min(entry.receivedFiles, entry.expectedFiles)} of {entry.expectedFiles} files received</small>}
+        <UploadBatchProgress progress={entry.progress} pending={entry.preparing ? 0 : entry.pending} />
+        {entry.missingFiles > 0 && !entry.activeFiles && <small>{entry.missingFiles} {entry.missingFiles === 1 ? "file hasn't" : "files haven't"} arrived</small>}
+        <Link href={entry.draft ? `/projects/${entry.draft}?view=photos#add-photos` : entry.intent ? `/photos?make=1&intent=${entry.intent}#add-photos` : `/reports?batch=${entry.id}`} onClick={close}>{entry.pending && !entry.preparing ? "Review processing" : "Upload details"}</Link>
+      </div>)}
+      {receipts[0].total > receipts.length && <Link href="/reports" onClick={close}>See all uploads</Link>}
+    </section>}
     {(batches.size > 0 || confirm) && <details className="activity-upload-actions" onToggle={(event) => {
       if (!event.currentTarget.open) setConfirm(null);
     }} onKeyDown={(event) => {
@@ -105,8 +130,12 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
         </div>
       </div>}
     </details>}
-    {!rows.length && <p>No recent activity.</p>}
-    <ul className="activity-list activity-entries">
+    {!rows.length && !receipts.length && <p>No recent activity.</p>}
+    {modern && receipts.length > 0 && rows.length > 0 && <details><summary>Individual photo activity ({rows.length} shown)</summary>{activityEntries()}</details>}
+    {(!modern || !receipts.length) && activityEntries()}
+  </>;
+
+  function activityEntries() { return <ul className="activity-list activity-entries">
       {rows.map((row) => {
         if (row.kind === "upload") {
           const { file } = row;
@@ -130,10 +159,9 @@ export function ActivityList({ items, uploads, canceling, cancel, close }: {
               onClick={() => void cancel(() => stopActivity(target))} />}
           </div>
           {item.link && <Link href={item.link.href} onClick={close}>{item.link.label}</Link>}
-          {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"} · {estimate.perMinute} photos/min across 7book</small>}
+          {estimate && <small>About {estimate.minutes} {estimate.minutes === 1 ? "minute" : "minutes"}{!modern && ` · ${estimate.perMinute} photos/min across 7book`}</small>}
           {item.status === "Waiting for credits" && <Link href="/billing">Top up credits</Link>}
         </li>;
       })}
-    </ul>
-  </>;
+    </ul>; }
 }

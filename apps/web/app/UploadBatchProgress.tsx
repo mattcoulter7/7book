@@ -15,7 +15,7 @@ function humanBytes(bytes: number) {
   return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
-export function UploadBatchProgress({ progress, pending = 0, detail = false }: { progress?: BatchProgress; pending?: number; detail?: boolean }) {
+export function UploadBatchProgress({ progress, pending = 0, detail = false, approval = false }: { progress?: BatchProgress; pending?: number; detail?: boolean; approval?: boolean }) {
   if (!progress) return null;
   const activeFiles = progress.files.filter((file) => file.state === "pending");
   const transfer = activeFiles.length > 0;
@@ -37,11 +37,11 @@ export function UploadBatchProgress({ progress, pending = 0, detail = false }: {
       <ul>{progress.files.map((file,index) => <li key={index}><span>{file.name}</span><small>{file.state === "done" ? "Transferred" : file.state === "failed" ? "Transfer failed" : file.started ? "Transferring" : "Waiting"}</small></li>)}</ul>
     </details>}
     {scan && (scan.active || pending > 0) && <div>
-      <div className="upload-progress-line"><strong>{scan.active ? "Checking photos" : "Ready to review"}</strong>
+      <div className="upload-progress-line"><strong>{scan.active ? "Checking photos" : approval ? "Ready for approval" : "Ready to review"}</strong>
         <small>{number.format(scan.checked)} of {number.format(scan.total)} photos</small></div>
       <progress aria-label="Photo estimate progress" value={Math.min(scan.checked,scan.total)} max={scan.total || 1} />
       <small>{number.format(scan.fresh)} new photos found{duration(scan.eta) ? " · " + duration(scan.eta) : ""}</small>
-      {scan.currency && scan.current !== null && <p className="upload-cost-line">
+      {!approval && scan.currency && scan.current !== null && <p className="upload-cost-line">
         <span>Estimate so far <strong>{amount(scan.current,scan.currency)}</strong></span>
         {scan.expected !== null && scan.active && <span>Expected total <strong>{amount(scan.expected,scan.currency)}</strong></span>}
       </p>}

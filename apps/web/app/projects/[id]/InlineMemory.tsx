@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { readMemory } from "@7book/domain/memories";
 import { rememberedName } from "@7book/contracts/memory-name";
+import { bookTitle } from "@7book/contracts";
 import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import { PlacePicker } from "../../PlacePicker";
 import { libraryMutation } from "../../PhotoGallery";
@@ -105,6 +106,10 @@ export function InlineField({ value, revision, storageKey, save, kind, headingId
       return true;
     }
     if (kind !== "note" && !text.trim()) { setStatus("Enter a title."); return false; }
+    if (kind === "book-title") {
+      const valid = bookTitle.safeParse(text);
+      if (!valid.success) { setStatus(valid.error.issues[0].message); return false; }
+    }
     const current = latest.current;
     if (current.value === last.current && current.revision > base.current) base.current = current.revision;
     setStatus("Saving…");
@@ -185,7 +190,7 @@ export function InlineField({ value, revision, storageKey, save, kind, headingId
     }
   };
   const editable = kind !== "note" ? <input autoFocus id={headingId} aria-label={label}
-    maxLength={kind === "memory-title" ? 70 : 100} value={text} placeholder={blankDraft ? "Enter a name for the book" : undefined}
+    maxLength={kind === "book-title" ? 400 : kind === "memory-title" ? 70 : 100} value={text} placeholder={blankDraft ? "Enter a name for the book" : undefined}
     onChange={(event) => input(event.target.value)} onBlur={() => void flush(true)} onKeyDown={handleKey} />
     : <textarea aria-label={label} className="inline-description" rows={3} maxLength={2600} value={text}
       placeholder="What made it special?" onChange={(event) => input(event.target.value)} onBlur={() => void flush()} onKeyDown={handleKey} />;

@@ -147,6 +147,7 @@ test("automatic collages fill the usable area with bounded cropping, and fit kee
           image.width / image.height / (dimensions.width / dimensions.height),
           dimensions.width / dimensions.height / (image.width / image.height)) : .88;
         assert.ok(image.crop.w * image.crop.h / (image.width * image.height) >= minimumRetention - 1e-9, context);
+        if (photoFit === "fit") assert.deepEqual(image.crop, { x: 0, y: 0, w: image.width, h: image.height }, context);
         assert.ok(Math.abs(image.w / image.h - image.crop.w / image.crop.h) < 1e-8, context);
         assert.ok(image.x >= 0 && image.y >= 0 && image.x + image.w <= dimensions.width + 1e-8 &&
           image.y + image.h <= dimensions.height + 1e-8, context);

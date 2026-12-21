@@ -195,7 +195,10 @@ async function main() {
             await page.goto(origin + "/how-it-works");
             await page.getByRole("heading", { name: "How it works" }).waitFor();
             await page.getByRole("list", { name: "After a correction" }).waitFor();
-            assert.equal(await page.getByRole("table").getByRole("row").count(), 13);
+            await page.getByText("Suggestions in older books", { exact: true }).click();
+            const suggestions = page.getByRole("table");
+            await suggestions.waitFor();
+            assert.equal(await suggestions.getByRole("row").count(), 13);
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
             if (engine === chromium) await page.screenshot({ path: `${evidence}/guide-${width}.png`, fullPage: true });
           }

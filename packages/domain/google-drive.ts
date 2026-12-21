@@ -13,6 +13,7 @@ import { hosted, takeHostedUsage } from "./credits";
 import { approvedPolicy } from "./hosted-policy";
 import { googleOAuthClient } from "./google-oauth";
 import { expeditePhotoUpload, photoStaging, registerPhotoUpload } from "./photo-ingestion";
+import { registerBookIntent } from "./projects";
 
 export const driveSelectionLimit = 20;
 function encryptionKey() {
@@ -41,7 +42,7 @@ export function googleDriveConfig() {
 
 const fileId = z.string().regex(/^[\w-]{1,255}$/u);
 export const driveImport = z.object({
-  project: id, selection: id, token: z.string().regex(/^[\x21-\x7e]{1,4096}$/u),
+  project: id, selection: id, bookIntent: id.optional(), token: z.string().regex(/^[\x21-\x7e]{1,4096}$/u),
   expiresIn: z.number().int().min(60).max(3600),
   files: z.array(z.object({ id: fileId, resourceKey: fileId.optional(), name: z.string().max(255).optional(), size: z.number().int().positive().max(maxArchiveBytes).optional() })).min(1).max(driveSelectionLimit),
 });
@@ -59,14 +60,17 @@ function decrypt(token: string, selection: string) {
   return Buffer.concat([cipher.update(sealed.subarray(12, -16)), cipher.final()]).toString();
 }
 
-export async function authorizeDrive(owner: string, project: string) {
+export async function authorizeDrive(owner: string, project: string, bookIntent?: string) {
   const config = googleDriveConfig();
   if (!config?.redirect) throw new BookError("DRIVE_UNAVAILABLE", "Google Drive import is unavailable.", 503);
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
-  const inserted = await pool.query(`INSERT INTO google_drive_authorization(owner,project,state,verifier,expires_at)
-    SELECT owner,id,$3,$4,now()+interval '10 minutes' FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft`,
-  [project, owner, stateDigest(state), verifier]);
+  const inserted = await transaction(async (tx) => {
+    if (bookIntent) await registerBookIntent(tx, owner, project, bookIntent);
+    return tx.query(`INSERT INTO google_drive_authorization(owner,project,state,verifier,expires_at,book_intent)
+      SELECT owner,id,$3,$4,now()+interval '10 minutes',$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft`,
+    [project, owner, stateDigest(state), verifier, bookIntent ?? null]);
+  });
   if (!inserted.rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.search = new URLSearchParams({ client_id: config.clientId, redirect_uri: driveCallback(), response_type: "code",
@@ -77,11 +81,11 @@ export async function authorizeDrive(owner: string, project: string) {
 export async function finishDriveAuthorization(owner: string, state: string, code: string) {
   const config = googleDriveConfig();
   if (!config?.redirect || !/^[\w-]{43}$/u.test(state) || !code || code.length > 8192) return null;
-  const { rows: [session] } = await pool.query<{ id: string; project: string; verifier: string }>(`WITH request AS (
+  const { rows: [session] } = await pool.query<{ id: string; project: string; verifier: string; book_intent: string | null }>(`WITH request AS (
       SELECT id,verifier FROM google_drive_authorization WHERE owner=$1 AND state=$2 AND verifier IS NOT NULL AND expires_at>now()
       FOR UPDATE
     ) UPDATE google_drive_authorization a SET verifier=NULL FROM request WHERE a.id=request.id
-    RETURNING a.id,a.project,request.verifier`, [owner, stateDigest(state)]);
+    RETURNING a.id,a.project,a.book_intent,request.verifier`, [owner, stateDigest(state)]);
   if (!session) return null;
   try {
     const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", redirect: "error", signal: AbortSignal.timeout(12000),
@@ -93,7 +97,7 @@ export async function finishDriveAuthorization(owner: string, state: string, cod
     if (!token.scope.split(" ").includes(driveScope)) return null;
     await pool.query("UPDATE google_drive_authorization SET token=$2,expires_at=now()+$3*interval '1 second' WHERE id=$1",
       [session.id, encrypt(token.access_token, session.id), token.expires_in]);
-    return { id: session.id, project: session.project };
+    return { id: session.id, project: session.project, bookIntent: session.book_intent ?? undefined };
   } catch { return null; }
 }
 
@@ -120,6 +124,7 @@ export async function startDriveImport(owner: string, input: z.infer<typeof driv
     const active = await tx.query(`SELECT 1 FROM google_drive_import d JOIN import_batch b ON b.id=d.batch
       WHERE b.owner=$1 AND b.canceled_at IS NULL AND d.state='importing' AND d.expires_at>now()`, [owner]);
     if (active.rowCount) throw new BookError("DRIVE_BUSY", "Wait for the current Google Drive transfer to finish.", 409);
+    if (input.bookIntent) await registerBookIntent(tx, owner, input.project, input.bookIntent);
     if (hosted) await takeHostedUsage(tx, owner, "google_drive", 5);
     const files = [...new Map(input.files.map((file) => [file.id, file])).values()];
     const groups = files.filter((file) => file.name && isPhotoArchive(file.name)).map((file) => [file]);
@@ -129,9 +134,9 @@ export async function startDriveImport(owner: string, input: z.infer<typeof driv
     for (const [index, group] of groups.entries()) {
       const transfer = index === 0 ? input.selection : randomUUID();
       const name = group.length === 1 && group[0].name ? group[0].name : "Google Drive · " + group.length + " files";
-      const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
-        SELECT id,owner,$3,ARRAY[$4::text],$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft RETURNING id`,
-      [input.project, owner, transfer, name, group.length === 1 ? takeoutMetadataGroup(name) : null]);
+      const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group,book_intent)
+        SELECT id,owner,$3,ARRAY[$4::text],$5,$6 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft RETURNING id`,
+      [input.project, owner, transfer, name, group.length === 1 ? takeoutMetadataGroup(name) : null, input.bookIntent ?? null]);
       if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       batches.push(batch.id);
       await tx.query(`INSERT INTO google_drive_import(id,batch,token,expires_at,selection)

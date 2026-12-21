@@ -10,6 +10,10 @@ import { hosted } from "@7book/domain/credits";
 import { PublicFooter } from "./PublicFooter";
 import { BookCollection } from "./BookCollection";
 import { sharedProjects } from "@7book/domain/sharing";
+import { newBookPipelineVersion } from "@7book/domain/photo-placement";
+import { v22UxEnabled } from "@7book/domain/ux-version";
+import { pendingBookIntents } from "@7book/domain/projects";
+import { pool } from "@7book/db";
 import Link from "next/link";
 
 const signInMessages: Record<string, string> = {
@@ -17,15 +21,24 @@ const signInMessages: Record<string, string> = {
   invalid: "We couldn’t verify your sign-in. Try again.",
   denied: "Your account needs an invitation to use 7book.",
 };
+const bookErrors: Record<string, string> = {
+  invalid: "Enter a book title of up to 100 characters.",
+  TITLE_TOO_LONG: "Choose a shorter book title.",
+  ACCOUNT_RESTRICTED: "New processing is paused for this account.",
+  DAILY_LIMIT: "Today’s book limit has been reached. Try again tomorrow.",
+  PROFILE_REQUIRED: "Finish setting up your profile first.",
+  PROJECT_REQUEST_CONFLICT: "Start a new request to make another book.",
+};
 
 export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await account(await headers());
-  const { signin, profile, project } = await searchParams;
+  const v2 = user?.onboarded && v22UxEnabled(user.id) && await newBookPipelineVersion(pool, user.id) === 2;
+  const { signin, profile, project, books: bookFilter } = await searchParams;
   const message = typeof signin === "string" && Object.hasOwn(signInMessages, signin) ? signInMessages[signin] : null;
   return <>
     {!user?.onboarded && <AccountHeader signedIn={Boolean(user)} showProfile={false} />}
     {!user ? <section className="welcome">
-      <h1>Your memories.<br />Seven photos or fewer.</h1>
+      <h1>Your memories.<br />Your photo book.</h1>
       {hosted && <p>Make a photo book with AI-assisted curation, then download a print-ready PDF.</p>}
       {message && <p role="alert">{hosted && signin === "denied" ? "Sign in with a verified email address to use 7book." : message}</p>}
       <a className="button" href="/api/auth/oidc/start">Sign in</a>
@@ -36,15 +49,22 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       <section className="panel dashboard">
         <h1>My books</h1>
         {project === "archived" && <p role="status">Book archived. Its photos are still in your library.</p>}
-        <form className="create" action={makeBook}>
+        {v2 ? <Link className="button coral" href={`/photos?make=1&intent=${randomUUID()}#add-photos`}>Make a book</Link> : <form className="create" action={makeBook}>
           <input type="hidden" name="requestKey" value={randomUUID()} />
-          <label>Book title<input name="title" required maxLength={200} placeholder="Give your book a name" /></label>
+          <label>Book title<input name="title" required maxLength={100} placeholder="Give your book a name" /></label>
           <button className="button">Make a book</button>
-          {project === "invalid" && <p role="alert">Enter a book title of up to 100 characters.</p>}
-        </form>
+          {typeof project === "string" && project !== "archived" && <p role="alert">{Object.hasOwn(bookErrors, project) ? bookErrors[project] : "Could not make the book. Try again."}</p>}
+        </form>}
+        {v2 && <ResumeImports owner={user.id} />}
       </section>
-      <Projects owner={user.id} />
-      <SharedProjects viewer={user.id} />
+      {v2 && <nav className="project-tabs" aria-label="My books filters">
+        <Link href="/" aria-current={!bookFilter ? "page" : undefined}>All</Link>
+        <Link href="/?books=owned" aria-current={bookFilter === "owned" ? "page" : undefined}>Owned</Link>
+        <Link href="/?books=shared" aria-current={bookFilter === "shared" ? "page" : undefined}>Shared</Link>
+        <Link href="/archive">Archived</Link>
+      </nav>}
+      {(!v2 || bookFilter !== "shared") && <Projects owner={user.id} />}
+      {(!v2 || bookFilter !== "owned") && <SharedProjects viewer={user.id} showEmpty={v2 && bookFilter === "shared"} />}
       {hosted && <section className="workspace-section local-story">
         <h2>Made in Melbourne</h2>
         <p>7book is a small, independent Melbourne business. I built it to help keep family photos safe and turn forgotten folders into books worth passing around. Thanks for supporting the project.</p>
@@ -55,12 +75,18 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
   </>;
 }
 
-async function SharedProjects({ viewer }: { viewer: string }) {
+async function ResumeImports({ owner }: { owner: string }) {
+  const intents = await pendingBookIntents(owner);
+  return intents.length > 0 ? <div className="photo-actions">{intents.map(({ request, created_at }) => <Link className="quiet button" key={request}
+    href={`/photos?make=1&intent=${request}#add-photos`}>Resume upload · {new Intl.DateTimeFormat("en-AU", { dateStyle: "medium" }).format(created_at)}</Link>)}</div> : null;
+}
+
+async function SharedProjects({ viewer, showEmpty }: { viewer: string; showEmpty?: boolean }) {
   const books = await sharedProjects(viewer);
   return books.length ? <section className="workspace-section"><h2>Shared with you</h2>
     <ul className="activity-list">{books.map(({ id, title, role }) => <li key={id}><Link href={`/projects/${id}?view=book`}>{title}</Link>
       <small>{role === "edit" ? "Can edit" : "Can view"}</small></li>)}</ul>
-  </section> : null;
+  </section> : showEmpty ? <section className="workspace-section"><h2>Shared with you</h2><p>No shared books yet.</p></section> : null;
 }
 
 async function ArchivedBooks({ owner }: { owner: string }) {

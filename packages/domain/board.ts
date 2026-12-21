@@ -110,7 +110,9 @@ export async function editBoard(owner: string, project: string, action: z.infer<
           return { revision: result.revision, message: "Change undone." };
         }
         const { rows: [editorial] } = await tx.query<{ before_state: BoardBefore }>(`SELECT before_state FROM board_change
-          WHERE id=$1 AND project=$2 AND owner=$3 AND NOT undone AND after_revision=$4
+          WHERE id=$1 AND project=$2 AND owner=$3 AND NOT undone AND (
+            result->>'memoryRevision' IS NULL AND after_revision=$4 OR EXISTS(SELECT 1 FROM memory m WHERE m.id=(result->>'memory')::uuid AND m.project=$2
+              AND m.revision=(result->>'memoryRevision')::int))
           AND jsonb_array_length(before_state->'memories')=1 AND jsonb_array_length(before_state->'photos')=0
           AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'venueSplit' OR before_state ? 'venueMerge' OR before_state ? 'parent')
           FOR UPDATE`, [action.change, project, owner, current.revision]);
@@ -130,8 +132,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
             WHERE ma.memory=$1 AND ma.asset=old.asset`, [memory.id, JSON.stringify(prior.items)]);
           await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(prior.picks)]);
           await tx.query("INSERT INTO stack_override SELECT * FROM jsonb_populate_recordset(NULL::stack_override,$1::jsonb)", [JSON.stringify(prior.stacks)]);
-          await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,automatic_picks=$4,protected=$5,revision=revision+1,
-            stack_revision=stack_revision+1,selection_revision=selection_revision+1 WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.automatic_picks, memory.protected]);
+          await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,automatic_picks=$4,protected=$5,frame_order=coalesce($6,frame_order),revision=revision+1,
+            stack_revision=stack_revision+1,selection_revision=selection_revision+1 WHERE id=$1`, [memory.id, memory.hero, memory.selection_accepted, memory.automatic_picks, memory.protected, memory.frame_order ?? null]);
           await rememberEditorialIntent(tx, project, [memory.id]);
           const { rows: members } = await tx.query<{ asset: string }>("SELECT asset FROM memory_asset WHERE memory=$1 ORDER BY asset", [memory.id]);
           await schedulePlaceEvidence(tx, current.owner, members.map(({ asset }) => asset), true, project);

@@ -185,12 +185,12 @@ async function main() {
     await edits.getByRole("link", { name: "Edit Coastal Coffee", exact: true }).waitFor();
 
     await page.goto(path);
-    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByRole("combobox", { name: "Find someone" }).fill(recipientName.slice(0, -1));
     await page.getByRole("option", { name: recipientName, exact: true }).click();
     await page.getByLabel("Access for " + recipientName, { exact: true }).selectOption("edit");
     await capture(page, "share-role-1440");
-    await page.getByRole("button", { name: "Share book" }).click();
+    await page.getByRole("button", { name: "Invite to book" }).click();
     await page.getByText("Access updated.", { exact: true }).waitFor();
     assert.equal((await pool.query("SELECT role FROM project_share WHERE project=$1 AND viewer=$2", [fixture.project, recipient])).rows[0].role, "edit");
 

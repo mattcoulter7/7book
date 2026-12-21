@@ -3,6 +3,7 @@ import { requireAccount, requireOrigin } from "@7book/domain/auth";
 import { activityCursor, readActivity } from "@7book/domain/activity";
 import { BookError, id } from "@7book/contracts";
 import { cancelActivity } from "@7book/domain/cancel-activity";
+import { readUploadReviews } from "@7book/domain/upload-review";
 import { z } from "zod";
 
 export async function GET(request: Request) {
@@ -11,6 +12,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const scope = id.safeParse(params.get("project"));
   const project = scope.success ? scope.data : undefined;
+  if (params.get("receipts") === "1") return Response.json(await readUploadReviews(user.id, 0, 25, project, undefined, true), { headers: { "cache-control": "private, no-store" } });
   if (params.get("stream") !== "1") return Response.json(await readActivity(user.id, project), { headers: { "cache-control": "private, no-store" } });
   const resumed = request.headers.get("last-event-id") ?? "0";
   let cursor = /^\d{1,18}$/u.test(resumed) ? resumed : "0";

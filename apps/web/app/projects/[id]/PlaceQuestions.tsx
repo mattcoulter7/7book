@@ -8,7 +8,7 @@ import { PhotoLightbox } from "../../PhotoLightbox";
 import { PlacePicker } from "../../PlacePicker";
 import { workspaceRequest } from "./workspace-client";
 
-export function PlaceQuestions({ project, groups }: { project: string; groups: PlaceQuestion[] }) {
+export function PlaceQuestions({ project, groups, proofKey }: { project: string; groups: PlaceQuestion[]; proofKey?: string }) {
   const router = useRouter();
   const [active, setActive] = useState<string>();
   const [excluded, setExcluded] = useState<string[]>([]);
@@ -34,7 +34,7 @@ export function PlaceQuestions({ project, groups }: { project: string; groups: P
     setError("");
     try {
       const result = await workspaceRequest(project, { type: "placeGroup", input: {
-        group: question.id, decision, candidate, place, canonicalPlaceId, excluded, request: crypto.randomUUID(),
+        group: question.id, decision, candidate, place, canonicalPlaceId, excluded, request: crypto.randomUUID(), proofKey,
       } });
       setNotice({ message: decision === "use" || decision === "choose" ? "Photo places updated."
         : decision === "skip" ? "Question skipped." : "Place suggestion dismissed.", change: result.change });
@@ -50,11 +50,11 @@ export function PlaceQuestions({ project, groups }: { project: string; groups: P
   return <section className="workspace-section board-tray" aria-label="Place questions">
     {groups.length > 0 && <div className="section-heading"><button ref={summary} type="button" className="quiet"
       aria-expanded={Boolean(question)} onClick={() => setActive(question ? undefined : groups[0].id)}>
-      <MapPin size={18} aria-hidden="true" /> {groups.length} {groups.length === 1 ? "group needs" : "groups need"} a place · {total} {total === 1 ? "photo" : "photos"}
+      <MapPin size={18} aria-hidden="true" /> {proofKey ? "Add this visit?" : `${groups.length} ${groups.length === 1 ? "group needs" : "groups need"} a place`} · {total} {total === 1 ? "photo" : "photos"}
     </button></div>}
     {question && <div className="chip-panel">
       <p>{question.day || "Capture date unknown"} · {question.assets.length - excluded.length} selected</p>
-      <p>{question.reason}</p>
+      {proofKey ? <details><summary>Why this place?</summary><p>{question.reason}</p></details> : <p>{question.reason}</p>}
       <div className="photo-actions" aria-label="Photos in the group">
         {question.assets.slice(0, allPhotos ? question.assets.length : 6).map((asset) => <div key={asset} className="board-tile">
           <button type="button" className="board-picture" aria-label="View reference photo" onClick={(event) => {

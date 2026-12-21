@@ -6,7 +6,7 @@ import { RateLimitedQueue } from "@uppy/core/utils";
 import Tus, { type TusBody } from "@uppy/tus";
 import { maxArchiveBytes } from "@7book/contracts/photos";
 
-type UploadMeta = { name?: string; batch?: string; relativePath?: string; transfer?: string; contextScope?: string; contextTarget?: string; contextActivity?: string };
+type UploadMeta = { name?: string; batch?: string; relativePath?: string; transfer?: string; contextScope?: string; contextTarget?: string; contextActivity?: string; bookIntent?: string; expectedFiles?: string };
 type Uploader = Uppy<UploadMeta, TusBody>;
 type ActiveUpload = { id: string; transfer?: string; project: string; name: string; batch?: string;
   started: number | null; failed: boolean; remove: () => void; cancel: () => Promise<unknown> };
@@ -70,7 +70,7 @@ export function UploadManager({ children }: { children: ReactNode }) {
         endpoint: `/api/uploads/${project}`,
         chunkSize: 4 * 1024 * 1024,
         rateLimitedQueue: requests,
-        allowedMetaFields: ["name", "batch", "relativePath", "transfer", "contextScope", "contextTarget", "contextActivity"],
+        allowedMetaFields: ["name", "batch", "relativePath", "transfer", "contextScope", "contextTarget", "contextActivity", "bookIntent", "expectedFiles"],
         onBeforeRequest(request, file) {
           const transfer = /\/api\/uploads\/[a-f0-9-]{36}\/([a-f0-9-]{36})$/iu.exec(request.getURL())?.[1];
           if (transfer && transfers.get(file.id) !== transfer) {
