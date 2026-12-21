@@ -3,7 +3,7 @@ import { pool, transaction, type Tx } from "@7book/db";
 import { BookError } from "@7book/contracts";
 import { normalizeMetadata, type RawMetadata } from "@7book/clustering/metadata";
 import { applyPlacement, canonicalPlace } from "@7book/domain/photo-placement";
-import { auditPlaceDayMemories, reliableCapture } from "@7book/domain/place-day";
+import { auditPlaceDayMemories, placeDayKey, reliableCapture, syncPlaceDayMemories } from "@7book/domain/place-day";
 import { refreshPlaceDayPicks } from "@7book/domain/memories";
 
 type AssetInput = { asset: string; raw: RawMetadata; overrides: RawMetadata; included: boolean; memory: string | null;
@@ -12,9 +12,10 @@ type ReviewedRelation = { first_id: string; second_id: string; relation: "same" 
 type Inventory = { source: { id: string; owner: string; title: string; revision: number }; assets: AssetInput[];
   memories: Record<string, unknown>[]; members: Record<string, unknown>[]; picks: Record<string, unknown>[];
   pairs: Record<string, unknown>[]; shares: Record<string, unknown>[]; exports: Record<string, unknown>[]; relations?: ReviewedRelation[] };
+export type ConversionReport = { assets: number; keys: { key: string; assets: string[]; provenance: string[]; oldMemories: string[] }[];
+  unplaced: string[]; conflicts: string[] };
 type Conversion = { id: string; source: string; source_revision: number; draft: string | null; owner: string;
-  inventory: Inventory; report: { assets: number; keys: { key: string; assets: string[]; provenance: string[]; oldMemories: string[] }[];
-    unplaced: string[]; conflicts: string[] }; cursor: number; state: string;
+  inventory: Inventory; report: ConversionReport; cursor: number; state: string;
   reviewed_report_hash: string | null; reviewed_draft_revision: number | null };
 const reportHash = (report: Conversion["report"]) => createHash("sha256").update(JSON.stringify(report)).digest("hex");
 
@@ -152,6 +153,131 @@ export async function prepareConversion(owner: string, source: string) {
   });
 }
 
+/** A hidden conversion can inherit current library decisions that the historical
+ * metadata never contained, or that arrived after the preview was completed.
+ * Project the effective decisions before installing the original book identity. */
+export async function reconcileConversionProjection(tx: Tx, conversion: string, source: string, draft: string, report: ConversionReport) {
+  const mismatches = await auditPlaceDayMemories(tx, draft);
+  const { rows: before } = await tx.query<{ id: string; included: boolean; inherited: boolean | null; mixed: boolean | null; pick_count: number }>(`SELECT m.id,m.included,m.pick_count,
+    (SELECT bool_or(old.included) FROM place_day_conversion_mapping x JOIN memory old ON old.id=x.old_memory
+      WHERE x.conversion=$2 AND x.new_memory=m.id) AS inherited,
+    (SELECT bool_or(old.included) AND bool_or(NOT old.included) FROM place_day_conversion_mapping x JOIN memory old ON old.id=x.old_memory
+      WHERE x.conversion=$2 AND x.new_memory=m.id) AS mixed FROM memory m WHERE m.project=$1`, [draft, conversion]);
+  const previousMemories = new Map(before.map(row => [row.id, row]));
+  const projection = mismatches.length ? await syncPlaceDayMemories(tx, draft) : { memories: [] as string[] };
+  if (mismatches.length && (await auditPlaceDayMemories(tx, draft)).length) throw new Error("Historical book projection failed its membership audit");
+
+  const { rows: members } = await tx.query<{ asset: string; place_id: string; local_day: string; provenance: string; old_memory: string | null }>(`SELECT ma.asset,m.place_id,m.local_day::text,ma.provenance,old.memory AS old_memory
+    FROM memory_asset ma JOIN memory m ON m.id=ma.memory LEFT JOIN memory_asset old ON old.project=$2 AND old.asset=ma.asset
+    WHERE ma.project=$1 ORDER BY m.place_id,m.local_day,ma.asset`, [draft, source]);
+  const groups = new Map<string, ConversionReport["keys"][number]>();
+  for (const member of members) {
+    const key = placeDayKey(member.place_id, member.local_day)!;
+    const group = groups.get(key) ?? { key, assets: [], provenance: [], oldMemories: [] };
+    group.assets.push(member.asset);
+    if (!group.provenance.includes(member.provenance)) group.provenance.push(member.provenance);
+    if (member.old_memory && !group.oldMemories.includes(member.old_memory)) group.oldMemories.push(member.old_memory);
+    groups.set(key, group);
+  }
+  const priorByAsset = new Map(report.keys.flatMap(group => group.assets.map(asset => [asset, group] as const)));
+  const changedAssets = new Set(mismatches);
+  const keys = [...groups.values()].map(group => {
+    const prior = priorByAsset.get(group.assets[0]);
+    if (prior && prior.assets.length === group.assets.length && group.assets.every(asset => !changedAssets.has(asset) && priorByAsset.get(asset) === prior)) return prior;
+    for (const asset of group.assets) changedAssets.add(asset);
+    return group;
+  });
+  const { rows: unplacedRows } = await tx.query<{ asset: string }>(`SELECT pa.asset FROM project_asset pa JOIN asset a ON a.id=pa.asset
+    WHERE pa.project=$1 AND pa.included AND a.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM memory_asset ma WHERE ma.project=pa.project AND ma.asset=pa.asset) ORDER BY pa.asset`, [draft]);
+  const unplaced = unplacedRows.map(row => row.asset);
+  const previouslyUnplaced = new Set(report.unplaced), currentlyUnplaced = new Set(unplaced);
+  for (const asset of unplaced) if (!previouslyUnplaced.has(asset)) changedAssets.add(asset);
+  for (const asset of report.unplaced) if (!currentlyUnplaced.has(asset)) changedAssets.add(asset);
+  if (!changedAssets.size) return { report, newMemories: [] as string[], affectedMemories: [] as string[], inheritInclusion: [] as string[], existingMixed: [] as string[], changedMembership: [] as string[] };
+  const { rows: edited } = await tx.query<{ id: string; unresolved: boolean }>(`SELECT DISTINCT m.id,EXISTS(SELECT 1 FROM memory_asset ma WHERE ma.memory=m.id AND ma.asset=ANY($3::uuid[])) AS unresolved
+    FROM memory m JOIN memory_asset ma ON ma.memory=m.id WHERE m.project=$1 AND ma.asset=ANY($2::uuid[])
+    AND (m.title_manual OR coalesce(m.context_note,'')<>'' OR m.protected OR EXISTS(SELECT 1 FROM selection_item s WHERE s.memory=m.id AND s.pinned)) ORDER BY m.id`, [source, [...changedAssets], unplaced]);
+  const resolved = new Set(edited.filter(row => !row.unresolved).map(row => "Unplaced photo from edited memory: " + row.id));
+  const conflicts = new Set(report.conflicts.filter(issue => !resolved.has(issue) && !issue.startsWith("Membership audit needs review:")));
+  for (const { id, unresolved } of edited) conflicts.add((unresolved ? "Unplaced photo from edited memory: " : "Current library place details changed an edited memory: ") + id);
+  for (const group of keys) if (group.oldMemories.length > 1) conflicts.add("Merged memories need editorial review: " + group.oldMemories.join(", "));
+  // If a formerly one-to-one projection has become ambiguous, remove only the
+  // memory-level settings still identical to the inherited source. Keep any
+  // independently edited preview text and require the owner to review the merge.
+  await tx.query(`WITH current_mapping AS (
+    SELECT DISTINCT old.memory AS old_memory,new.memory AS new_memory FROM memory_asset old
+    JOIN memory_asset new ON new.asset=old.asset AND new.project=$3 WHERE old.project=$2
+  ), ambiguous AS (
+    SELECT DISTINCT x.new_memory FROM current_mapping x WHERE
+      (SELECT count(*) FROM current_mapping WHERE new_memory=x.new_memory)>1 OR
+      (SELECT count(*) FROM current_mapping WHERE old_memory=x.old_memory)>1
+  ), prior_unique AS (
+    SELECT x.old_memory,x.new_memory FROM place_day_conversion_mapping x WHERE x.conversion=$1
+      AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND old_memory=x.old_memory)=1
+      AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND new_memory=x.new_memory)=1
+  ) UPDATE memory m SET title=coalesce(nullif(m.location,''),'Saved place'), description='',title_manual=false,
+    context_note='',note_printable=false,context_revision=1,pick_count=CASE WHEN EXISTS(
+      SELECT 1 FROM jsonb_to_recordset($5::jsonb) b(id uuid,pick_count integer) WHERE b.id=m.id AND b.pick_count=old.pick_count) THEN p.pick_count ELSE m.pick_count END
+    FROM prior_unique x JOIN memory old ON old.id=x.old_memory,project p
+    WHERE m.id=x.new_memory AND m.project=$3 AND p.id=m.project AND m.id=ANY($4::uuid[])
+      AND EXISTS(SELECT 1 FROM ambiguous WHERE new_memory=m.id)
+      AND (m.title,m.description,m.title_manual,m.context_note,m.note_printable,m.context_revision)
+        IS NOT DISTINCT FROM (old.title,old.description,old.title_manual,old.context_note,old.note_printable,old.context_revision)`, [conversion, source, draft, projection.memories, JSON.stringify(before)]);
+  // A previously completed preview may have mappings to memories that have since split.
+  // Rebuild them from actual membership; original memory rows and editorial intent survive.
+  await tx.query("DELETE FROM place_day_conversion_mapping WHERE conversion=$1", [conversion]);
+  await tx.query(`INSERT INTO place_day_conversion_mapping(conversion,old_memory,new_memory)
+    SELECT DISTINCT $1::uuid,old.memory,new.memory FROM memory_asset old JOIN memory_asset new ON new.asset=old.asset AND new.project=$2
+    WHERE old.project=$3 ON CONFLICT DO NOTHING`, [conversion, draft, source]);
+  const { rows: after } = await tx.query<{ id: string }>("SELECT id FROM memory WHERE project=$1", [draft]);
+  const affected = new Set(projection.memories);
+  const affectedMemories = after.map(row => row.id).filter(id => affected.has(id));
+  const newMemories = affectedMemories.filter(id => !previousMemories.has(id));
+  const inheritInclusion = affectedMemories.filter(id => {
+    const prior = previousMemories.get(id);
+    return !prior || prior.inherited === null || prior.included === prior.inherited;
+  });
+  const existingMixed=affectedMemories.filter(id=>previousMemories.get(id)?.mixed);
+  return { report: { ...report, keys, unplaced, conflicts: [...conflicts] }, newMemories, affectedMemories, inheritInclusion, existingMixed, changedMembership:mismatches };
+}
+
+/** Only an unambiguous mapping inherits memory-level text and ordering. A visit
+ * originating solely from deliberately omitted memories stays omitted. */
+export async function copyConversionMemorySettings(tx: Tx, conversion: string, memories?: string[]) {
+  if (memories?.length === 0) return;
+  await tx.query(`WITH mappings AS (SELECT x.old_memory,x.new_memory FROM place_day_conversion_mapping x WHERE x.conversion=$1
+    AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND old_memory=x.old_memory)=1
+    AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND new_memory=x.new_memory)=1)
+    UPDATE memory m SET title=old.title,description=old.description,title_manual=old.title_manual,context_note=old.context_note,
+    note_printable=old.note_printable,context_revision=old.context_revision,included=old.included,protected=old.protected,
+    pick_count=old.pick_count,position=old.position,accent=old.accent FROM mappings x JOIN memory old ON old.id=x.old_memory
+    WHERE m.id=x.new_memory AND ($2::uuid[] IS NULL OR m.id=ANY($2))`, [conversion, memories ?? null]);
+}
+
+/** A canonical visit can unite previously included and omitted material. Keep
+ * the included portion printable and carry the old omission into its photos. */
+export async function preserveConversionInclusion(tx: Tx, conversion: string, draft: string, source: string, memories?: string[], existingMixed: string[] = [], changedMembership: string[] = []) {
+  if (memories?.length === 0) return [];
+  const { rows: inclusion } = await tx.query<{ id: string; mixed: boolean }>(`WITH origins AS (SELECT x.new_memory,bool_or(old.included) AS included,bool_or(NOT old.included) AS omitted FROM place_day_conversion_mapping x
+    JOIN memory old ON old.id=x.old_memory WHERE x.conversion=$1 GROUP BY x.new_memory)
+    UPDATE memory m SET included=origins.included FROM origins WHERE m.id=origins.new_memory AND ($2::uuid[] IS NULL OR m.id=ANY($2))
+    RETURNING m.id,origins.included AND origins.omitted AS mixed`, [conversion, memories ?? null]);
+  await tx.query(`WITH mixed AS (SELECT x.new_memory FROM place_day_conversion_mapping x JOIN memory old ON old.id=x.old_memory
+    WHERE x.conversion=$1 GROUP BY x.new_memory HAVING bool_or(old.included) AND bool_or(NOT old.included)), omitted AS (
+      SELECT ma.asset FROM memory_asset ma JOIN mixed ON mixed.new_memory=ma.memory JOIN memory_asset old_ma ON old_ma.project=$3 AND old_ma.asset=ma.asset
+      JOIN memory old ON old.id=old_ma.memory WHERE ma.project=$2 AND NOT old.included AND ($4::uuid[] IS NULL OR ma.memory=ANY($4))
+      AND (NOT ma.memory=ANY($5::uuid[]) OR ma.asset=ANY($6::uuid[]))
+    ), updated AS (UPDATE memory_asset ma SET excluded=true FROM omitted WHERE ma.project=$2 AND ma.asset=omitted.asset RETURNING ma.asset)
+    UPDATE photo_editorial_intent i SET excluded=true FROM updated WHERE i.project=$2 AND i.asset=updated.asset`, [conversion, draft, source, memories ?? null, existingMixed, changedMembership]);
+  // Manual ordering copied from the original is ambiguous after a merge or split.
+  // Leave a separately edited preview order intact.
+  await tx.query(`UPDATE project p SET memory_order='{"kind":"date"}'::jsonb FROM project old
+    WHERE p.id=$2 AND old.id=$3 AND p.memory_order=old.memory_order AND (
+      EXISTS(SELECT 1 FROM place_day_conversion_mapping WHERE conversion=$1 GROUP BY old_memory HAVING count(*)>1)
+      OR EXISTS(SELECT 1 FROM place_day_conversion_mapping WHERE conversion=$1 GROUP BY new_memory HAVING count(*)>1))`, [conversion, draft, source]);
+  return inclusion.filter(row => row.mixed).map(row => "Previous inclusion choices differed in joined memory: " + row.id);
+}
+
 export async function advanceConversion(owner: string, conversion: string, limit = 100) {
   return transaction(async (tx) => {
     const { rows: [record] } = await tx.query<Conversion>("SELECT * FROM place_day_conversion WHERE id=$1 AND owner=$2 FOR UPDATE", [conversion, owner]);
@@ -183,16 +309,11 @@ export async function advanceConversion(owner: string, conversion: string, limit
       return { ...record, cursor };
     }
     const draft = record.draft;
+    record.report = (await reconcileConversionProjection(tx, conversion, record.source, draft, record.report)).report;
     await tx.query(`INSERT INTO place_day_conversion_mapping(conversion,old_memory,new_memory)
       SELECT DISTINCT $1::uuid,old.memory,new.memory FROM memory_asset old JOIN memory_asset new ON new.asset=old.asset AND new.project=$2
       WHERE old.project=$3 ON CONFLICT DO NOTHING`, [conversion, draft, record.source]);
-    // Only one-to-one memory keys inherit memory-level copy automatically.
-    await tx.query(`WITH mappings AS (SELECT x.old_memory,x.new_memory FROM place_day_conversion_mapping x WHERE x.conversion=$1
-      AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND old_memory=x.old_memory)=1
-      AND (SELECT count(*) FROM place_day_conversion_mapping WHERE conversion=$1 AND new_memory=x.new_memory)=1)
-      UPDATE memory m SET title=old.title,description=old.description,title_manual=old.title_manual,context_note=old.context_note,
-      note_printable=old.note_printable,context_revision=old.context_revision,included=old.included,protected=old.protected,
-      pick_count=old.pick_count,position=old.position,accent=old.accent FROM mappings x JOIN memory old ON old.id=x.old_memory WHERE m.id=x.new_memory`, [conversion]);
+    await copyConversionMemorySettings(tx, conversion);
     await tx.query(`INSERT INTO photo_editorial_intent(project,asset,excluded,focal_x,focal_y,stack_preferred_at,pinned,reviewed,was_hero,pick_position)
       SELECT $1,ma.asset,ma.excluded,ma.focal_x,ma.focal_y,ma.stack_preferred_at,coalesce(s.pinned,false),NOT m.automatic_picks AND s.asset IS NOT NULL,coalesce(m.hero=ma.asset,false),s.position
       FROM memory_asset ma JOIN memory m ON m.id=ma.memory LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
@@ -201,6 +322,7 @@ export async function advanceConversion(owner: string, conversion: string, limit
         stack_preferred_at=excluded.stack_preferred_at,pinned=excluded.pinned,reviewed=excluded.reviewed,was_hero=excluded.was_hero,pick_position=excluded.pick_position`, [draft, record.source]);
     await tx.query(`UPDATE memory_asset ma SET excluded=i.excluded,focal_x=i.focal_x,focal_y=i.focal_y,stack_preferred_at=i.stack_preferred_at
       FROM photo_editorial_intent i WHERE ma.project=$1 AND i.project=ma.project AND i.asset=ma.asset`, [draft]);
+    record.report.conflicts.push(...await preserveConversionInclusion(tx, conversion, draft, record.source));
     await tx.query(`INSERT INTO photo_pair_intent(project,left_asset,right_asset,together)
       SELECT $1,s.left_asset,s.right_asset,s.together FROM stack_override s JOIN memory m ON m.id=s.memory AND m.project=$2
       JOIN project_asset a ON a.project=$1 AND a.asset=s.left_asset JOIN project_asset b ON b.project=$1 AND b.asset=s.right_asset
