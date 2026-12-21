@@ -73,9 +73,12 @@ async function main() {
           await places.getByRole("link", { name: `Page ${destination.page}`, exact: true }).click();
           console.log(suffix, "destination URL", new URL(page.url()).search);
           await page.locator(`[data-frame-asset="${destination.asset}"][data-frame-page="${destination.page}"][aria-pressed="true"]`).waitFor();
-          await page.goBack(); await places.waitFor();
-          await page.goBack(); await viewer.waitFor();
-          await page.goBack(); await frame.waitFor();
+          await page.goBack({ waitUntil: "commit" }); await places.waitFor();
+          console.log(suffix, "Back restored place");
+          await page.goBack({ waitUntil: "commit" }); await viewer.waitFor();
+          console.log(suffix, "Back restored photo");
+          await page.goBack({ waitUntil: "commit" }); await frame.waitFor();
+          console.log(suffix, "Back restored frame");
           assert.equal(await frame.getAttribute("aria-pressed"), "true");
           await settleArtwork(page);
           await frame.evaluate((node) => { if (document.activeElement !== node) throw new Error("Frame focus was not restored"); });
@@ -96,7 +99,7 @@ async function main() {
         } catch (error) {
           console.log("Navigation failure", suffix, new URL(page.url()).search, await page.locator(".book-frame-select").evaluateAll((nodes) => nodes.map((node) => ({
             asset: node.getAttribute("data-frame-asset"), page: node.getAttribute("data-frame-page"), pressed: node.getAttribute("aria-pressed"),
-          }))));
+          }))).catch(() => []));
           await page.screenshot({ path: `${evidence}/${suffix}-failure.png` }).catch(() => {});
           throw error;
         } finally { await context.close(); }
