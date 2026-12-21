@@ -1,0 +1,25 @@
+Implement the entire 7book v2 plan in the working repository. Read 7book-v2-implementation-plan.md in full, including all ten sections, all eight delivery steps in section 9, and the acceptance criteria in section 10. Start making the changes in this run. Continue through implementation, migration tooling, UX, verification and fixes without waiting for approval between routine steps.
+
+Working agreement
+
+1. Read the applicable AGENTS.md files, 7book UX skills, standards, regressions and CI configuration. Inspect the actual checkout and current changes. Preserve unrelated work. The plan defines the requested v2 behaviour. Use the live code to determine paths, interfaces and the next migration number. Reconcile v1-only rules with the v2 requirements explicitly, preserving safeguards for legacy projects. If the plan or editable repository is missing, identify exactly what is missing.
+2. Create or resume docs/7book-v2-progress.md. Give every requirement and exit test a stable ID, plan section, implementation location, verification method, status and evidence. Include cross-cutting requirements outside the eight-step table. Break compound requirements into independently verifiable items. Record the baseline before changing behaviour. Then proceed directly to code.
+3. Work in dependency order. Implement a complete working path from batch selection to a rendered book with known places and providers offline first. Then implement the full automated pipeline and remaining steps. Each milestone is a checkpoint. Continue immediately to the next unfinished item while progress is possible. Do not stop at a plan, schema, prototype, first working book, feature flag or green unit suite.
+4. Update the progress file after each milestone and before any interruption. Record commands, results, outstanding issues and the exact next action. On resumption, reread the plan and progress file, inspect the current diff, verify prior claims and continue at the first unfinished dependency. Keep moving on independent work if another item is blocked.
+
+Product requirements to protect throughout
+
+- The effective photo place and local capture day determine memory membership. Enforce one memory per book, canonical place and day. No place or no reliable day means no memory. Time clusters are evidence only. A same-day return joins the existing memory.
+- Route all placement changes through one write path. Drag changes place while preserving capture day. Respect library and book scope, explicit clears, manual corrections, undo, editorial choices and stale-worker protection. Prevent every legacy writer from changing v2 membership.
+- Implement both GPS and no-GPS resolution with the real provider integrations, incremental background processing, privacy and cost controls described in the plan. Combine clues into one decision. Surface only useful grouped exceptions. Remove trips, manual regrouping and competing location review flows from v2.
+- Reuse the current visual language, direct manipulation, diverse picker and print pipeline. Verify every eligible place-day appears in actual interior photo frames. Preserve original files, v1 books, existing sharing permissions and frozen exports.
+
+Verification and completion
+
+Add regression tests as you work. Exercise the 39-photo example, cross-day drag, undo, reload, late evidence, background processing with the browser closed, migration and rollback. Run typecheck, unit tests, build, relevant evals, real ingestion through export, and the required browser and accessibility matrix. Inspect rendered output and in-flight interactions. Obtain independent review where required. Fix failures and rerun affected checks.
+
+Use isolated test services and authorised data. Implement and rehearse rollout, conversion, rollback and legacy retirement safeguards. Do not deploy to production, modify live customer data, incur unapproved charges or remove compatibility before the plan's prerequisites are met. Record any pending live actions separately. Missing credentials or labelled data must not leave provider code as a stub. Exercise adapters against deterministic fixtures and report live verification gaps.
+
+Before finishing, audit every plan section against the actual diff, executable code paths and evidence. Close every remaining actionable gap. Do not weaken tests, silently change scope, substitute mocks for live evidence or report the 99% precision and 90% workload targets as achieved without measurements.
+
+Report implementation, verification and production rollout separately. For each of the eight steps give the result and evidence. Clearly list anything incomplete, blocked or unverified, the precise reason and the next action. Only claim full completion when every applicable requirement has passed. Begin now.
