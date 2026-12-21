@@ -20,6 +20,7 @@ export function MigrationReview({ project, review, onProof, proofBlocked }: {
       : issue.startsWith("Split edited memory") ? "An edited memory spans several visits."
       : issue.startsWith("Unplaced photo") ? "A photo from an edited memory needs a place or day."
       : issue.startsWith("Photo choices") ? "Saved photo choices need your attention."
+      : issue.startsWith("Previous inclusion choices") ? "Some joined photos were left out of your earlier book and remain left out."
       : issue.startsWith("The original cover") ? "Check your cover photo."
       : "Check the original place, date and photo choices.";
     conflicts.set(label, (conflicts.get(label) ?? 0) + 1);

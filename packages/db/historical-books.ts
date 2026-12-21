@@ -1,6 +1,7 @@
 import { pool, transaction, type Tx } from './index';
-import { prepareConversion, advanceConversion } from './legacy-place-conversion';
+import { prepareConversion, advanceConversion, reconcileConversionProjection, copyConversionMemorySettings, preserveConversionInclusion, type ConversionReport } from './legacy-place-conversion';
 import { auditPlaceDayMemories, reliableCapture } from '@7book/domain/place-day';
+import { refreshPlaceDayPicks } from '@7book/domain/memories';
 import { scheduleRestoredBookEvidence } from '@7book/domain/place-work';
 import { canonicalPlace, applyPlacement } from '@7book/domain/photo-placement';
 import { normalizeMetadata } from '@7book/clustering/metadata';
@@ -51,7 +52,7 @@ async function installProjection(owner:string,source:string,draft:string,convers
   await transaction(async tx=>{
     const {rows:[original]}=await tx.query<{revision:number;pipeline_version:number;archived_at:Date|null;cover_asset:string|null}>("SELECT revision,pipeline_version,archived_at,cover_asset FROM project WHERE id=$1 AND owner=$2 FOR UPDATE",[source,owner]);
     if(!original || original.pipeline_version!==1)return;
-    const {rows:[staged]}=await tx.query<{source_revision:number;report:{assets:number;conflicts:string[];unplaced:string[]};state:string}>("SELECT source_revision,report,state FROM place_day_conversion WHERE id=$1 AND owner=$2 AND source=$3 AND draft=$4 FOR UPDATE",[conversion,owner,source,draft]);
+    const {rows:[staged]}=await tx.query<{source_revision:number;report:ConversionReport;state:string}>("SELECT source_revision,report,state FROM place_day_conversion WHERE id=$1 AND owner=$2 AND source=$3 AND draft=$4 FOR UPDATE",[conversion,owner,source,draft]);
     if(!staged || staged.source_revision!==original.revision || !['preview','conflict'].includes(staged.state)) throw new Error('Historical book changed during migration');
     await tx.query("SELECT id FROM project WHERE id=$1 AND owner=$2 FOR UPDATE",[draft,owner]);
     const {rows:[existing]}=await tx.query<{same:boolean}>(`SELECT NOT EXISTS(
@@ -60,6 +61,16 @@ async function installProjection(owner:string,source:string,draft:string,convers
        UNION ALL (SELECT pa.asset FROM project_asset pa JOIN asset a ON a.id=pa.asset WHERE pa.project=$2 AND pa.included AND a.deleted_at IS NULL
         EXCEPT SELECT pa.asset FROM project_asset pa JOIN asset a ON a.id=pa.asset WHERE pa.project=$1 AND pa.included AND a.deleted_at IS NULL)) AS same`,[source,draft]);
     if(!existing.same)throw new Error('Historical book photos changed during migration');
+    const {report:reconciled,newMemories,affectedMemories,inheritInclusion,existingMixed,changedMembership}=await reconcileConversionProjection(tx,conversion,source,draft,staged.report);
+    await copyConversionMemorySettings(tx,conversion,newMemories);
+    const inclusionConflicts=await preserveConversionInclusion(tx,conversion,draft,source,inheritInclusion,existingMixed,changedMembership);
+    for(const issue of inclusionConflicts)if(!reconciled.conflicts.includes(issue))reconciled.conflicts.push(issue);
+    for(const memory of affectedMemories)await refreshPlaceDayPicks(tx,memory);
+    if(original.cover_asset&&staged.report.unplaced.includes(original.cover_asset)&&!reconciled.unplaced.includes(original.cover_asset)){
+      await tx.query(`UPDATE project d SET cover_asset=s.cover_asset,cover_focal_x=s.cover_focal_x,cover_focal_y=s.cover_focal_y FROM project s
+        WHERE d.id=$1 AND s.id=$2 AND d.cover_asset IS NULL AND EXISTS(SELECT 1 FROM memory_asset ma WHERE ma.project=d.id AND ma.asset=s.cover_asset AND NOT ma.excluded)`,[draft,source]);
+    }
+    if(reconciled!==staged.report)await tx.query("UPDATE place_day_conversion SET report=$2,state=$3 WHERE id=$1",[conversion,reconciled,reconciled.conflicts.length?'conflict':'preview']);
     if((await auditPlaceDayMemories(tx,draft)).length)throw new Error('Historical book projection failed its membership audit');
     const archive=randomUUID();
     await tx.query('SET CONSTRAINTS ALL DEFERRED');
@@ -69,7 +80,7 @@ async function installProjection(owner:string,source:string,draft:string,convers
     const {rows:[prior]}=await tx.query<{scene:unknown}>(`SELECT s.scene FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot WHERE e.project=$1 AND e.state='done' AND s.revision=$2 AND NOT EXISTS(SELECT 1 FROM snapshot_asset sa WHERE sa.snapshot=s.id AND NOT EXISTS(SELECT 1 FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL WHERE pa.project=e.project AND pa.asset=sa.asset AND pa.included)) ORDER BY e.created_at DESC,e.id LIMIT 1`,[source,original.revision]);
     const {rows:[originalScene]}=await tx.query<{had_memories:boolean;cover_loss:boolean}>(`SELECT EXISTS(SELECT 1 FROM memory WHERE project=$1) AS had_memories,
       EXISTS(SELECT 1 FROM project a JOIN project b ON b.id=$2 WHERE a.id=$1 AND a.cover_asset IS NOT NULL AND b.cover_asset IS DISTINCT FROM a.cover_asset) AS cover_loss`,[source,draft]);
-    const report={...staged.report,conflicts:[...staged.report.conflicts,...(originalScene.cover_loss?['The original cover needs review.']:[])]};
+    const report={...reconciled,conflicts:[...reconciled.conflicts,...(originalScene.cover_loss?['The original cover needs review.']:[])]};
     const reviewRequired=originalScene.had_memories||report.conflicts.length>0;
     await tx.query(`INSERT INTO project_history(project,archived_project,conversion,source_revision,report,original_project,review_required,prior_scene)
       SELECT id,$2,$3,revision,$4,to_jsonb(p),$5,$6 FROM project p WHERE id=$1`,[source,archive,conversion,report,reviewRequired,prior?.scene??null]);

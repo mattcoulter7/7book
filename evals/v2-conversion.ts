@@ -15,9 +15,9 @@ import { layoutBook } from "@7book/book/layout";
 import { mapRegions } from "@7book/book/map-source";
 import { getProject } from "@7book/domain/projects";
 import { readPhotoSearch } from "@7book/domain/photo-search";
-import { changePhotoPlacement } from "@7book/domain/photo-placement";
+import { canonicalPlace, changePhotoPlacement } from "@7book/domain/photo-placement";
 import { readMemory } from "@7book/domain/memories";
-import { effectivePhotoPlacement, refreshCaptureFacts } from "@7book/domain/place-day";
+import { auditPlaceDayMemories, effectivePhotoPlacement, refreshCaptureFacts } from "@7book/domain/place-day";
 
 
 import { storagePath } from "@7book/storage";
@@ -277,6 +277,145 @@ async function main() {
   assert.equal((await readBoard(rangeOwner,rangeBook)).memories.length,0);
   await transaction(tx=>refreshCaptureFacts(tx,rangeOwner,[rangeAsset]));
   assert.equal((await effectivePhotoPlacement(pool,rangeOwner,null,[rangeAsset]))[0].local_day,null);
-  console.log("Historical migration dry-run, resume, provenance, merged edits, alias, preserved source identity, owner review, staged access denial, date-range preservation, and projection replay passed.");
+  // Real upgrades can inherit an automatic library decision absent from legacy
+  // metadata. The evidence can also arrive after a hidden preview is complete.
+  for (const timing of ["before", "after", "omitted-after", "moved-after", "corrected-day"] as const) {
+    const owner=randomUUID(),book=randomUUID(),asset=randomUUID(),clearAsset=randomUUID(),memory=randomUUID();
+    await transaction(async tx=>{
+      await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'migration-inherited',$1::uuid::text,'Inherited fixture',true)",[owner]);
+      await tx.query("INSERT INTO project(id,owner,title,pipeline_version) VALUES($1,$2,'Inherited fixture',1)",[book,owner]);
+      for (const id of [asset,clearAsset]) {
+        await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$1::uuid::text,$1::uuid::text,100,'Inherited photo',4000,3000,'ready')",[id,owner]);
+        await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical) VALUES($1,2,$2,'{}')",[id,{"ExifIFD:DateTimeOriginal":"2025:02:01 10:00:00"}]);
+        await tx.query("INSERT INTO project_asset(project,owner,asset) VALUES($1,$2,$3)",[book,owner,id]);
+      }
+      await tx.query("INSERT INTO memory(id,project,title,title_manual,context_note,position,automatic_picks,included) VALUES($1,$2,'Previous title',true,'Previous note',1,false,$3)",[memory,book,timing!=="omitted-after"]);
+      await tx.query("INSERT INTO memory_asset(memory,project,asset,stack,provenance,focal_x,focal_y) VALUES($1,$2,$3,$3,'confirmed',.71,.29)",[memory,book,asset]);
+      await tx.query("INSERT INTO selection_item(memory,asset,stack,position,pinned) VALUES($1,$2,$2,1,true)",[memory,asset]);
+      if(timing!=="omitted-after")await tx.query("UPDATE project SET cover_asset=$2,cover_focal_x=.24,cover_focal_y=.72 WHERE id=$1",[book,asset]);
+      const clear={placeLabel:"",placeEvidence:"confirmed"};
+      await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2",[book,clearAsset,clear]);
+      await tx.query("INSERT INTO photo_metadata_change(owner,project,photos,automatic) VALUES($1,$2,$3,false)",[owner,book,JSON.stringify([{asset:clearAsset,before:{placeLabel:"Previous place"},after:clear}])]);
+      if(timing==="corrected-day"){
+        const correction={day:"2025-02-03"};
+        await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2",[book,asset,correction]);
+        await tx.query("INSERT INTO photo_metadata_change(owner,project,photos,automatic) VALUES($1,$2,$3,false)",[owner,book,JSON.stringify([{asset,before:{},after:correction}])]);
+      }
+    });
+    const inherit=()=>transaction(async tx=>{
+      await refreshCaptureFacts(tx,owner,[asset,clearAsset]);
+      const place=await canonicalPlace(tx,owner,{source:"gps-sign",label:"Inherited fixture place",kind:"private"});
+      await tx.query(`INSERT INTO photo_place_decision(owner,asset,place_id,mode,source,confidence,input_fingerprint)
+        SELECT $1,asset,$3,'automatic','gps-sign','high',fingerprint FROM photo_capture_fact WHERE asset=ANY($2::uuid[])`,[owner,[asset,clearAsset],place]);
+    });
+    if(timing==="before"||timing==="moved-after"||timing==="corrected-day")await inherit();
+    const prepared=await prepareConversion(owner,book);
+    const converted=await advanceConversion(owner,prepared.id);
+    assert.ok(converted.draft);
+    assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,converted.draft!)),[]);
+    if(timing==="before"||timing==="moved-after"||timing==="corrected-day")assert.ok(!converted.report.unplaced.includes(asset));
+    if(timing==="after"||timing==="omitted-after") {
+      assert.ok(converted.report.unplaced.includes(asset));
+      await inherit();
+      assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,converted.draft!)),[asset]);
+    }
+    let movedPlace:string|undefined;
+    if(timing==="moved-after"){
+      movedPlace=await transaction(async tx=>{
+        const place=await canonicalPlace(tx,owner,{source:"gps-sign",label:"New fixture place",kind:"private"});
+        await tx.query("UPDATE photo_place_decision SET place_id=$3,revision=revision+1 WHERE owner=$1 AND project IS NULL AND asset=$2",[owner,asset,place]);
+        return place;
+      });
+      assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,converted.draft!)),[asset]);
+    }
+    await migrateHistoricalBooks();
+    await migrateHistoricalBooks();
+    assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,book)),[]);
+    const [actual]=await effectivePhotoPlacement(pool,owner,book,[asset]);
+    assert.equal(actual.mode,"automatic");assert.equal(actual.local_day,timing==="corrected-day"?"2025-02-03":"2025-02-01");
+    assert.equal((await effectivePhotoPlacement(pool,owner,book,[clearAsset]))[0].mode,"clear");
+    const proof=await readBook(owner,book);assert.ok(proof);
+    if(timing!=="omitted-after"){
+      assert.equal(proof.book.cover_asset,asset);
+      assert.deepEqual([proof.book.cover_focal_x,proof.book.cover_focal_y],[.24,.72]);
+    }
+    assert.equal(proof.scene.pages.some(page=>page.memory&&page.frames.some(frame=>frame.asset===asset)),timing!=="omitted-after");
+    assert.ok(!proof.scene.pages.some(page=>page.frames.some(frame=>frame.asset===clearAsset)));
+    const {rows:[crop]}=await pool.query("SELECT focal_x,focal_y FROM memory_asset WHERE project=$1 AND asset=$2",[book,asset]);
+    assert.deepEqual(crop,{focal_x:.71,focal_y:.29});
+    const {rows:[restoredMemory]}=await pool.query("SELECT m.title,m.context_note,m.included FROM memory m JOIN memory_asset ma ON ma.memory=m.id WHERE m.project=$1 AND ma.asset=$2",[book,asset]);
+    assert.deepEqual(restoredMemory,{title:"Previous title",context_note:"Previous note",included:timing!=="omitted-after"});
+    assert.equal((await pool.query("SELECT s.pinned FROM selection_item s JOIN memory m ON m.id=s.memory WHERE m.project=$1 AND s.asset=$2",[book,asset])).rows[0]?.pinned,true);
+    const review=await readMigrationReview(owner,book);assert.ok(review?.reviewRequired);
+    assert.ok(!review.report.unplaced.includes(asset));assert.ok(review.report.unplaced.includes(clearAsset));
+    if(movedPlace)assert.ok(review.report.keys.some(key=>key.key===`${movedPlace}/2025-02-01`&&key.assets.includes(asset)));
+    assert.ok(review.originalMemories.some(row=>row.id===memory&&row.title==="Previous title"&&row.context_note==="Previous note"));
+  }
+  // A formerly omitted memory receives an included photo from another old memory.
+  // Arrival before or after preview must preserve the same printable former intent.
+  for(const late of [false,true]){
+    const owner=randomUUID(),book=randomUUID(),assets=[randomUUID(),randomUUID()],memories=[randomUUID(),randomUUID()];
+    const mergeToken=randomUUID(),files=render?[...originals.values()]:[];
+    if(render){
+      await mkdir(storagePath(`fixtures/${owner}`),{recursive:true});
+      for(const [index,id] of assets.entries())await writeFile(storagePath(`fixtures/${owner}/${id}.jpg`),await readFile(storagePath(files[index].key)));
+    }
+    const place=await transaction(async tx=>{
+      await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'migration-merge',$1::uuid::text,'Merge fixture',true)",[owner]);
+      if(render){
+        await tx.query('INSERT INTO "user" VALUES($1,$2,$3,false,null,now(),now())',[owner,"Merge fixture",owner+"@example.test"]);
+        await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$1,now()+interval \'2 hours\',now(),now())',[owner,mergeToken]);
+      }
+      await tx.query("INSERT INTO project(id,owner,title,pipeline_version,memory_order) VALUES($1,$2,'Merge fixture',1,'{\"kind\":\"manual\"}')",[book,owner]);
+      for(const [index,id] of assets.entries()){
+        const file=files[index],key=file?`fixtures/${owner}/${id}.jpg`:id;
+        await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$4,$5,'Merge photo',$6,$7,'ready')",[id,owner,file?.digest??id,key,file?.bytes??100,file?.width??4000,file?.height??3000]);
+        if(file)await tx.query(`INSERT INTO asset_derivative(asset,purpose,storage_key,width,height,checksum)
+          SELECT $1,purpose,$2,$3,$4,$5 FROM (VALUES ('thumb'),('preview')) d(purpose)`,[id,key,file.width,file.height,file.digest]);
+        await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical) VALUES($1,2,$2,'{}')",[id,{"ExifIFD:DateTimeOriginal":"2025:02:01 10:00:00"}]);
+        await tx.query("INSERT INTO project_asset(project,owner,asset) VALUES($1,$2,$3)",[book,owner,id]);
+        await tx.query("INSERT INTO memory(id,project,title,title_manual,context_note,note_printable,position,included,automatic_picks) VALUES($1,$2,$3,true,$4,true,$5,$6,$7)",[memories[index],book,`Old title ${index}`,`Old note ${index}`,index+1,index===1,index===0]);
+        await tx.query("INSERT INTO memory_asset(memory,project,asset,stack,provenance) VALUES($1,$2,$3,$3,'confirmed')",[memories[index],book,id]);
+        await tx.query("INSERT INTO selection_item(memory,asset,stack,position,pinned) VALUES($1,$2,$2,1,true)",[memories[index],id]);
+      }
+      await refreshCaptureFacts(tx,owner,assets);
+      const place=await canonicalPlace(tx,owner,{source:"gps-sign",label:"Joined place",kind:"private"});
+      await tx.query(`INSERT INTO photo_place_decision(owner,asset,place_id,mode,source,confidence,input_fingerprint)
+        SELECT $1,asset,$3,'automatic','gps-sign','high',fingerprint FROM photo_capture_fact WHERE asset=ANY($2::uuid[])`,[owner,late?[assets[0]]:assets,place]);
+      return place;
+    });
+    const draft=await prepareConversion(owner,book);await advanceConversion(owner,draft.id);
+    if(late)await pool.query(`INSERT INTO photo_place_decision(owner,asset,place_id,mode,source,confidence,input_fingerprint)
+      SELECT $1,asset,$3,'automatic','gps-sign','high',fingerprint FROM photo_capture_fact WHERE asset=$2`,[owner,assets[1],place]);
+    await migrateHistoricalBooks();
+    assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,book)),[]);
+    const {rows:[joined]}=await pool.query("SELECT m.id,m.title,m.context_note,m.included FROM memory m WHERE m.project=$1",[book]);
+    assert.deepEqual({title:joined.title,note:joined.context_note,included:joined.included},{title:"Joined place",note:"",included:true});
+    const {rows:members}=await pool.query("SELECT asset,excluded FROM memory_asset WHERE project=$1 ORDER BY asset",[book]);
+    assert.equal(members.find(row=>row.asset===assets[0])?.excluded,true);
+    assert.equal(members.find(row=>row.asset===assets[1])?.excluded,false);
+    const proof=await readBook(owner,book);assert.ok(proof);
+    assert.deepEqual(proof.book.memory_order,{kind:"date"});
+    assert.ok(proof.scene.pages.some(page=>page.memory&&page.frames.some(frame=>frame.asset===assets[1])));
+    assert.ok(!proof.scene.pages.some(page=>page.memory&&page.frames.some(frame=>frame.asset===assets[0])));
+    const review=await readMigrationReview(owner,book);assert.ok(review?.reviewRequired);
+    assert.ok(review.report.conflicts.some(issue=>issue.startsWith("Previous inclusion choices")));
+    assert.equal(review.originalMemories.length,2);
+    if(render&&late){
+      const browser=await chromium.launch();
+      try{
+        const context=await browser.newContext({baseURL:origin,viewport:{width:390,height:844},reducedMotion:"reduce"});
+        await authenticate(context,mergeToken);await context.tracing.start({screenshots:true,snapshots:true,sources:false});
+        const page=await context.newPage();await page.goto(`/projects/${book}?view=book&page=2`);
+        await page.getByRole("heading",{name:"Review your updated book"}).waitFor();
+        await page.getByText("What needs checking",{exact:true}).click();
+        const explanation=page.getByText("Some joined photos were left out of your earlier book and remain left out.",{exact:false});
+        await explanation.waitFor();await explanation.scrollIntoViewIfNeeded();await page.evaluate(()=>document.fonts.ready);
+        await page.screenshot({path:".local/v2-browser-evidence/conversion-omission-review-390.png"});
+        await context.tracing.stop({path:".local/v2-browser-evidence/conversion-omission-review-390.zip"});await context.close();
+      }finally{await browser.close();}
+    }
+  }
+  console.log("Historical migration dry-run, resume, provenance, merged edits, alias, preserved source identity, owner review, staged access denial, date-range preservation, inherited placement, explicit clears, and projection replay passed.");
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>pool.end());
