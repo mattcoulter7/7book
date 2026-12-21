@@ -25,5 +25,5 @@ export default async function PlaceDetailsPage({ searchParams }: { searchParams:
     receipt?readContextReceipt(user.id,receipt).catch(()=>null):null,listContextReceipts(user.id,undefined,(historyPage-1)*contextHistoryPageSize,contextHistoryPageSize+1),readContextSources(user.id,null),
   ]);
   if(receipt&&!active)notFound();
-  return <PlaceDetails key={`${receipt??"new"}:${historyPage}`} project={book} returnPath={returnPath} initial={active} receipts={receipts} sources={sources} mixed={query.mixed==="1"} intent={id.optional().safeParse(query.intent).data} allowAdd={allowAdd} historyPage={historyPage} historyPageSize={contextHistoryPageSize}/>;
+  return <PlaceDetails key={`${receipt??"new"}:${historyPage}`} project={book} returnPath={returnPath} initial={active} receipts={receipts} sources={sources} mixed={query.mixed==="1"} intent={id.optional().safeParse(query.intent).data} allowAdd={allowAdd} historyPage={historyPage} historyPageSize={contextHistoryPageSize} timezone={user.timezone}/>;
 }

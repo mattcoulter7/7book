@@ -22,7 +22,7 @@ async function action(body: unknown) {
 
 function count(value:number,word:string){return `${value} ${word}${value===1?"":"s"}`;}
 
-export function PlaceDetails({project,returnPath,initial,receipts:initialReceipts,sources:initialSources,mixed,intent,allowAdd,historyPage,historyPageSize}:{project?:{id:string;title:string};returnPath:string;initial:Receipt|null;receipts:Awaited<ReturnType<typeof listContextReceipts>>;sources:Sources;mixed?:boolean;intent?:string;allowAdd:boolean;historyPage:number;historyPageSize:number}){
+export function PlaceDetails({project,returnPath,initial,receipts:initialReceipts,sources:initialSources,mixed,intent,allowAdd,historyPage,historyPageSize,timezone}:{project?:{id:string;title:string};returnPath:string;initial:Receipt|null;receipts:Awaited<ReturnType<typeof listContextReceipts>>;sources:Sources;mixed?:boolean;intent?:string;allowAdd:boolean;historyPage:number;historyPageSize:number;timezone:string}){
   const [receipt,setReceipt]=useState<Receipt|null>(initial);
   const [request,setRequest]=useState(initial?.id??"");
   const [receipts,setReceipts]=useState(initialReceipts),[sources,setSources]=useState(initialSources);
@@ -256,7 +256,7 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
       </article>)}
     </section>}
     {(!request||receipt?.state==="active")&&(receipts.length>0||historyPage>1)&&<section className="panel form-stack"><h2>Imports</h2>{receipts.slice(0,historyPageSize).map(item=><Link className="context-source-row" key={item.id} href={`?${new URLSearchParams({receipt:item.id,return:returnPath,imports:String(historyPage),...(project?{book:project.id}:{})})}`}>
-      <span><strong>{item.products.map(product=>contextLabel[product.product]).join(", ")||"Place details"}</strong><small>{new Date(item.createdAt).toLocaleDateString("en-AU")} · {item.state==="active"?(item.checking?"Updating places":"Saved"):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"}</small></span><b>0 credits</b></Link>)}
+      <span><strong>{item.products.map(product=>contextLabel[product.product]).join(", ")||"Place details"}</strong><small>{new Date(item.createdAt).toLocaleDateString("en-AU",{timeZone:timezone})} · {item.state==="active"?(item.checking?"Updating places":"Saved"):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"}</small></span><b>0 credits</b></Link>)}
       {(historyPage>1||receipts.length>historyPageSize)&&<nav className="photo-actions" aria-label="Place detail import pages">{historyPage>1&&<Link href={`?${new URLSearchParams({return:returnPath,imports:String(historyPage-1),...(project?{book:project.id}:{})})}`}>Newer imports</Link>}{receipts.length>historyPageSize&&<Link href={`?${new URLSearchParams({return:returnPath,imports:String(historyPage+1),...(project?{book:project.id}:{})})}`}>Older imports</Link>}</nav>}
     </section>}
   </section>;

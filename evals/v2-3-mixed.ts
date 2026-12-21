@@ -40,9 +40,11 @@ async function main(){
     (SELECT count(*)::int FROM import_batch WHERE owner=$1) AS batches,(SELECT count(*)::int FROM photo_assessment_usage WHERE owner=$1) AS assessments,
     (SELECT count(*)::int FROM credit_entry WHERE owner=$1) AS credits`,[owner])).rows[0];
   async function importFile(path:string|string[],mixed:boolean,button:string,phone=false){
-    const context=await browser.newContext({baseURL:origin,viewport:phone?{width:390,height:844}:{width:1440,height:900},hasTouch:phone});await authenticate(context,token);
+    const context=await browser.newContext({baseURL:origin,viewport:phone?{width:390,height:844}:{width:1440,height:900},hasTouch:phone,timezoneId:"America/Los_Angeles"});await authenticate(context,token);
     const page=await context.newPage();page.setDefaultTimeout(120_000);
+    const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     await page.goto(`/place-details?return=%2Fphotos${mixed?"&mixed=1":""}`);
+    if(mixed)assert.equal(await page.getByText("02/02/2025 · Saved",{exact:true}).count(),2,"Receipt history uses the account day in a different browser timezone");
     await page.getByLabel("Choose place details",{exact:true}).setInputFiles(path);
     await page.getByRole("button",{name:button,exact:true}).waitFor();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
@@ -50,6 +52,7 @@ async function main(){
     await page.screenshot({path:`${folder}/${(Array.isArray(path)?path[0]:path).split("/").at(-1)}-${button.replace(/[^a-z]/gi,"")}.png`,fullPage:true});
     await page.getByRole("button",{name:button,exact:true}).click();
     await page.getByText(/You can leave now|No places changed yet|up to date/).first().waitFor();
+    assert.deepEqual(errors,[],"Import should hydrate without losing the file selection");
     await context.close();
     return until(()=>readContextReceipt(owner,receipt),r=>r.state==="active"&&!r.checking&&!r.addingPhotos,"Receipt or photo handoff did not finish");
   }
@@ -59,6 +62,7 @@ async function main(){
     assert.deepEqual(await counts(),empty);
     const second=await importFile(contextZip,false,"Use across my library");
     assert.deepEqual(await counts(),empty);assert.equal(first.credits,0);assert.equal(second.credits,0);
+    await pool.query("UPDATE context_import_receipt SET created_at=$2 WHERE owner=$1 AND id=ANY($3::uuid[])",[owner,"2025-02-01T23:30:00Z",[first.id,second.id]]);
     const photos=await importFile(mixedZip,true,"Photos only");
     assert.equal(photos.result?.sources.length,0);assert.ok(photos.photoBatch);
     await until(async()=>(await pool.query<{n:number}>("SELECT count(*)::int AS n FROM upload_session WHERE batch=$1 AND state='staged'",[photos.photoBatch])).rows[0].n,n=>n===1,"Photos-only handoff did not reach approval");
