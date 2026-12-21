@@ -56,7 +56,7 @@ export async function startGooglePicker(owner: string, project: string) {
     await takeHostedUsage(tx, owner, "google_picker", 5);
     const { rowCount } = await tx.query(`INSERT INTO google_photo_import(owner,project,state,claim,verifier,terms_version,expires_at)
       SELECT owner,id,'authorization',$3,$4,$5,now()+interval '10 minutes' FROM project
-      WHERE owner=$1 AND id=$2 AND archived_at IS NULL
+      WHERE owner=$1 AND id=$2 AND archived_at IS NULL AND NOT conversion_draft
       ON CONFLICT(owner) WHERE state IN ('authorization','connecting','picking','importing') DO NOTHING`,
     [owner, project, sha(state), verifier, termsVersion]);
     if (!rowCount) throw new BookError("IMPORT_ALREADY_OPEN", "Finish your open selection before starting another one.", 409);

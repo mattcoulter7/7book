@@ -65,7 +65,7 @@ export async function authorizeDrive(owner: string, project: string) {
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const inserted = await pool.query(`INSERT INTO google_drive_authorization(owner,project,state,verifier,expires_at)
-    SELECT owner,id,$3,$4,now()+interval '10 minutes' FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL`,
+    SELECT owner,id,$3,$4,now()+interval '10 minutes' FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft`,
   [project, owner, stateDigest(state), verifier]);
   if (!inserted.rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -130,7 +130,7 @@ export async function startDriveImport(owner: string, input: z.infer<typeof driv
       const transfer = index === 0 ? input.selection : randomUUID();
       const name = group.length === 1 && group[0].name ? group[0].name : "Google Drive · " + group.length + " files";
       const { rows: [batch] } = await tx.query<{ id: string }>(`INSERT INTO import_batch(project,owner,client_key,archive_names,metadata_group)
-        SELECT id,owner,$3,ARRAY[$4::text],$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL RETURNING id`,
+        SELECT id,owner,$3,ARRAY[$4::text],$5 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT conversion_draft RETURNING id`,
       [input.project, owner, transfer, name, group.length === 1 ? takeoutMetadataGroup(name) : null]);
       if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       batches.push(batch.id);

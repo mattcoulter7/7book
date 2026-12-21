@@ -6,6 +6,7 @@ import { assessmentModel, estimateAssessmentCost, estimateAssessmentTokens, load
 import { lock } from "@7book/ai";
 import { queueAnalysis } from "./analysis-queue";
 import { admitPhotoAnalysis } from "./hosted-processing";
+import { schedulePlaceEvidence } from "./place-work";
 
 export type BatchProgress = {
   files: { name: string; bytes: number | null; transferred: number; state: string; started: string | null }[];
@@ -176,6 +177,7 @@ export async function approveUploadReview(owner: string, batch: string, expected
         WHERE id=$1 AND owner=$2 AND awaiting_assessment_approval AND deleted_at IS NULL AND processing_canceled_at IS NULL`,
       [photo.id, owner, approval.id]);
       if (!changed.rowCount) continue;
+      await schedulePlaceEvidence(tx, owner, [photo.id]);
       if (hosted) await admitPhotoAnalysis(tx, owner, photo.id, photo.checksum, true);
       else await queueAnalysis(tx, photo.id, photo.checksum, "vision", true);
     }
@@ -192,6 +194,7 @@ export async function discardAwaitingUpload(owner: string, batch: string, expect
       WHERE batch=$1 AND owner=$2 AND id=ANY($3::uuid[]) AND state='staged'`, [batch, owner, staged.map(({ id }) => id)]);
     await tx.query(`UPDATE asset SET awaiting_assessment_approval=false,processing_canceled_at=now()
       WHERE owner=$1 AND id=ANY($2::uuid[]) AND awaiting_assessment_approval`, [owner, paused.map(({ id }) => id)]);
+    await schedulePlaceEvidence(tx, owner, paused.map(({ id }) => id));
   });
 }
 
