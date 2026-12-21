@@ -124,7 +124,7 @@ function MemoryCard({ memory, compact, lifted, target, children, open, keyboard,
           {location.fromGoogle && <MapsAttribution />}
           {!compact && <small>{context}</small>}
         </Link>
-        <small className="board-pick-count" aria-label={`${count} picked`}>{occurrences ? `${count} picked` : `${count}/${memory.pick_count ?? 7}`}</small>
+        <small className="board-pick-count" aria-label={occurrences ? `${count} picked` : `${count} of ${memory.pick_count ?? 7} picked`}>{occurrences ? `${count} picked` : `${count}/${memory.pick_count ?? 7}`}</small>
         {occurrences && !placing && checked === undefined && <div className="photo-actions"><Link href={open}>View memory</Link>
           {occurrences.byMemory[memory.id]?.length > 0 && <Link href={occurrenceLink(project, occurrences.byMemory[memory.id][0])}>
             {occurrences.byMemory[memory.id][0].page === occurrences.byMemory[memory.id].at(-1)!.page ? occurrenceLabel(occurrences.byMemory[memory.id][0]) : `Pages ${occurrences.byMemory[memory.id][0].page}–${occurrences.byMemory[memory.id].at(-1)!.page}`}</Link>}
