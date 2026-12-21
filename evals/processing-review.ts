@@ -196,9 +196,12 @@ async function main() {
     });
     await viewer.getByRole("button", { name: "Confirm deletion" }).click();
     await viewer.getByText("Photo changed. Please try again.").waitFor();
-    await page.waitForFunction(() => document.activeElement?.textContent === "Keep photo");
+    await page.waitForFunction(() => document.activeElement?.textContent === "Delete from library");
+    assert.equal(await viewer.getByRole("button", { name: "Confirm deletion" }).count(), 0, "A rejected impact must be refreshed before another confirmation");
+    assert.equal((await pool.query("SELECT deleted_at FROM asset WHERE id=$1", [knownAsset])).rows[0].deleted_at, null);
     await screenshot(page, "viewer-removal-rejected-1440");
     await page.unroute("**/api/library");
+    await viewer.getByRole("button", { name: "Delete from library" }).click();
     await viewer.getByRole("button", { name: "Confirm deletion" }).click();
     await page.getByRole("button", { name: "Restore to library" }).click();
     await page.getByText("Photos restored to your library.", { exact: true }).waitFor();

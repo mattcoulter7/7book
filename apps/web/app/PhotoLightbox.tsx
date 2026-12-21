@@ -234,7 +234,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     } catch (error) {
       setIssue(error instanceof Error ? error.message : "Could not remove the photo.");
       if (confirm) setRemoval(undefined);
-      if (!confirm) requestAnimationFrame(() => removalOpener.current?.focus());
+      requestAnimationFrame(() => removalOpener.current?.focus());
     }
     finally { pending.current = false; setSaving(false); }
   }
