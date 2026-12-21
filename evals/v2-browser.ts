@@ -105,8 +105,14 @@ async function main() {
           }
           if (viewport.width === 390 || viewport.width === 1440) {
             await openWorkspace(page, `/projects/${project}?view=memories`);
+            await settle(page);
+            await page.waitForFunction(()=>document.querySelectorAll("[data-memory-card]").length===3);
             const search = page.getByRole("textbox", { name: "Search memories", exact: true });
-            await search.fill("no matching fixture visit");
+            // A real click focuses and hydrates the controlled search before typing.
+            // The header activity response alone can precede the board's event listeners.
+            await search.click();
+            await search.pressSequentially("no matching fixture visit",{delay:10});
+            assert.equal(await search.inputValue(),"no matching fixture visit");
             await page.getByText("No matching memories.", { exact: true }).waitFor();
             assert.equal(await page.locator("[data-memory-card]").count(), 0);
             await search.fill(cafe.location!);

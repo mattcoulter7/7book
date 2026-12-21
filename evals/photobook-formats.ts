@@ -15,6 +15,21 @@ import { authenticate, origin, seed } from "./wave31-fixture";
 const output = ".local/photobook-formats-evidence";
 const sizes = ["28x21", "21x21", "21x28"] as const;
 const bookSizeControl = (page: Page) => page.getByRole("combobox", { name: "Book size" });
+async function openSettings(page:Page){
+  const settings=page.locator("#book-settings");
+  await settings.waitFor();
+  if(!await settings.evaluate((node:HTMLDetailsElement)=>node.open))await page.locator("#book-settings > summary").click();
+  await bookSizeControl(page).waitFor();
+}
+async function applySize(page:Page,size:BookSize){
+  await openSettings(page);
+  const field=bookSizeControl(page);
+  if(await field.inputValue()===size)return;
+  await field.selectOption(size);
+  await page.locator(`[data-size-preview="${size}"]`).waitFor();
+  await page.getByRole("button",{name:"Apply size",exact:true}).click();
+  await page.getByRole("button",{name:"Apply size",exact:true}).waitFor({state:"hidden"});
+}
 
 async function waitForArtwork(page: Page) {
   const images = page.locator(".book-leaf > svg image");
@@ -37,9 +52,11 @@ async function checkPageRatio(page: Page, size: BookSize) {
   await stage.waitFor();
   await stage.locator(".book-leaf > svg").first().waitFor();
   await page.waitForFunction((ratio) => {
-    const rect = document.querySelector(".book-spread")?.getBoundingClientRect();
-    return rect && Math.abs(rect.width / rect.height - ratio) < .005;
-  }, 2 * width / height);
+    const proof=document.querySelector(".book-spread");
+    const rect=proof?.getBoundingClientRect();
+    const single=proof?.classList.contains("book-single-page");
+    return rect && single===(innerWidth<=760) && Math.abs(rect.width/rect.height-(single?ratio:2*ratio))<.005;
+  }, width / height);
   const viewBox = await stage.locator(".book-leaf > svg").first().getAttribute("viewBox");
   assert.deepEqual(viewBox?.split(" ").map(Number), [0, 0, width, height]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
@@ -62,6 +79,10 @@ async function verifyDownload(page: Page, owner: string, project: string, job: s
     }
     assert.equal(state, "done");
     await page.reload();
+    const review=page.getByRole("button",{name:"Review & export",exact:true});
+    if(await review.isVisible())await review.click();
+    const earlier=page.getByText(/^Earlier downloads · /);
+    await earlier.click();
     const images = page.getByRole("link", { name: "Page images ZIP", exact: true });
     await images.waitFor();
     const download = await page.request.get(origin + await images.getAttribute("href"));
@@ -87,10 +108,15 @@ async function main() {
   await pool.query("UPDATE memory SET location_confirmed=true WHERE project=$1", [project]);
   await transaction(async (tx) => {
     const memory = fixture.memories[0];
+    await tx.query("UPDATE memory SET hero=NULL WHERE id=$1",[memory]);
     await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory]);
     await tx.query(`INSERT INTO selection_item(memory,asset,stack,position,pinned) SELECT $1,id,id,idx,idx=1
       FROM unnest($2::uuid[]) WITH ORDINALITY a(id,idx)`, [memory, [landscape, panorama, portrait, square]]);
     await tx.query("UPDATE memory SET hero=$2 WHERE id=$1", [memory, landscape]);
+    // The deliberately unprocessed synthetic visits have provisional picks. This test
+    // supplies the manual acceptance needed to exercise an actual frozen export.
+    await tx.query(`UPDATE memory m SET automatic_picks=false,selection_accepted=true WHERE m.project=$1
+      AND EXISTS(SELECT 1 FROM selection_item i WHERE i.memory=m.id)`,[project]);
   });
   for (const [asset, score] of [[landscape, 94], [portrait, 92]] as const) {
     await pool.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
@@ -106,23 +132,28 @@ async function main() {
     await authenticate(context, token);
     const page = await context.newPage();
     await page.goto(url);
+    await openSettings(page);
     const field = bookSizeControl(page);
     assert.equal(await field.inputValue(), "legacy");
     await checkPageRatio(page, "legacy");
     await field.focus();
     await field.press("Home");
+    await page.locator('[data-size-preview="13x10"]').waitFor();
+    await page.getByRole("button",{name:"Apply size",exact:true}).click();
+    await page.getByRole("button",{name:"Apply size",exact:true}).waitFor({state:"hidden"});
     await checkPageRatio(page, "13x10");
-    await page.waitForFunction(() => document.activeElement?.matches("select") && (document.activeElement as HTMLSelectElement).value === "13x10");
+    assert.equal(await field.inputValue(),"13x10");
     const selections = (await readBook(owner, project))!.photos.map(({ id }) => id);
     for (const size of sizes) {
-      await field.selectOption(size);
+      await applySize(page,size);
       await checkPageRatio(page, size);
       await page.evaluate(() => document.fonts.ready);
       await waitForArtwork(page);
       await page.evaluate((offset) => window.scrollTo(0, offset), size === "21x28" ? 85 : 0);
       await page.screenshot({ path: `${output}/${size}-1440.png`, animations: "disabled" });
     }
-    await page.getByRole("button", { name: "Next →" }).click();
+    await page.getByRole("button",{name:"Close book settings",exact:true}).click();
+    await page.getByRole("button", { name: "Next page",exact:true }).click();
     await page.locator("[data-page-turn]").waitFor({ state: "visible" });
     const turning = page.locator(".book-turn-strip svg").first();
     assert.deepEqual((await turning.getAttribute("viewBox"))?.split(" ").map(Number).slice(2),
@@ -134,6 +165,7 @@ async function main() {
     }
 
     await page.reload();
+    await openSettings(page);
     assert.equal(await bookSizeControl(page).inputValue(), "21x28");
     const original = (await readBook(owner, project))!;
     assert.deepEqual(original.photos.map(({ id }) => id), selections);
@@ -143,13 +175,18 @@ async function main() {
     assert.ok(job);
 
     const path = `**/api/projects/${project}/workspace`;
-    const rejected = (route: import("playwright").Route) => route.fulfill({ status: 409, json: { message: "The book changed. Reload the preview and try again." } });
+    const rejected = (route: import("playwright").Route) => route.request().method()==="POST"
+      ? route.fulfill({ status: 409, json: { message: "The book changed. Reload the preview and try again." } }) : route.continue();
     await page.route(path, rejected);
     await bookSizeControl(page).focus();
     await bookSizeControl(page).selectOption("39x29");
+    await page.locator('[data-size-preview="39x29"]').waitFor();
+    await page.getByRole("button",{name:"Apply size",exact:true}).click();
     await page.getByRole("alert").filter({ hasText: "The book changed" }).waitFor();
+    assert.equal((await readBook(owner,project))?.book.size,"21x28");
+    assert.equal(await bookSizeControl(page).inputValue(),"39x29");
+    await page.getByRole("button",{name:"Cancel size",exact:true}).click();
     assert.equal(await bookSizeControl(page).inputValue(), "21x28");
-    await page.waitForFunction(() => document.activeElement?.matches("select") && (document.activeElement as HTMLSelectElement).value === "21x28");
     await checkPageRatio(page, "21x28");
     await page.unroute(path, rejected);
 
@@ -157,8 +194,8 @@ async function main() {
     await authenticate(mobile, token);
     const phone = await mobile.newPage();
     await phone.goto(url);
-    await bookSizeControl(phone).tap();
-    await bookSizeControl(phone).selectOption("21x21");
+    await applySize(phone,"21x21");
+    await phone.getByRole("button",{name:"Close book settings",exact:true}).tap();
     await checkPageRatio(phone, "21x21");
     await phone.getByRole("link", { name: "Enlarge preview" }).tap();
     await phone.getByRole("dialog", { name: "Enlarged book preview" }).waitFor();
@@ -167,7 +204,7 @@ async function main() {
     await phone.screenshot({ path: `${output}/21x21-enlarged-390.png`, animations: "disabled" });
     await phone.getByRole("link", { name: "Minimise preview" }).tap();
     await phone.getByRole("dialog", { name: "Enlarged book preview" }).waitFor({ state: "hidden" });
-    await phone.getByRole("heading", { name: "Book pages", exact: true }).scrollIntoViewIfNeeded();
+    await phone.getByRole("group", { name: "Book pages", exact: true }).scrollIntoViewIfNeeded();
     await phone.screenshot({ path: `${output}/size-control-390.png`, animations: "disabled" });
 
     const { rows: [{ scene }] } = await pool.query(`SELECT scene FROM book_snapshot s JOIN export_job e ON e.snapshot=s.id WHERE e.id=$1`, [job]);

@@ -3,7 +3,7 @@
 import { ChevronDown, FolderOpen, Image, ImagePlus, X } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { hasPhotoExtension, isPhotoArchive, maxArchiveBytes, maxPhotoBytes, photoAccept, type BookPhotos as PhotoPage } from "@7book/contracts/photos";
-import { contextAccept, contextLabel, maxContextBytes, maxSmallContextBytes, standaloneContextProduct, classifyTakeoutEntry, isTakeoutPath, type ContextScope } from "@7book/contracts/takeout";
+import { classifyTakeoutEntry, isTakeoutPath } from "@7book/contracts/takeout";
 import { useBookUploads, useUploadStatus } from "../../UploadManager";
 import { libraryMutation, PhotoGallery } from "../../PhotoGallery";
 import { GoogleDriveImport } from "../../GoogleDriveImport";
@@ -30,8 +30,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const uploads = useUploadStatus();
   const picker = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
-  const contextPicker = useRef<HTMLInputElement>(null);
-  const pendingContext = useRef<{ scope: ContextScope; target?: string; activity: boolean } | null>(null);
   const [canUseFolder, setCanUseFolder] = useState(false);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [page, setPage] = useState(initial);
@@ -41,11 +39,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const [dragging, setDragging] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [googleOpen, setGoogleOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
-  const [contextChoice, setContextChoice] = useState("");
-  const [contextAgreed, setContextAgreed] = useState(false);
-  const [mapsActivity, setMapsActivity] = useState(false);
-  const [removingSource, setRemovingSource] = useState<string | null>(null);
   const sources = useRef<HTMLDivElement>(null);
   const sourceTrigger = useRef<HTMLButtonElement>(null);
   const [library, setLibrary] = useState<Gallery | null>(null);
@@ -55,7 +48,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   const { busy, error, mutate } = useWorkspace(project);
   const transferring = transfers.filter((file) => !file.error).length;
   const context = page.context;
-  const chosenScope = contextChoice || ("library");
   const receipts = page.receipts?.filter((entry) => bookIntent ? entry.intent === bookIntent : entry.pending || entry.preparing || entry.progress?.processing?.active || entry.failed) ?? [];
   const needsApproval = receipts.some((entry) => entry.key && entry.quote && (entry.quote.credits !== null || entry.quote.cost !== null || !entry.quote.toProcess));
 
@@ -77,7 +69,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     setLibraryLoading(false);
     setSourcesOpen(false);
     setGoogleOpen(false);
-    setContextOpen(false);
     if(location.hash==="#add-photos"){
       const url=new URL(location.href);url.hash="";window.history.replaceState(null,"",url);
     }
@@ -156,19 +147,16 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     return () => { stop.abort(); window.clearInterval(timer); window.removeEventListener("7book-transfer-finished", refresh); };
   }, [photoPageUrl]);
 
-  async function add(files: FileList, consent?: { scope: ContextScope; target?: string; activity: boolean }) {
+  async function add(files: FileList) {
     const all = Array.from(files);
     const takeoutFolder = all.some((file) => file.webkitRelativePath && isTakeoutPath(file.webkitRelativePath));
     const chosen = takeoutFolder ? all.filter((file) => {
       const kind = classifyTakeoutEntry(file.webkitRelativePath || file.name,true).kind;
       return kind === "photo" || kind === "sidecar";
     }) : all;
-    const photos = chosen.filter((file) => {
-      const product = consent && standaloneContextProduct(file.name);
-      return file.size > 0 && (hasPhotoExtension(file.name) && file.size <= maxPhotoBytes
-        || isPhotoArchive(file.name) && file.size <= maxArchiveBytes || product && (product !== "maps-activity" || consent.activity) && file.size <= (product === "timeline" ? maxContextBytes : maxSmallContextBytes));
-    });
-    const sidecars = chosen.filter((file) => !photos.includes(file) && isSidecar(file) && !(consent && standaloneContextProduct(file.name)));
+    const photos = chosen.filter((file) => file.size > 0 && (hasPhotoExtension(file.name) && file.size <= maxPhotoBytes
+      || isPhotoArchive(file.name) && file.size <= maxArchiveBytes));
+    const sidecars = chosen.filter((file) => !photos.includes(file) && isSidecar(file));
     const rejected = chosen.filter((file) => !photos.includes(file) && !sidecars.includes(file));
     const storageKey = "7book-import-" + project;
     const previous = sessionStorage.getItem(storageKey);
@@ -176,14 +164,13 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
     if (photos.length) sessionStorage.setItem(storageKey, batch);
     const messages: string[] = [];
     if (rejected.length) messages.push(`${rejected.length} files could not be added.`);
-    const separateArchive = (file: File) => isPhotoArchive(file.name) && !(consent?.scope === "batch" && !consent.target);
+    const separateArchive = (file: File) => isPhotoArchive(file.name);
     const expectedFiles = photos.filter((file) => !separateArchive(file)).length;
     try {
       forBook(project).addFiles(photos.map((file) => ({ data: file, name: file.name, type: file.type,
         meta: { batch: separateArchive(file) ? crypto.randomUUID() : batch, transfer: crypto.randomUUID(), ...(file.webkitRelativePath ? { relativePath: file.webkitRelativePath } : {}),
           ...({ expectedFiles: String(separateArchive(file) ? 1 : expectedFiles) }),
-          ...(bookIntent ? { bookIntent } : {}),
-          ...(consent ? { contextScope: consent.scope, ...(consent.target ? { contextTarget: consent.target } : {}), contextActivity: consent.activity ? "1" : "0" } : {}) } })));
+          ...(bookIntent ? { bookIntent } : {}) } })));
     } catch { messages.push("Some files were already added. Check the transfer list."); }
     let linked = 0;
     let waiting = 0;
@@ -202,24 +189,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
   function picked(event: ChangeEvent<HTMLInputElement>) {
     if (event.currentTarget.files) void add(event.currentTarget.files);
     event.currentTarget.value = "";
-  }
-
-  function chooseContext() {
-    if (!contextAgreed) return;
-    const [scope, target] = chosenScope.split(":") as [ContextScope, string | undefined];
-    pendingContext.current = { scope, target: target || undefined, activity: mapsActivity };
-    closeSources(true);
-    contextPicker.current?.click();
-  }
-
-  async function removeContext(id: string) {
-    try {
-      await libraryMutation({ op: "removeContext", source: id });
-      setRemovingSource(null);
-      setNotice("Context removed. 7book will check affected photo places again.");
-      const response = await fetch(photoPageUrl, { cache: "no-store" });
-      if (response.ok) setPage(await response.json());
-    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not remove this context."); }
   }
 
   async function approve(batch: string, key: string) {
@@ -248,7 +217,7 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
             onClick={() => { if (sourcesOpen) closeSources(); else setSourcesOpen(true); }}>
             <ImagePlus size={18} /> Add photos <ChevronDown size={16} />
           </button>
-          {sourcesOpen && <div id="photo-sources" className={"source-options" + (heading ? " align-end" : "") + (contextOpen ? " context-expanded" : "")}>
+          {sourcesOpen && <div id="photo-sources" className={"source-options" + (heading ? " align-end" : "")}>
             <button type="button" className="quiet" onClick={() => { closeSources(true); picker.current?.click(); }}><Image size={17} /> Photos</button>
             <button type="button" className="quiet" disabled={!canUseFolder}
               onClick={() => { closeSources(true); folder.current?.click(); }}><FolderOpen size={17} /> Folder</button>
@@ -278,11 +247,6 @@ export function BookPhotos({ project, initial, allowReuse = false, credits, allo
             {credits !== undefined && <small>New photos use 1 credit each. <a href="/billing">{credits} available</a></small>}
           </div>}
           <input ref={picker} type="file" aria-label="Choose photos or ZIP" hidden multiple accept={photoAccept + ",.zip,.json,.xmp"} onChange={picked} />
-          {context && <input ref={contextPicker} type="file" aria-label="Choose Takeout context files" hidden multiple accept={photoAccept + "," + contextAccept + ",.xmp"} onChange={(event) => {
-            const consent = pendingContext.current; pendingContext.current = null;
-            if (consent && event.currentTarget.files) void add(event.currentTarget.files, consent);
-            event.currentTarget.value = "";
-          }} />}
           <input ref={(input) => { folder.current = input; input?.setAttribute("webkitdirectory", ""); }}
             type="file" aria-label="Choose a folder of photos" hidden multiple onChange={picked} />
         </div>

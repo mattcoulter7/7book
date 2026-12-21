@@ -11,7 +11,6 @@ import { createProject, addBatchToBook, createBookFromPhotos } from "@7book/doma
 import { approveUploadReview, finishPartialUpload } from "@7book/domain/upload-review";
 import { pool } from "@7book/db";
 import { applyGallerySelection, browseGalleryResults, createGallerySelection, galleryBrowseInput, gallerySnapshotAction, gallerySnapshotInput, gallerySelectionMembership, galleryDayInput, toggleGalleryDays, galleryNarrowInput, narrowGallerySelection } from "@7book/domain/gallery-selection";
-import { removeContextSource } from "@7book/domain/context-source";
 
 const updateLimit = 220_000;
 // Each selected UUID takes 39 bytes in a compact JSON array.
@@ -72,11 +71,10 @@ export async function POST(request: Request) {
       return Response.json({ selected: await gallerySelectionMembership(user.id, data.token, data.project, data.reuse, data.assets) });
     }
     if (typeof input?.op === "string" && input.op.startsWith("snapshot")) return Response.json(await applyGallerySelection(user.id, gallerySnapshotAction.parse(input)));
-    if (size > updateLimit && input?.op !== "attach" && input?.op !== "undoAttach" && input?.op !== "reassess" && input?.op !== "makeBookFromPhotos") {
+    if (size > updateLimit && input?.op !== "attach" && input?.op !== "reassess" && input?.op !== "makeBookFromPhotos") {
       throw new BookError("TOO_LARGE", "This photo update is too large.", 413);
     }
     if (input?.op === "sidecar") return Response.json(await receiveSidecar(user.id, id.parse(input.project), input));
-    if (input?.op === "removeContext") return Response.json(await removeContextSource(user.id, id.parse(input.source)));
     if (input?.op === "finishPartialUpload") return Response.json(await finishPartialUpload(user.id, id.parse(input.batch)));
     if (input?.op === "approveUpload") {
       const data = z.object({ batch: id, project: id, key: z.string().regex(/^[a-f0-9]{64}$/u) }).parse(input);

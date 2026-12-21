@@ -381,13 +381,6 @@ details > summary { width: fit-content; }
 .source-options > button { justify-content: flex-start; padding-inline: 10px; gap: 8px; border-color: transparent; }
 .source-options > button:hover { background: var(--lilac); }
 .source-options > :is(form, p, small) { margin: 0; padding: 8px; }
-.source-options.context-expanded { grid-template-columns: minmax(0, 1fr); width: min(430px, calc(100vw - 42px)); }
-@media (max-width: 560px) { .source-options.context-expanded { position: relative; inset: auto; margin-top: 6px;
-  width: min(340px, calc(100vw - 42px)); max-width: 100%; } }
-.takeout-context-options select { width: 100%; min-width: 0; max-width: 100%; }
-.takeout-context-options .check-line { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
-.takeout-context-options .check-line input { flex: 0 0 auto; margin-top: 4px; }
-.imported-context { overflow-wrap: anywhere; }
 .photo-import-heading { margin-bottom: 8px; }
 .photo-import-heading h1 { margin-bottom: 0; }
 .gallery-filters label { min-width: min(150px, 100%); }
@@ -905,8 +898,6 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .book-workspace .upload-receipt-card > button.coral { width:100%; }
 .book-workspace .upload-receipt-card > p:has(> strong) { margin:0; padding:12px; border-radius:10px; background:#f2ece3; }
 .book-workspace .upload-receipt-card > p > strong { font-size:1.35rem; }
-.book-workspace .imported-context:not([open]) { padding: 4px 0; border: none; background: none; }
-.book-workspace .imported-context > summary { min-height: 44px; display: flex; align-items: center; }
 .book-workspace .photo-gallery { padding: 0; margin: 0; border: 0; background: transparent; gap: 10px; }
 .book-workspace .photo-gallery .gallery-context-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .book-workspace .photo-gallery .gallery-minimal-heading { height:0; min-height:0; padding:0; }

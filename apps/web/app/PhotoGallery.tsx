@@ -104,8 +104,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<{ id: string; count: number; removed_at: string }[] | null>(null);
-  const [undo, setUndo] = useState<{ op: "undoAttach"; project: string; assets: string[]; revision: number }
-    | { op: "undoAttachment" | "undoBookRemoval"; project: string; change: string }
+  const [undo, setUndo] = useState<{ op: "undoAttachment" | "undoBookRemoval"; project: string; change: string }
     | { op: "undoCorrection" | "undoTrash"; change: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const photoButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -490,8 +489,6 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         : await libraryMutation({ op, assets: ids, ...(op === "correct" && project && !reuse ? { project } : {}), ...extras });
       if (op === "attach" && typeof response.change === "string") {
         setUndo({ op: "undoAttachment", project: String(extras.project), change: response.change });
-      } else if (op === "attach" && Array.isArray(response.assets) && response.assets.length && typeof response.revision === "number") {
-        setUndo({ op: "undoAttach", project: String(extras.project), assets: response.assets, revision: response.revision });
       } else if (op === "correct" && typeof response.change === "string") {
         setUndo({ op: "undoCorrection", change: response.change });
       } else if (op === "trash" && typeof response.change === "string") {
@@ -697,11 +694,11 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {!findingResults && (complete ? complete.truncated : matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing {searchPhotos.length.toLocaleString("en-AU")} of {(complete?.total ?? matches?.gallery?.total ?? gallery.total).toLocaleString("en-AU")} photos.
       {(complete ? complete.next : matches?.gallery?.next || !matches && gallery.next) && <button type="button" className="quiet" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Opening photos…" : "Load more photos"}</button>}</p>}
 
-    {notice && <p role="status">{notice} {undo && (undo.op === "undoAttach" || undo.op === "undoAttachment") && <Link href={`/projects/${undo.project}?view=book`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
+    {notice && <p role="status">{notice} {undo?.op === "undoAttachment" && <Link href={`/projects/${undo.project}?view=book`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
         await libraryMutation(undo);
-        setNotice(undo.op === "undoAttach" || undo.op === "undoAttachment" ? "Added photos removed from the book." : undo.op === "undoTrash" ? "Photos restored to your library." : undo.op === "undoBookRemoval" ? "Photos restored to this book."
+        setNotice(undo.op === "undoAttachment" ? "Added photos removed from the book." : undo.op === "undoTrash" ? "Photos restored to your library." : undo.op === "undoBookRemoval" ? "Photos restored to this book."
           : "Previous photo details restored.");
         setUndo(null);
         await Promise.all([refresh(), undo.op === "undoTrash" && removed ? loadRemoved() : null]);

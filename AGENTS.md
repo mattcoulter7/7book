@@ -36,7 +36,7 @@ For cross-screen features, record a short table with one row per entry point. In
 
 ## Latest-only development policy
 
-7book maintains one current product implementation. Product release numbers belong in release history, plans and changelogs. A release changes the application; it does not add another application.
+7book maintains one current product implementation. Product release numbers belong in release history, plans and changelogs. Each release updates the same application.
 
 - Never introduce release-number-based runtime configuration, including switches for upcoming milestones. Never maintain duplicate UX implementations or enrol owners into historical product versions.
 - Replace superseded implementations completely. Remove obsolete code, configuration, tests and active documentation together. Preserve historical release evidence and necessary migration history.
