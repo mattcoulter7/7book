@@ -46,6 +46,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
   const validated = await openPromise(path, options).catch(() => { throw new InvalidPhotoArchive(); });
   let photoCount = 0;
   let takeout = false;
+  let wrappedTakeout = false;
   const catalog: { entry: Entry; name: string; segments: string[] }[] = [];
   const detected = new Set<ContextProduct>();
   try {
@@ -56,7 +57,12 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       for await (const entry of validated.eachEntry()) {
         signal.throwIfAborted();
         const { name, segments } = safePackagePath(entry);
-        takeout ||= isTakeoutPath(name) || Boolean(archiveName && /^takeout[-_]/iu.test(archiveName) && isTakeoutProductPath(name));
+        const wrapped = segments.some((segment) => segment.trim().toLowerCase() === "takeout");
+        wrappedTakeout ||= wrapped;
+        // A user-created ZIP can contain an explicit Takeout folder beside
+        // ordinary photos. Strict root-product filtering still applies to a
+        // named Takeout export or an unwrapped Google Photos product folder.
+        takeout ||= !wrapped && isTakeoutPath(name) || Boolean(archiveName && /^takeout[-_]/iu.test(archiveName) && isTakeoutProductPath(name));
         catalog.push({ entry, name, segments });
         const key = name.replace(/\/$/u, "");
         expanded += entry.uncompressedSize;
@@ -64,7 +70,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
         seen.add(key);
       }
       for (const { entry, name, segments } of catalog) {
-        const { supported, sidecar, context } = supportedEntry(entry, name, segments, takeout, includeContext);
+        const { supported, sidecar, context } = supportedEntry(entry, name, segments, takeout || wrappedTakeout && isTakeoutProductPath(name), includeContext);
         if (context) detected.add(context);
         if (supported && !sidecar && !context) photoCount++;
       }
@@ -82,7 +88,7 @@ export async function scanPhotoArchive(path: string, onFile: (input: {
       signal.throwIfAborted();
       const { name: relative, segments } = safePackagePath(entry);
       const name = segments.at(-1)!;
-      const { sidecar, supported, context } = supportedEntry(entry, relative, segments, takeout, includeContext);
+      const { sidecar, supported, context } = supportedEntry(entry, relative, segments, takeout || wrappedTakeout && isTakeoutProductPath(relative), includeContext);
       if (relative.endsWith("/")) continue;
       if (!supported) {
         skipped++;

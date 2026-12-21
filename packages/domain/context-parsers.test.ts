@@ -34,6 +34,26 @@ test("Takeout paths isolate unrelated images and keep ordinary ZIP photos", () =
   assert.deepEqual(classifyTakeoutEntry("Album/a.jpg", false), { kind: "photo" });
 });
 
+test("mixed ordinary ZIP retains loose photos alongside wrapped Takeout while excluding unrelated products", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "seven-mixed-archive-"));
+  try {
+    const path = join(dir, "mixed.zip");
+    const zip = archiver("zip", { store: true });
+    const done = pipeline(zip, createWriteStream(path));
+    for (const name of ["known.jpg", "repeat.jpg", "Takeout/Google Photos/Europe: Rome/new.jpg", "Takeout/Mail/private.jpg", "Mail/private.jpg"]) {
+      zip.append("synthetic photo bytes", { name });
+    }
+    await zip.finalize(); await done;
+    const ordinary: string[] = [];
+    const mixed = await scanPhotoArchive(path, async entry => { ordinary.push(entry.relative); await entry.digest(); }, AbortSignal.timeout(10_000), undefined, false, "December coastal photos.zip");
+    assert.equal(mixed.photos, 3);
+    assert.deepEqual(ordinary, ["known.jpg", "repeat.jpg", "Takeout/Google Photos/Europe: Rome/new.jpg"]);
+    const wrapped: string[] = [];
+    const exported = await scanPhotoArchive(path, async entry => { wrapped.push(entry.relative); await entry.digest(); }, AbortSignal.timeout(10_000), undefined, false, "takeout-archive.zip");
+    assert.equal(exported.photos, 1);
+    assert.deepEqual(wrapped, ["Takeout/Google Photos/Europe: Rome/new.jpg"]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 test("camera, original Takeout and edited coordinates retain provenance without counting exact copies twice",()=>{
   const sidecar=parseSidecar("photo.jpg.json",JSON.stringify({title:"photo.jpg",geoDataExif:{latitude:-37.8,longitude:145},geoData:{latitude:-37.801,longitude:145.001}}));
   assert.ok("geoDataExif" in sidecar);
