@@ -272,12 +272,13 @@ jobs:
           worker_pid=$!
           node --import tsx evals/v2-1-ingest.ts
           node --import tsx evals/v2-1-browser.ts
+          # Complete new-book context membership with the worker still running.
+          node --import tsx evals/v2-2-export-recovery.ts --prepare
           kill "$worker_pid"
           wait "$worker_pid" || true
           test -s .local/v21-browser-evidence/results.json
           test -s .local/v21-browser-evidence/upload-in-flight.png
           test -s .local/v21-browser-evidence/removal-confirm.png
-          node --import tsx evals/v2-2-export-recovery.ts --prepare
           kill "$image_pid"
           wait "$image_pid" || true
           node --import tsx evals/v2-2-export-recovery.ts --fail
