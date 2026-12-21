@@ -24,8 +24,9 @@ async function main(){
       SELECT owner,id,CASE WHEN name::int<=$2 THEN '2025-02-01'::date ELSE '2025-04-01'::date END,
       CASE WHEN name::int<=$2 THEN '2025-02-01 01:30Z'::timestamptz ELSE '2025-04-01 01:30Z'::timestamptz END,'2025-02-01T12:30:00',sha256::text
       FROM asset WHERE owner=$1`,[owner,matching]);
-    await tx.query(`INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized)
-      SELECT id,2,$2,'{}',$3 FROM asset WHERE owner=$1 AND name::int<=$4`,[owner,raw,normalizeMetadata(raw),matching]);
+    await tx.query(`WITH fixture_assets AS MATERIALIZED (SELECT id,name FROM asset WHERE owner=$1)
+      INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized)
+      SELECT id,2,$2,'{}',$3 FROM fixture_assets WHERE name::int<=$4`,[owner,raw,normalizeMetadata(raw),matching]);
     await tx.query("INSERT INTO context_owner_epoch(owner,revision) VALUES($1,1)",[owner]);
   });
   const {rows:[affected]}=await pool.query<{id:string}>("SELECT id FROM asset WHERE owner=$1 AND name='650'",[owner]);
@@ -63,7 +64,8 @@ async function main(){
   await runContextBackfill(old,receipt);assert.equal(await pending(),matching-512);
   await runContextBackfill(await claim(),receipt);assert.equal(await pending(),0);
   const backfillMs=performance.now()-beforeBackfill;
-  const {rows:[count]}=await pool.query<{n:number}>(`SELECT count(*)::int AS n FROM place_resolution_input i JOIN asset a ON a.id=i.asset
+  const {rows:[count]}=await pool.query<{n:number}>(`WITH fixture_assets AS MATERIALIZED (SELECT id,name FROM asset WHERE owner=$1)
+    SELECT count(*)::int AS n FROM place_resolution_input i JOIN fixture_assets a ON a.id=i.asset
     WHERE i.owner=$1 AND a.name::int<=$2`,[owner,matching]);assert.equal(count.n,matching);
   const {rows:[plan]}=await pool.query<{ "QUERY PLAN":unknown }>(`EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON)
     SELECT asset FROM photo_capture_fact WHERE owner=$1 AND local_day BETWEEN '2025-01-30'::date AND '2025-02-03'::date`,[owner]);
