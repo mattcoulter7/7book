@@ -137,7 +137,7 @@ async function main() {
     const after = await pool.query("SELECT overrides FROM project_asset WHERE project=$1 AND asset=$2", [fixture.project, first]);
     assert.equal(after.rows[0].overrides.placeLabel, "Coastal Coffee");
     const privateReply = await browser.newContext();
-    assert.equal((await privateReply.request.get(workspace(fixture.project) + "?review=1")).status(), 401);
+    assert.equal((await privateReply.request.get(workspace(fixture.project) + "?review=1", { maxRetries: 2 })).status(), 401);
     await privateReply.close();
 
     await page.goto(path + "?view=book");
