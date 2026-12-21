@@ -124,6 +124,7 @@ jobs:
         if: always()
         with:
           name: wave31-browser-evidence
+          include-hidden-files: true
           path: |
             .local/wave31-evidence/
             .local/ux-hardening/evidence/
@@ -262,6 +263,7 @@ jobs:
         if: always()
         with:
           name: v2-place-day-evidence
+          include-hidden-files: true
           path: |
             .local/v2-browser-evidence/
             .local/v21-browser-evidence/
