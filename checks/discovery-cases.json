@@ -1,0 +1,379 @@
+{
+  "about": "Synthetic inputs, unrelated to any real library. The verifier verdicts are inputs. This is a reference for expected decisions only.",
+  "owner": "a",
+  "hiddenPlaces": [
+    "hidden"
+  ],
+  "photos": [
+    {
+      "id": "p1",
+      "owner": "a",
+      "place": "beach",
+      "day": "2017-02-10",
+      "family": "g1",
+      "drafts": [
+        "old",
+        "new"
+      ]
+    },
+    {
+      "id": "p2",
+      "owner": "a",
+      "place": "beach",
+      "day": "2017-02-10",
+      "family": "g2"
+    },
+    {
+      "id": "p3",
+      "owner": "a",
+      "place": "beach",
+      "day": "2019-02-12",
+      "family": "g3"
+    },
+    {
+      "id": "p4",
+      "owner": "a",
+      "place": "beach",
+      "day": "2025-02-10",
+      "family": "g4"
+    },
+    {
+      "id": "p5",
+      "owner": "a",
+      "place": "other-branch",
+      "day": "2017-02-10",
+      "family": "g5"
+    },
+    {
+      "id": "p6",
+      "owner": "a",
+      "place": "lake",
+      "day": "2022-11-03",
+      "family": "g6"
+    },
+    {
+      "id": "p7",
+      "owner": "a",
+      "place": "lake",
+      "day": "2022-11-03",
+      "family": "g7"
+    },
+    {
+      "id": "p8",
+      "owner": "a",
+      "place": "beach",
+      "day": "2022-02-12",
+      "family": "g8"
+    },
+    {
+      "id": "p9",
+      "owner": "a",
+      "place": "beach",
+      "day": "2022-02-12",
+      "family": "g9"
+    },
+    {
+      "id": "p10",
+      "owner": "a",
+      "place": "beach",
+      "day": "2023-02-10",
+      "family": "g10"
+    },
+    {
+      "id": "unplaced",
+      "owner": "a",
+      "place": null,
+      "day": "2025-01-02",
+      "family": "g11"
+    },
+    {
+      "id": "undated",
+      "owner": "a",
+      "place": "beach",
+      "day": null,
+      "family": "g12"
+    },
+    {
+      "id": "suppressed",
+      "owner": "a",
+      "place": "hidden",
+      "day": "2020-04-04",
+      "family": "g13"
+    },
+    {
+      "id": "foreign",
+      "owner": "b",
+      "place": "beach",
+      "day": "2021-10-10",
+      "family": "g14"
+    },
+    {
+      "id": "copied",
+      "owner": "a",
+      "place": "beach",
+      "day": "2025-12-28",
+      "family": "g1",
+      "reject": "copy-with-untrusted-date"
+    },
+    {
+      "id": "local-only",
+      "owner": "a",
+      "place": "beach",
+      "day": "2024-02-02",
+      "family": "g16",
+      "reject": "project-scope"
+    },
+    {
+      "id": "cancelled",
+      "owner": "a",
+      "place": "beach",
+      "day": "2025-11-01",
+      "family": "g17",
+      "reject": "cancelled"
+    },
+    {
+      "id": "restricted",
+      "owner": "a",
+      "place": "private-home",
+      "day": "2018-02-03",
+      "family": "g18",
+      "reject": "private"
+    }
+  ],
+  "history": [
+    {
+      "owner": "a",
+      "snapshot": "panorama",
+      "archived": true,
+      "artifact": null,
+      "jobs": [
+        "done",
+        "done",
+        "failed"
+      ],
+      "frames": [
+        [
+          "p1",
+          "interior",
+          "beach/2017-02-10"
+        ],
+        [
+          "p1",
+          "interior",
+          "beach/2017-02-10"
+        ],
+        [
+          "p3",
+          "cover",
+          null
+        ],
+        [
+          "p4",
+          "directory",
+          null
+        ]
+      ]
+    },
+    {
+      "owner": "a",
+      "snapshot": "legacy",
+      "jobs": [
+        "done"
+      ],
+      "frames": [
+        [
+          "p6",
+          "interior",
+          null
+        ]
+      ]
+    },
+    {
+      "owner": "a",
+      "snapshot": "failed",
+      "jobs": [
+        "failed"
+      ],
+      "frames": [
+        [
+          "p4",
+          "interior",
+          "beach/2025-02-10"
+        ]
+      ]
+    },
+    {
+      "owner": "a",
+      "snapshot": "draft",
+      "jobs": [],
+      "frames": [
+        [
+          "p8",
+          "interior",
+          "beach/2022-02-12"
+        ]
+      ]
+    },
+    {
+      "owner": "b",
+      "snapshot": "elsewhere",
+      "jobs": [
+        "done"
+      ],
+      "frames": [
+        [
+          "foreign",
+          "interior",
+          "beach/2021-10-10"
+        ]
+      ]
+    }
+  ],
+  "expected": {
+    "eligibleVisitCount": 7,
+    "occurrences": [
+      "legacy/p6/interior",
+      "panorama/p1/interior",
+      "panorama/p3/cover"
+    ],
+    "covered": [
+      "beach/2017-02-10"
+    ],
+    "unknown": [
+      "lake/2022-11-03"
+    ],
+    "unusedInCovered": [
+      "p2"
+    ],
+    "claims": [
+      "beach/2022-02-12",
+      "beach/2023-02-10",
+      "beach/2025-02-10",
+      "other-branch/2017-02-10"
+    ],
+    "recurringPlaces": [
+      "beach"
+    ],
+    "slate": [
+      "paired",
+      "spring"
+    ],
+    "fallback": [
+      "chronology",
+      "spring"
+    ]
+  },
+  "pairDefaults": {
+    "a": "p1",
+    "b": "p4",
+    "geometry": true,
+    "crop": true,
+    "printable": true,
+    "dated": true,
+    "leftSide": "left",
+    "rightSide": "right",
+    "pageA": 2,
+    "pageB": 3
+  },
+  "pairs": [
+    {
+      "case": "supported",
+      "expect": true
+    },
+    {
+      "case": "different branch",
+      "a": "p5",
+      "expect": false
+    },
+    {
+      "case": "copied EXIF",
+      "b": "copied",
+      "expect": false
+    },
+    {
+      "case": "same day",
+      "b": "p2",
+      "expect": false
+    },
+    {
+      "case": "short gap",
+      "a": "p8",
+      "b": "p10",
+      "expect": false
+    },
+    {
+      "case": "weaker geometry",
+      "geometry": false,
+      "expect": false
+    },
+    {
+      "case": "crop removes support",
+      "crop": false,
+      "expect": false
+    },
+    {
+      "case": "weak print",
+      "printable": false,
+      "expect": false
+    },
+    {
+      "case": "dates not printed",
+      "dated": false,
+      "expect": false
+    },
+    {
+      "case": "separated pages",
+      "pageB": 5,
+      "expect": false
+    },
+    {
+      "case": "turn the page",
+      "leftSide": "right",
+      "rightSide": "left",
+      "expect": false
+    },
+    {
+      "case": "hidden place",
+      "b": "suppressed",
+      "expect": false
+    },
+    {
+      "case": "foreign",
+      "b": "foreign",
+      "expect": false
+    },
+    {
+      "case": "reversed",
+      "a": "p4",
+      "b": "p1",
+      "expect": false
+    }
+  ],
+  "candidates": [
+    {
+      "key": "paired",
+      "story": "beach",
+      "base": 0.89
+    },
+    {
+      "key": "chronology",
+      "story": "beach",
+      "base": 0.86
+    },
+    {
+      "key": "spring",
+      "story": "spring",
+      "base": 0.81
+    },
+    {
+      "key": "annual",
+      "story": "annual",
+      "base": 0.79
+    }
+  ],
+  "overlapByStory": {
+    "beach/spring": 0.1,
+    "annual/beach": 0.55,
+    "annual/spring": 0.2
+  }
+}
