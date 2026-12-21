@@ -7,7 +7,7 @@ import { isPhotoArchive, maxArchiveBytes, uploadLifetimeMs } from "@7book/contra
 import { pool, transaction, type Tx } from "@7book/db";
 import { checksum, storagePath } from "@7book/storage";
 import { activateContextFiles, validateContextConsent, type ContextFile } from "./context-source";
-import { contextEnabled, contextHash } from "./context-types";
+import { contextHash } from "./context-types";
 import { parseContextFile } from "./context-parsers";
 import { InvalidPhotoArchive, scanPhotoArchive } from "./photo-archive";
 import { finishIngestionTask, lockIngestionTask, releaseIngestionTask, type IngestionTask } from "./task-state";
@@ -15,7 +15,6 @@ import { runContextBackfill, runContextMembership } from "./context-backfill";
 import { libraryImport } from "./account-gallery";
 import { registerPhotoUpload } from "./photo-ingestion";
 
-export const accountContextEnabled = () => contextEnabled() && process.env.SEVEN_V23_CONTEXT !== "0";
 const staging = "uploads"; // The existing resumable upload store, without a photo upload session.
 const maxParts = 256;
 const maxObservations = 200_000;
@@ -36,7 +35,7 @@ type ReceiptState = { id: string; origin_project: string | null; expected_files:
   result: { sources: { product: string; records: number; skipped: number; duplicate: boolean; sourceId?: string }[] } | null; created_at: Date };
 
 async function requireAvailable(tx: Tx, owner: string, project: string | null = null) {
-  if (!accountContextEnabled() || (await tx.query("SELECT 1 FROM service_setting WHERE key='v23_context_grants_disabled' AND value='true'::jsonb")).rowCount)
+  if ((await tx.query("SELECT 1 FROM service_setting WHERE key='context_grants_disabled' AND value='true'::jsonb")).rowCount)
     throw new BookError("CONTEXT_UNAVAILABLE", "Adding place details is temporarily unavailable.", 409);
   await validateContextConsent(tx, owner, project, null, { scope: "library", activity: false });
 }
@@ -45,7 +44,7 @@ export async function beginContextReceipt(owner: string, input: z.infer<typeof b
   return transaction(async (tx) => {
     await requireAvailable(tx, owner, input.project ?? null);
     await tx.query(`INSERT INTO context_import_receipt(id,owner,origin_project,expected_files,allow_photos,book_intent) VALUES($1,$2,$3,$4,$5,$6)
-      ON CONFLICT(id) DO NOTHING`, [input.request, owner, input.project ?? null, input.files,Boolean(input.mixed),input.intent??null]);
+      ON CONFLICT DO NOTHING`, [input.request, owner, input.project ?? null, input.files,Boolean(input.mixed),input.intent??null]);
     const { rows: [existing] } = await tx.query<Pick<ReceiptState,"expected_files"|"origin_project"|"allow_photos"|"book_intent">>(
       "SELECT expected_files,origin_project,allow_photos,book_intent FROM context_import_receipt WHERE owner=$1 AND id=$2", [owner,input.request]);
     if (!existing || existing.expected_files !== input.files || existing.origin_project !== (input.project ?? null)||existing.allow_photos!==Boolean(input.mixed)||existing.book_intent!==(input.intent??null)) throw new BookError("CONTEXT_CHANGED", "Choose files again.", 409);
@@ -271,7 +270,7 @@ async function activateReceipt(task:IngestionTask,receipt:string){
     if(!record?.consent){await finishIngestionTask(tx,task);return}
     const consent=record.consent;
     // A rollback can pause new grants without reviving or modifying consent.
-    if(!accountContextEnabled()||(await tx.query("SELECT 1 FROM service_setting WHERE key='v23_context_grants_disabled' AND value='true'::jsonb")).rowCount){
+    if((await tx.query("SELECT 1 FROM service_setting WHERE key='context_grants_disabled' AND value='true'::jsonb")).rowCount){
       await tx.query("UPDATE processing_task SET state='pending',lease_token=NULL,lease_until=NULL,available_at=now()+interval '2 minutes',dispatched_at=NULL WHERE id=$1",[task.id]);return;
     }
     const project=consent.scope==='book'?record.origin_project:null;

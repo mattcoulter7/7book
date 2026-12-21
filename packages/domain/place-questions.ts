@@ -18,7 +18,7 @@ export async function readPlaceQuestions(owner: string, project: string, db: Pic
       WHERE NOT EXISTS(SELECT 1 FROM book_place_resolution_candidate local WHERE local.project=$2 AND local.asset=lib.asset)) c
     JOIN place_resolution_window w ON w.id=c.window_id
     JOIN project_asset pa ON pa.asset=c.asset AND pa.project=$2 AND pa.owner=$1 AND pa.included
-    JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.pipeline_version=2 AND p.archived_at IS NULL
+    JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.historical_archive=false AND p.archived_at IS NULL
     JOIN asset a ON a.id=c.asset AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
     LEFT JOIN photo_capture_fact f ON f.asset=c.asset
     LEFT JOIN photo_place_decision b ON b.asset=c.asset AND b.project=$2
@@ -51,7 +51,7 @@ export async function readPlaceQuestions(owner: string, project: string, db: Pic
 /** Suggest at most one settled, potentially missing visit in the current proof. */
 export async function readProofOpportunity(owner: string, project: string, db: Pick<Tx, "query"> = pool) {
   const { rows: [book] } = await db.query<{ proof_opportunity_dismissed: string | null }>(`SELECT proof_opportunity_dismissed FROM project
-    WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft`, [project, owner]);
+    WHERE id=$1 AND owner=$2 AND historical_archive=false AND archived_at IS NULL AND NOT conversion_draft`, [project, owner]);
   if (!book) return null;
   const { rows: evidence } = await db.query<{ asset: string; fingerprint: string; settled: boolean }>(`SELECT c.asset,c.fingerprint,w.completed_version=w.requested_version AS settled
     FROM (SELECT owner,asset,window_id,fingerprint FROM book_place_resolution_candidate WHERE project=$2
@@ -79,7 +79,7 @@ export const groupPlaceAction = z.object({ group: z.string().regex(/^[a-f0-9]{64
 export async function decidePlaceGroup(owner: string, project: string, action: z.infer<typeof groupPlaceAction>) {
   return transaction(async (tx) => {
     const { rows: [book] } = await tx.query<{ revision: number }>(`SELECT revision FROM project WHERE id=$1 AND owner=$2
-      AND pipeline_version=2 AND archived_at IS NULL FOR UPDATE`, [project, owner]);
+      AND historical_archive=false AND archived_at IS NULL FOR UPDATE`, [project, owner]);
     if (!book) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const { rows: [prior] } = await tx.query<{ result: unknown; same: boolean }>(
       "SELECT result,result->'request'=$3::jsonb AS same FROM idempotency WHERE owner=$1 AND scope='place-group' AND key=$2", [owner, action.request, JSON.stringify(action)]);

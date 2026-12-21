@@ -20,8 +20,6 @@ async function main() {
   const started = performance.now();
   await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'fixture',$1::uuid::text,'Scale fixture',true)", [owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
     await tx.query("INSERT INTO project(id,owner,title,library_import) VALUES ($1,$2,'Fixture library',true)", [library, owner]);
     await tx.query("INSERT INTO import_batch(id,project,owner,client_key,closed_at) VALUES ($1,$3,$4,'noisy',now()),($2,$3,$4,'large',now())", [batch, large, library, owner]);
     await tx.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state)
@@ -63,7 +61,7 @@ async function main() {
       WHERE owner=$1 AND kind='resolve_places' AND state='pending' ORDER BY id LIMIT 1) RETURNING *`, [owner]);
     if (!task) break;
     assert.ok(++runs <= 30, "The dirty windows should converge");
-    await runPlaceResolution(task, new AbortController().signal, { providers: [personalPlaceProvider], shadow: false, rules: new Set(), calendar: [] });
+    await runPlaceResolution(task, new AbortController().signal, { providers: [personalPlaceProvider], shadow: false, rules: new Set() });
   }
   const { rows: [metrics] } = await pool.query<{ assets: number; calls: number; assignments: number }>(`SELECT coalesce(sum(r.asset_count),0)::int AS assets,
     coalesce(sum(r.provider_calls),0)::int AS calls,coalesce(sum(r.assignment_count),0)::int AS assignments

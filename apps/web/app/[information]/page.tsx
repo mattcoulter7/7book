@@ -4,7 +4,6 @@ import { pool } from "@7book/db";
 import { hosted, originalPhotoLimit } from "@7book/domain/credits";
 import { PublicFooter } from "../PublicFooter";
 import { HowItWorks } from "../HowItWorks";
-import { contextEnabled } from "@7book/domain/context-types";
 
 async function ServiceStatus() {
   let available = false;
@@ -31,7 +30,7 @@ export default async function Information({ params }: { params: Promise<{ inform
     "how-it-works": { title: "How it works", body: <HowItWorks /> },
     help: { title: "Help", body: <>
       <h2>Adding photos</h2><p>Choose individual photos, a folder or a ZIP from your book. If a transfer is interrupted, reselect the original files in the same browser to resume.</p>
-      {contextEnabled()&&<><h2>Google Takeout and place details</h2><p>From All photos, choose Google Takeout for a ZIP with photos or Add place details for exported Calendar, Timeline, reservations and saved places. Choose which details 7book may use. You can allow them across your library, including photos you add later, or keep a grant within an eligible book.</p>
+      {<><h2>Google Takeout and place details</h2><p>From All photos, choose Google Takeout for a ZIP with photos or Add place details for exported Calendar, Timeline, reservations and saved places. Choose which details 7book may use. You can allow them across your library, including photos you add later, or keep a grant within an eligible book.</p>
         <p>Place details use 0 credits. New photos have their usual processing estimate. See changes and receipts in Reports. Add a newer export, or remove a grant in <Link href="/place-details?return=%2Fprivacy">Your place details</Link>. Your explicit place choices and previous print files stay saved.</p></>}
       <h2>Apple Photos and iCloud</h2><p>On iPhone or iPad, select Photo Library in the device picker. On Mac, export selected originals from Photos and choose that folder.
         On Windows, choose downloaded originals from iCloud Photos.</p>

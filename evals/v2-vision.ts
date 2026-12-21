@@ -20,7 +20,7 @@ async function main() {
       VALUES($1,'resolve_places',$2::uuid::text,jsonb_build_object('window',$2::uuid),'running',gen_random_uuid(),now()+interval '5 minutes') RETURNING *`, [owner, window.id]);
     return task;
   });
-  process.env.SEVEN_V2_SELECTIVE_VISION = "1";
+  process.env.PLACE_SELECTIVE_VISION = "1";
   process.env.LITELLM_URL = "http://vision-fixture.test";
   process.env.LITELLM_KEY = "fixture-no-live-calls";
   const original = globalThis.fetch;
@@ -40,11 +40,11 @@ async function main() {
   };
   try {
     const resolve = () => selectivePlaceVision(owner, asset, [candidate, privatePlace], task, new AbortController().signal);
-    await pool.query(`INSERT INTO service_setting(key,value) VALUES('v2_vision_owners',jsonb_build_object($1::text,false))
+    await pool.query(`INSERT INTO service_setting(key,value) VALUES('place_vision_consented_owners',jsonb_build_object($1::text,false))
       ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
     assert.equal(await resolve(), null);
     assert.equal(calls, 0);
-    await pool.query("UPDATE service_setting SET value=value||jsonb_build_object($1::text,true) WHERE key='v2_vision_owners'", [owner]);
+    await pool.query("UPDATE service_setting SET value=value||jsonb_build_object($1::text,true) WHERE key='place_vision_consented_owners'", [owner]);
     await assert.rejects(resolve());
     const result = await resolve();
     assert.equal(result?.candidate, candidate.id);
@@ -52,12 +52,12 @@ async function main() {
     assert.equal(result?.calls, 1);
     assert.equal((await resolve())?.calls, 0);
     assert.equal(calls, 3);
-    await pool.query("UPDATE service_setting SET value=value-$1::text WHERE key='v2_vision_owners'", [owner]);
+    await pool.query("UPDATE service_setting SET value=value-$1::text WHERE key='place_vision_consented_owners'", [owner]);
     assert.equal(await resolve(), null);
     assert.equal(calls, 3);
   } finally {
     globalThis.fetch = original;
-    await pool.query("UPDATE service_setting SET value=value-$1::text WHERE key='v2_vision_owners'", [owner]);
+    await pool.query("UPDATE service_setting SET value=value-$1::text WHERE key='place_vision_consented_owners'", [owner]);
     await pool.query("UPDATE processing_task SET state='canceled',lease_token=NULL,lease_until=NULL WHERE id=$1", [task.id]);
   }
   console.log("Selective vision consent, separated transcription, private candidate exclusion, transient retry and cached replay passed against deterministic HTTP fixture.");

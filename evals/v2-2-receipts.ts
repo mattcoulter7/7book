@@ -11,7 +11,7 @@ async function main() {
   const owner = randomUUID(), request = randomUUID(), clientKey = randomUUID();
   await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v22-receipt',$1::uuid::text,'Receipt fixture',true)", [owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
+
   });
   await saveAssessmentPrice(owner, { currency: "AUD", inputRate: 0.5, outputRate: 1.5 });
   const library = await libraryImport(owner);

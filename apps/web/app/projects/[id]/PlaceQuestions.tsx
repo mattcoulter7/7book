@@ -73,7 +73,7 @@ export function PlaceQuestions({ project, groups, proofKey }: { project: string;
         <button type="button" className="quiet" disabled={busy || excluded.length === question.assets.length} aria-expanded={choose} onClick={() => setChoose(!choose)}>Choose another</button>
         <button type="button" className="quiet" disabled={busy || excluded.length === question.assets.length} onClick={() => void decide("skip")}>Skip</button>
       </div>
-      {choose && <PlacePicker canonical focusSearch save={(value) => void decide("choose", undefined, { label: value.placeLabel || null,
+      {choose && <PlacePicker focusSearch save={(value) => void decide("choose", undefined, { label: value.placeLabel || null,
         googlePlaceId: value.googlePlaceId ?? undefined, point: value.latitude != null && value.longitude != null
           ? { latitude: value.latitude, longitude: value.longitude } : null }, value.canonicalPlaceId)} />}
       {choose && question.options.map((option) => <button key={option.id} type="button" className="quiet" disabled={busy}
@@ -89,6 +89,6 @@ export function PlaceQuestions({ project, groups, proofKey }: { project: string;
       finally { setBusy(false); }
     }}>Undo</button>}</p>}
     {error && <p role="alert">{error}</p>}
-    {viewer && <PhotoLightbox project={project} asset={viewer} label="Reference photo" close={() => setViewer(undefined)} returnFocus={opener.current} reviewing />}
+    {viewer && <PhotoLightbox project={project} asset={viewer} label="Reference photo" close={() => setViewer(undefined)} returnFocus={opener.current} />}
   </section>;
 }

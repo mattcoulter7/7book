@@ -9,7 +9,7 @@ import {readPlaceDirectory} from "@7book/domain/personal-places";
 
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_e2e");
-  const existing=JSON.parse(await readFile(`${process.env.SEVEN_V22_EVIDENCE??".local/v22-ingestion-evidence"}/fixture.json`,"utf8"));
+  const existing=JSON.parse(await readFile(`${process.env.BOOK_INGESTION_EVIDENCE??".local/v22-ingestion-evidence"}/fixture.json`,"utf8"));
   const knownPlace=(await readPlaceDirectory(existing.owner)).find(place=>place.visits?.some(visit=>visit.project===existing.project));
   assert.ok(knownPlace);
   const emptyAccounts=[{owner:randomUUID(),token:randomUUID()},{owner:randomUUID(),token:randomUUID()}],ownerToken=randomUUID();
@@ -17,7 +17,6 @@ async function main(){
     for(const {owner} of emptyAccounts){
       await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-surface',$1::uuid::text,'Empty fixture',true)",[owner]);
       await tx.query('INSERT INTO "user" VALUES($1,$2,$3,true,null,now(),now())',[owner,"Empty fixture",owner+"@example.test"]);
-      await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
     }
     for(const {owner,token} of [...emptyAccounts,{owner:existing.owner,token:ownerToken}])await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'2 hours\',now(),now())',[randomUUID(),token,owner]);
   });

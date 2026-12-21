@@ -1,13 +1,13 @@
 import type { GalleryPhoto } from "@7book/domain/account-gallery";
 
-export function galleryPhotoMatches(photo: GalleryPhoto, filter: string, day: string, membership: string, v2: boolean, onPage = false) {
+export function galleryPhotoMatches(photo: GalleryPhoto, filter: string, day: string, membership: string, onPage = false) {
   return (!day || photo.day === day) && (!membership || photo.projects.includes(membership)) && (
     filter === "all" || filter === "unpicked" && !photo.keeper || filter === "review" && (photo.needsDate || photo.needsPlace || photo.conflict) ||
-    filter === "missing-date" && photo.needsDate || filter === "missing-place" && (v2 ? photo.state === "ready" && photo.needsPlace : photo.missingPlaceName ?? photo.needsPlace) ||
+    filter === "missing-date" && photo.needsDate || filter === "missing-place" && (photo.state === "ready" && photo.needsPlace) ||
     filter === "on-page" && onPage || filter === "not-on-page" && !onPage || filter === "unplaced" && photo.state === "ready" && (photo.needsDate || photo.needsPlace) ||
     filter === "missing-coordinates" && (photo.missingCoordinates ?? photo.needsPlace) || filter === "assessed" && photo.score != null || filter === "unassessed" && photo.score == null ||
     filter === "picked" && photo.keeper || filter === "in-book" && photo.projects.length > 0 || filter === "outside-books" && photo.projects.length === 0 ||
-    filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state)) || filter === "standouts" && (photo.score ?? 0) >= 80);
+    filter === "processing" && photo.steps.some((step) => ["running", "pending", "retrying", "blocked"].includes(step.state)) || (filter === "standouts" || filter === "unpicked-standouts" && !photo.keeper) && (photo.score ?? 0) >= 80);
 }
 
 export function compareGalleryPhotos(a: GalleryPhoto, b: GalleryPhoto, sort: string, chronological = false) {

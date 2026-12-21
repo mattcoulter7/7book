@@ -11,19 +11,18 @@ import { estimateBookPdf, pdfMegabyte } from "../../packages/book/pdf-size";
 import { bookFormats, bookSize, isBookSize, type BookSize } from "../../packages/book/formats";
 import { fontHashes } from "../../packages/book/fonts";
 import { mapRegions } from "../../packages/book/map-source";
-import type { AssetGeometry, Story } from "../../packages/book/types";
+import type { AssetGeometry, Story, Scene } from "../../packages/book/types";
 import { bookOccurrences } from "../../packages/book/occurrences";
 import { lockProject, setBookPickTarget, touchBook, refreshPlaceDayPicks } from "./memories";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { addBookMapArtwork } from "./book-map-artwork";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
-import { v22UxEnabled } from "./ux-version";
 import { effectivePhotoPlacement, placeDayKey, auditPlaceDayMemories } from "./place-day";
 import { contextPublicationPending } from "./context-backfill";
 import { lockOwnerContext } from "./context-epoch";
 
-type Book = { id: string; owner: string; title: string; revision: number; pipeline_version: number; conversion_draft: boolean; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
+type Book = { id: string; owner: string; title: string; revision: number; conversion_draft: boolean; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
   photo_fit: "fill" | "fit"; pick_count: number; size: BookSize;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number; audience: string[] };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null; pinned: boolean };
@@ -54,18 +53,18 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
 }
 
 async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,pipeline_version,conversion_draft,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb
-    FROM project p WHERE id=$1 AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,conversion_draft,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb
+    FROM project p WHERE id=$1 AND NOT historical_archive AND NOT conversion_draft AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
   if (!book) return null;
   book.size = bookSize(book.size);
-  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "chapter" | "note">
-    & { chapter_confirmed: boolean; title_manual: boolean; revision: number; included: boolean; place_source: string | null; photo_count:number }>(`SELECT
+  const { rows: memories } = await tx.query<MemoryPosition & Pick<Story, "title" | "accent" | "hero" | "note">
+    & { title_manual: boolean; revision: number; included: boolean; place_source: string | null; photo_count:number }>(`SELECT
     m.id,m.title,m.title_manual,m.revision,m.included,location,accent,hero,start_date::text,end_date::text,date_confirmed,position,m.latitude,m.longitude,location_confirmed,
-    trip,t.title AS chapter,t.title_confirmed AS chapter_confirmed,m.place_regions,m.google_place_id,m.place_identity,m.place_id,canonical.source AS place_source,CASE WHEN m.note_printable THEN m.context_note END AS note,
+    m.place_regions,m.google_place_id,m.place_identity,m.place_id,canonical.source AS place_source,CASE WHEN m.note_printable THEN m.context_note END AS note,
     (SELECT count(*)::int FROM visible_memory_asset ma WHERE ma.memory=m.id) AS photo_count
-    FROM memory m LEFT JOIN memory_trip t ON t.id=m.trip LEFT JOIN place canonical ON canonical.id=m.place_id WHERE m.project=$1
+    FROM memory m LEFT JOIN place canonical ON canonical.id=m.place_id WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
   const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,s.pinned,
@@ -85,11 +84,11 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
       embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const published = ordered.filter(({ memory }) => memory.included);
-  const stories = published.map(({ memory, day, end, location, place, places, tripName, destinations, googlePlaceId }) => ({
+  const stories = published.map(({ memory, day, end, location, place, places, destinations, googlePlaceId }) => ({
     id: memory.id, title: (memory.title_manual ? memory.title : location || rememberedName(memory.title)) || day || "Undated memory",
     captionTitle: memory.title_manual ? memory.title : !location ? rememberedName(memory.title) : undefined,
     description: "", note: memory.note,
-    chapter: memory.chapter_confirmed ? memory.chapter : tripName,
+    chapter: null,
     accent: memory.accent, hero: memory.hero, location,
     dates: day && end && day !== end ? day + " – " + end : day ?? "",
     placeAttribution: memory.place_source === "osm" ? "© OpenStreetMap contributors" : memory.place_source === "overture" ? "Overture Maps Foundation"
@@ -126,7 +125,7 @@ export async function readBookSizePreview(viewer:string,project:string,size:Book
   return transaction(async tx=>{
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data=await loadBook(tx,viewer,project,editor?"edit":null);
-    if(!data||data.book.pipeline_version!==2||data.book.conversion_draft)throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
+    if(!data||data.book.conversion_draft)throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
     if(data.book.revision!==expectedRevision)throw new BookError("PREVIEW_CHANGED","The book changed. Open the current size preview.",409);
     const cover=data.book.cover_asset&&!data.invalidCover?data.cover:data.book.include_cover?suggestCover(data.coverPhotos,data.stories.map(story=>story.hero),size):undefined;
     const scene=await sceneForBook({...data,book:{...data.book,size},cover},false);
@@ -160,26 +159,39 @@ export type ExportRecord = { id: string; state: string; issue: string | null; cr
 export async function readSharedBook(viewer: string, project: string) {
   const result = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const {rows:[historical]}=await tx.query<{title:string;revision:number;size:BookSize;prior_scene:Scene|null}>(`SELECT p.title,p.revision,p.size,h.prior_scene
+      FROM project_history h JOIN project p ON p.id=h.project JOIN app_profile owner ON owner.id=p.owner AND owner.enabled
+      JOIN project_share share ON share.project=p.id AND share.viewer=$2
+      WHERE p.id=$1 AND p.archived_at IS NULL AND h.review_required`,[project,viewer]);
+    if(historical){
+      // Previously approved output may only be shown while all visible frames are still authorized.
+      const assets=[...new Set(historical.prior_scene?.pages.flatMap(page=>page.frames.map(frame=>frame.asset))??[])];
+      const valid=!assets.length || Boolean((await tx.query(`SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM unnest($2::uuid[]) AS requested(id)
+        WHERE NOT EXISTS(SELECT 1 FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.deleted_at IS NULL
+          WHERE pa.project=$1 AND pa.included AND pa.asset=requested.id))`,[project,assets])).rowCount);
+      const format=bookSize(historical.size), dimensions=bookFormats[format];
+      const scene:Scene=historical.prior_scene&&valid?historical.prior_scene:{revision:historical.revision,title:historical.title,style:"7book",width:dimensions.width,height:dimensions.height,pages:[],format};
+      return {scene,visits:[],migrationReviewRequired:true};
+    }
     const data = await loadBook(tx, viewer, project, "view");
     if (!data) return null;
     const scene = await sceneForBook(data, false);
     const printed = new Set(scene.pages.filter((page) => page.memory && page.frames.length).map((page) => page.memory));
-    return { scene, visits: data.visits.filter((visit) => printed.has(visit.id)), pipelineVersion: data.book.pipeline_version,
-      modern: data.book.pipeline_version === 2 && v22UxEnabled(data.book.owner) };
+    return { scene, visits: data.visits.filter((visit) => printed.has(visit.id)), migrationReviewRequired:false };
   });
-  return result ? { ...result, scene: await addBookMapArtwork(project, result.scene) } : null;
+  return result && !result.migrationReviewRequired ? { ...result, scene: await addBookMapArtwork(project, result.scene) } : result;
 }
 
 export async function readBook(owner: string, project: string, coverOnly = false, editor = false) {
   if (!editor && !coverOnly) await transaction(async (tx) => {
     const { rows } = await tx.query<{ id: string }>(`SELECT m.id FROM memory m JOIN project p ON p.id=m.project
-      WHERE p.id=$1 AND p.owner=$2 AND p.pipeline_version=2 AND p.archived_at IS NULL AND m.included AND m.automatic_picks
+      WHERE p.id=$1 AND p.owner=$2 AND NOT p.historical_archive AND p.archived_at IS NULL AND NOT p.conversion_draft AND m.included AND m.automatic_picks
       AND EXISTS(SELECT 1 FROM memory_asset ma JOIN asset a ON a.id=ma.asset JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset
         WHERE ma.memory=m.id AND NOT ma.excluded AND a.state='ready' AND NOT a.original_missing AND a.deleted_at IS NULL AND pa.included)
       AND NOT EXISTS(SELECT 1 FROM selection_item s JOIN asset a ON a.id=s.asset WHERE s.memory=m.id AND a.state='ready'
         AND NOT a.original_missing AND a.deleted_at IS NULL) ORDER BY m.id`, [project, owner]);
     if (!rows.length) return;
-    const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+    const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND NOT historical_archive AND NOT conversion_draft AND archived_at IS NULL FOR UPDATE", [project, owner]);
     if (!locked.rowCount) return;
     for (const { id } of rows) {
       const current = await tx.query("SELECT 1 FROM memory WHERE id=$1 AND automatic_picks AND included FOR UPDATE", [id]);
@@ -226,21 +238,19 @@ export async function readReviewWarnings(owner: string, project: string) {
 async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loadBook>>>, cachedArtwork = false) {
   const { book, stories, invalidCover, photos } = data;
   const { rows: [pending] } = await tx.query<{ unresolved: number; preparing: number; transferring: number }>(`SELECT
-    count(*) FILTER (WHERE a.state='ready' AND ma.asset IS NULL AND ($2 OR a.processing_canceled_at IS NULL))::int AS unresolved,
+    count(*) FILTER (WHERE a.state='ready' AND ma.asset IS NULL)::int AS unresolved,
     count(*) FILTER (WHERE a.state='queued')::int AS preparing,
-    (SELECT count(*)::int FROM upload_session u WHERE (u.project=$1 OR $2 AND EXISTS(SELECT 1 FROM project_source_batch b WHERE b.project=$1 AND b.batch=u.batch))
+    (SELECT count(*)::int FROM upload_session u WHERE (u.project=$1 OR EXISTS(SELECT 1 FROM project_source_batch b WHERE b.project=$1 AND b.batch=u.batch))
       AND u.state='transferring' AND u.created_at>now()-interval '7 days') AS transferring
     FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset
-    WHERE pa.project=$1 AND pa.included`, [book.id, book.pipeline_version === 2]);
+    WHERE pa.project=$1 AND pa.included`, [book.id]);
   const issues: string[] = [];
   if (!stories.length) issues.push("This book has no included memories.");
   for (const story of stories) {
     if (!story.photos.length) issues.push(`“${story.title}” has no selected photos.`);
   }
-  if (pending.transferring) issues.push(book.pipeline_version === 2 ? "Finish or cancel the active photo transfers before exporting."
-    : `${pending.transferring} unfinished ${pending.transferring === 1 ? "transfer" : "transfers"} will be left out.`);
-  if (pending.unresolved && book.pipeline_version === 1) issues.push(`Still awaiting a memory · ${pending.unresolved} ${pending.unresolved === 1 ? "photo" : "photos"}`);
+  if (pending.transferring) issues.push("Finish or cancel the active photo transfers before exporting.");
   if (pending.preparing) issues.push(`Still being prepared · ${pending.preparing} ${pending.preparing === 1 ? "photo" : "photos"}`);
   if (book.map && !stories.some((story) => story.coordinates || story.places.length)) issues.push("The memory map has no locations.");
   if (invalidCover) issues.push("The saved cover photo is unavailable. This preview uses the automatic cover.");
@@ -253,7 +263,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
   }
   if (cachedArtwork) scene = await addBookMapArtwork(book.id, scene, false, tx);
   let coverageBlocked = false;
-  if (book.pipeline_version === 2) {
+  {
     coverageBlocked = Boolean(pending.transferring) || !scene.pages.some((page) => page.memory && page.frames.length);
     if (await contextPublicationPending(tx, book.owner, book.id)) {
       issues.push("Updating places. You can download the refreshed book when its places are up to date.");
@@ -292,7 +302,7 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
     }
   }
   return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene),
-    omissions: book.pipeline_version === 2 ? pending.unresolved : 0, blocked: scene.pages.length === 0 || coverageBlocked,
+    omissions: pending.unresolved, blocked: scene.pages.length === 0 || coverageBlocked,
     manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
 
@@ -300,7 +310,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
   return transaction(async (tx) => {
     if (data.op === "export") await lockOwnerContext(tx,owner);
     const current = await lockProject(tx, owner, project, data.op !== "export" && data.op !== "retryExport");
-    if (data.op === "export" && current.pipeline_version === 2) {
+    if (data.op === "export") {
       const scope = `book:export:${project}`;
       const { rows: [alias] } = await tx.query<{ result: { job: string; revision: number; previewHash: string } }>(
         "SELECT result FROM idempotency WHERE owner=$1 AND scope=$2 AND key=$3", [owner, scope, data.request]);
@@ -367,7 +377,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       return;
     }
     const content = (await loadBook(tx, current.owner, project))!;
-    if (content.book.conversion_draft && data.op === "export") throw new BookError("CONVERSION_REVIEW", "Review and activate this conversion before exporting.", 409);
+    if (data.op === "export" && (content.book.conversion_draft || (await tx.query("SELECT 1 FROM project_history WHERE project=$1 AND review_required",[project])).rowCount)) throw new BookError("CONVERSION_REVIEW", "Review your updated book before exporting.", 409);
     if (data.op === "cover") {
       if (data.asset && !content.coverPhotos.some((photo) => photo.id === data.asset)) {
         throw new BookError("INVALID_COVER", "Choose a photo from the available cover photos.");
@@ -380,7 +390,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     if (existing.rows[0]) return existing.rows[0].id;
     if ((content.cover?.id ?? null) !== data.expectedCover) throw new BookError("COVER_CHANGED", "The cover changed. Review the refreshed cover first.", 409);
     const { issues, warnings, manual, scene, blocked, previewHash } = await checkBook(tx, content, true);
-    if ((current.pipeline_version === 2 || data.expectedPreview) && data.expectedPreview !== previewHash) throw new BookError("PREVIEW_CHANGED", "The book preview changed. Review the refreshed pages before exporting.", 409);
+    if (data.expectedPreview !== previewHash) throw new BookError("PREVIEW_CHANGED", "The book preview changed. Review the refreshed pages before exporting.", 409);
     if (blocked) throw new BookError("EXPORT_PREFLIGHT", issues[0] ?? "Include at least one page to export.", 409);
     if ((manual || issues.length) && !data.manualReview) throw new BookError("EXPORT_REVIEW", "Confirm your review of the current preview first.", 409);
     if (warnings.length && !data.acceptResolution) throw new BookError("EXPORT_RESOLUTION", "Review the print-resolution warnings first.", 409);
@@ -392,7 +402,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       pdfLimitBytes: content.book.pdf_limit_mb ? content.book.pdf_limit_mb * pdfMegabyte : null,
       photoTransforms: Object.fromEntries(transforms.map(({ id, visual_transform }) => [id, visual_transform])) };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");
-    if (current.pipeline_version === 2) {
+    {
       const { rows: [matching] } = await tx.query<{ id: string }>(`SELECT e.id FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot
         WHERE e.project=$1 AND e.owner=$2 AND s.content_hash=$3 AND e.expires_at>now() AND e.state IN ('pending','running','done')
         ORDER BY e.created_at DESC LIMIT 1`, [project, owner, hash]);

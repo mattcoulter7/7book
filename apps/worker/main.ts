@@ -3,17 +3,15 @@ import { runTransport } from "./transport";
 import { z } from "zod";
 import { id } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
-import { groupPhoto, retireTagMemories, type PhotoBook, type PhotoMetadata } from "@7book/domain/memory-grouping";
 import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
 import { cleanFinishedUploads, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { cleanContextImports, runContextImportTask } from "@7book/domain/account-context-import";
 import { finishIngestionTask, lockIngestionTask, recoversAutomatically, recoveryDelay, releaseIngestionTask, type IngestionTask } from "@7book/domain/task-state";
-import { queueAutomaticStories, runStory } from "@7book/domain/stories";
+import { runStory } from "@7book/domain/stories";
 import { runCuration } from "@7book/domain/curation";
 import { processingUsage, type TaskUsage } from "@7book/ai/task-usage";
 import { ProviderError } from "@7book/ai/gateway";
-import { refreshAutomaticPicks, touchBook } from "@7book/domain/memories";
-import { queueVenueReconciliation, reconcilePendingVenues } from "@7book/domain/memory-venues";
+import { refreshAutomaticPicks } from "@7book/domain/memories";
 import { failHostedAnalysis, resumeWaitingPhotoAnalysis } from "@7book/domain/hosted-processing";
 import { recoverPhotoProcessing } from "@7book/domain/photo-recovery";
 import { processStripeInbox, reconcileStripeBilling } from "@7book/domain/stripe-billing";
@@ -21,51 +19,15 @@ import { deliverNotificationEmail } from "@7book/domain/notification-email";
 import { checkAccountInactivity } from "@7book/domain/account-lifecycle";
 import { processGoogleDrive, pruneDriveAuthorizations } from "@7book/domain/google-drive";
 import { processGooglePicker } from "@7book/domain/google-picker";
-import { processGoogleCalendarPlaces } from "@7book/domain/google-calendar-places";
 import { runPlaceResolution } from "@7book/domain/resolve-places";
 import { auditNextPlaceDayBook } from "@7book/domain/place-day";
 import { reconcileBookImportIntents } from "@7book/domain/projects";
 
-import { processPhotoReviewWork } from "@7book/domain/photo-review";
 
 import { pruneGeoapifyCache, usesGeoapify } from "@7book/domain/geoapify";
 
 const shutdown = new AbortController();
 const reportQueueError = (error: Error) => console.warn("Background work error", error.name);
-
-async function runGrouping(task: IngestionTask) {
-  const { project, asset } = z.object({ project: id, asset: id }).parse(task.payload);
-  await transaction(async (tx) => {
-    const { rows: [book] } = await tx.query<PhotoBook>("SELECT id,timezone,timezone_confirmed FROM project WHERE id=$1 AND pipeline_version=1 AND archived_at IS NULL AND NOT library_import FOR UPDATE", [project]);
-    if (!await lockIngestionTask(tx, task)) return;
-    if (book) {
-      const pendingImport = await tx.query(`SELECT 1 FROM upload_session own
-        JOIN import_batch b ON b.id=own.batch AND b.canceled_at IS NULL AND b.created_at>now()-interval '30 minutes'
-        JOIN upload_session other ON other.batch=b.id AND other.id<>own.id
-        LEFT JOIN asset pending ON pending.id=other.asset AND pending.state='queued' AND pending.processing_canceled_at IS NULL AND pending.deleted_at IS NULL
-        WHERE own.project=$1 AND own.asset=$2 AND (other.state='transferring' AND other.updated_at>now()-interval '5 minutes' OR pending.id IS NOT NULL)
-        LIMIT 1`, [project, asset]);
-      if (pendingImport.rowCount) {
-        await tx.query(`UPDATE processing_task SET state='pending',available_at=now()+interval '20 seconds',dispatched_at=NULL,
-          lease_until=NULL,lease_token=NULL,attempt=greatest(0,attempt-1) WHERE id=$1`, [task.id]);
-        return;
-      }
-      const { rows: [photo] } = await tx.query<PhotoMetadata>(`SELECT pa.asset,am.raw,pa.overrides,ma.memory AS "currentMemory"
-        FROM project_asset pa JOIN asset_metadata am ON am.asset=pa.asset
-        JOIN asset a ON a.id=pa.asset AND a.deleted_at IS NULL AND a.state='ready' AND a.processing_canceled_at IS NULL
-        LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=pa.asset LEFT JOIN memory m ON m.id=ma.memory
-        WHERE pa.project=$1 AND pa.asset=$2 AND pa.included
-          AND (ma.memory IS NULL OR ma.provenance='suggested' AND NOT ma.excluded AND ma.focal_x=0.5 AND ma.focal_y=0.5
-            AND m.automatic_picks AND NOT m.protected AND m.context_note='' AND m.included)
-          AND NOT EXISTS (SELECT 1 FROM clustering_exception WHERE project=$1 AND asset=$2 AND resolution IS NOT NULL)`, [project, asset]);
-      if (photo && await groupPhoto(tx, book, photo)) {
-        await queueVenueReconciliation(tx, project);
-        await touchBook(tx, project);
-      }
-    }
-    await finishIngestionTask(tx, task);
-  });
-}
 
 async function runTask(task: IngestionTask) {
   const started = performance.now();
@@ -86,7 +48,6 @@ async function runTask(task: IngestionTask) {
     await processingUsage.run(usage, async () => {
       if (task.kind === "prepare" || task.kind === "complete") await runIngestionTask(task, signal);
       if (task.kind === "embedding" || task.kind === "vision") await runPhotoAnalysis(task, task.kind, signal);
-      if (task.kind === "group") await runGrouping(task);
       if (task.kind === "story") await runStory(task);
       if (task.kind === "suggest") await runCuration(task, signal);
       if (task.kind === "resolve_places") await runPlaceResolution(task, signal);
@@ -162,19 +123,10 @@ async function cleanup() {
     try { await cleanFinishedUploads(); await cleanContextImports(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await pool.query("DELETE FROM gallery_selection_snapshot WHERE expires_at<now()"); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await recoverPhotoProcessing(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
-    try { await retireTagMemories(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await auditNextPlaceDayBook(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await resumeWaitingPhotoAnalysis(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     try { await checkAccountInactivity(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(60_000, undefined, { signal: shutdown.signal }).catch(() => {});
-  }
-}
-
-async function reviewWork() {
-  while (!shutdown.signal.aborted) {
-    try { await processPhotoReviewWork(shutdown.signal); }
-    catch (error) { if (!shutdown.signal.aborted && error instanceof Error) reportQueueError(error); }
-    await delay(550, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 }
 
@@ -189,7 +141,7 @@ async function driveImports() {
 async function processServiceEvents() {
   while (!shutdown.signal.aborted) {
     const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
-      reconcilePendingVenues(), reconcileBookImportIntents(), refreshAutomaticPicks().then(queueAutomaticStories)]);
+      reconcileBookImportIntents(), refreshAutomaticPicks()]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }
@@ -198,15 +150,7 @@ async function processServiceEvents() {
 process.once("SIGTERM", () => shutdown.abort());
 process.once("SIGINT", () => shutdown.abort());
 const visionSlots = Math.min(4, Math.max(1, Math.trunc(Number(process.env.VISION_CONCURRENCY)) || 1));
-async function calendarPlaces() {
-  while (!shutdown.signal.aborted) {
-    try { await processGoogleCalendarPlaces(shutdown.signal); }
-    catch (error) { if (!shutdown.signal.aborted && error instanceof Error) reportQueueError(error); }
-    await delay(2500, undefined, { signal: shutdown.signal }).catch(() => {});
-  }
-}
-
-Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), calendarPlaces(), driveImports(), reviewWork(),
-  execute(["complete", "prepare", "context_import"]), execute(["complete", "prepare", "context_import"]), execute(["group"]), execute(["embedding"]), execute(["resolve_places"]),
+Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), driveImports(),
+  execute(["complete", "prepare", "context_import"]), execute(["complete", "prepare", "context_import"]), execute(["embedding"]), execute(["resolve_places"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

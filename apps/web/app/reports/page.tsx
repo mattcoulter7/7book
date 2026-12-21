@@ -9,8 +9,6 @@ import { z } from "zod";
 import { ReportPeriod } from "./ReportPeriod";
 import { readDownloadReport, readProcessingReport, reportBounds, reportingPeriods } from "@7book/domain/processing-report";
 import { bookFormats, bookSize } from "@7book/book/formats";
-import { v2Owner } from "@7book/domain/photo-placement";
-import { v22UxEnabled, v23UxEnabled } from "@7book/domain/ux-version";
 import { pool } from "@7book/db";
 import { readUploadReview, readUploadReviews, type UploadQuote } from "@7book/domain/upload-review";
 import { UploadBatchProgress } from "../UploadBatchProgress";
@@ -18,7 +16,6 @@ import { RefreshWhilePending } from "../RefreshWhilePending";
 import { approveBatch, continuePartialUpload, discardBatch, recalculateCosts, savePrice } from "./actions";
 import "./reports.css";
 import { listContextReceipts,contextHistoryPage,contextHistoryPageSize } from "@7book/domain/account-context-import";
-import { contextEnabled } from "@7book/domain/context-types";
 import { contextLabel } from "@7book/contracts/takeout";
 
 const number = new Intl.NumberFormat("en-AU");
@@ -41,14 +38,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const from = z.iso.date().safeParse(query.from).data;
   const through = z.iso.date().safeParse(query.through).data;
   const invalidDates = period === "custom" && (!from || !through || from > through);
-  const v2Account = await v2Owner(pool, user.id);
-  const modern = v22UxEnabled(user.id) && v2Account;
-  const prototype=modern&&v23UxEnabled();
-  const operator = !hosted && (!v2Account || user.is_owner);
+  const operator = !hosted && user.is_owner;
   const range = invalidDates ? null : await reportBounds(period, user.timezone, from, through);
   const periodQuery = new URLSearchParams({ period, ...(from ? { from } : {}), ...(through ? { through } : {}) });
   const contextPage=contextHistoryPage(query.imports);
-  const contextReceipts=contextEnabled()&&v2Account&&range?await listContextReceipts(user.id,range,(contextPage-1)*contextHistoryPageSize,contextHistoryPageSize+1):[];
+  const contextReceipts=range?await listContextReceipts(user.id,range,(contextPage-1)*contextHistoryPageSize,contextHistoryPageSize+1):[];
   const uploadPage = query.uploads && /^[1-9]\d{0,4}$/u.test(query.uploads) ? Number(query.uploads) : 1;
   const pageSize = 25;
   const batch = query.batch ? id.safeParse(query.batch).data : undefined;
@@ -56,13 +50,13 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const downloadPage = Math.max(1, Math.min(10000, Number.parseInt(query.downloads ?? "1", 10) || 1));
   const contextReportPath=(page:number)=>`/reports?${new URLSearchParams({...Object.fromEntries(periodQuery),...(uploadPage>1?{uploads:String(uploadPage)}:{}),...(downloadPage>1?{downloads:String(downloadPage)}:{}),...(page>1?{imports:String(page)}:{})})}`;
   const [rows, batches, price, review, balance, downloads] = await Promise.all([
-    invalidDates ? [] : readProcessingReport(user.id, period, user.timezone, from, through), invalidDates && modern ? [] : readUploadReviews(user.id, (uploadPage - 1) * pageSize, pageSize + 1, undefined, modern ? range ?? undefined : undefined), loadAssessmentPrice(user.id),
+    invalidDates ? [] : readProcessingReport(user.id, period, user.timezone, from, through), invalidDates ? [] : readUploadReviews(user.id, (uploadPage - 1) * pageSize, pageSize + 1, undefined, range ?? undefined), loadAssessmentPrice(user.id),
     batch ? readUploadReview(user.id, batch).catch((error: unknown) => {
       if (error instanceof BookError && error.status === 404) notFound();
       throw error;
     }) : null,
-    hosted && (batch||prototype) ? getCreditBalance(user.id) : null,
-    modern && range ? readDownloadReport(user.id, range, (downloadPage - 1) * 25) : [],
+    hosted ? getCreditBalance(user.id) : null,
+    range ? readDownloadReport(user.id, range, (downloadPage - 1) * 25) : [],
   ]);
   const timestamp = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeStyle: "short", timeZone: user.timezone });
   const totals = new Map<string, number>();
@@ -83,15 +77,15 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         values: rows.map((row) => row.spend.find((entry) => spendKey(entry) === currency)?.cost ?? 0) })))];
   const processed=rows.reduce((sum,row)=>sum+row.photos,0);
   const costSummary=[...totals].map(([key,cost])=>money(cost,key.split(" ")[0])+" "+key.split(" ")[1]).join(" · ");
-  return <section className={`workspace-content reports-page${prototype?" prototype-reports":""}`}>
-    <header className="section-heading"><h1>Reports</h1>{modern && <ReportPeriod key={period} period={period} from={from} through={through} />}</header>
-    {prototype&&<div className="report-overview">
+  return <section className={`workspace-content reports-page${" report-cards"}`}>
+    <header className="section-heading"><h1>Reports</h1>{<ReportPeriod key={period} period={period} from={from} through={through} />}</header>
+    {<div className="report-overview">
       <section className="report-balance"><small>{hosted?"Credits available":"Processing costs"}</small><h2>{hosted&&balance?plural(balance.available,"credit")+" left":costSummary||"No priced assessments"}</h2>
         <p>{hosted?<Link href="/billing">View credits</Link>:unpriced?plural(unpriced,"assessment")+" without a price":"Costs for the selected period."}</p></section>
       <section className="workspace-section report-summary"><small>Processing</small><h2>{plural(processed,"photo")}{hosted&&` · ${plural(credits,"credit")}`}</h2>
-        <p>{plural(assessments,"completed assessment")}{modern&&` · ${plural(downloads.filter(job=>job.state==="done").length,"download")} shown`}</p></section>
+        <p>{plural(assessments,"completed assessment")}{` · ${plural(downloads.filter(job=>job.state==="done").length,"download")} shown`}</p></section>
     </div>}
-    {contextEnabled()&&v2Account&&range&&(contextReceipts.length>0||contextPage>1)&&<section className="workspace-section"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
+    {range&&(contextReceipts.length>0||contextPage>1)&&<section className="workspace-section"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
       <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map(receipt=><li key={receipt.id}><span><strong>{receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details"}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time></span><strong>0 credits</strong><Link href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>{receipt.state==="confirmed"||receipt.checking?"View progress":"Import details"}</Link></li>)}</ul>
       {(contextPage>1||contextReceipts.length>contextHistoryPageSize)&&<nav className="photo-actions" aria-label="Place detail report pages">{contextPage>1&&<Link href={contextReportPath(contextPage-1)}>Newer imports</Link>}{contextReceipts.length>contextHistoryPageSize&&<Link href={contextReportPath(contextPage+1)}>Older imports</Link>}</nav>}
     </section>}
@@ -169,9 +163,9 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         <button className="quiet" type="submit">Recalculate historical costs</button>
       </form>}
     </details>}
-    {(prototype||batches.length > 0 || uploadPage > 1) && <section className="workspace-section report-upload-card">
+    {<section className="workspace-section report-upload-card">
       <h2>Uploads</h2>
-      {prototype&&!batches.length&&<p>No photo uploads in this period.</p>}
+      {!batches.length&&<p>No photo uploads in this period.</p>}
       <RefreshWhilePending pending={Boolean(batches.some((entry) => entry.preparing || entry.progress?.processing?.active))} timeout={0} />
       <ul className="report-uploads">{batches.slice(0, pageSize).map((entry) => <li key={entry.id}>
         <span><strong>{entry.name}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time></span>
@@ -184,8 +178,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       </nav>}
     </section>}
     <section className="workspace-section report-processing-card">
-      <div className="section-heading"><h2>{prototype?hosted?"Credits by day":"Photo processing by day":"Photo processing"}</h2>
-        {!modern && <ReportPeriod key={period} period={period} from={from} through={through} />}
+      <div className="section-heading"><h2>{hosted?"Credits by day":"Photo processing by day"}</h2>
+
       </div>
       {invalidDates && <p role="status">Choose a start and end date in order.</p>}
       <p>{plural(assessments, "completed assessment")} in this period{hosted ? " · " + plural(credits, "credit") + " used" : ""}.</p>
@@ -199,7 +193,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         const maximum = series.values.reduce((max, value) => Math.max(max, value), 0);
         return maximum > 0 && <figure key={series.label} className="usage-chart">
           <figcaption>{series.label}</figcaption>
-          {prototype&&rows.length<=14?<div className="daily-usage" aria-hidden="true">{series.values.map((value,index)=><div key={rows[index].day}>
+          {rows.length<=14?<div className="daily-usage" aria-hidden="true">{series.values.map((value,index)=><div key={rows[index].day}>
             <div><span>{shortDate.format(new Date(rows[index].day))}</span><strong>{series.label==="Photos processed"?plural(value,"photo"):series.label==="Credits used"?plural(value,"credit"):money(value,series.label.split(" · ")[1].split(" ")[0])}</strong></div>
             <span className="daily-usage-track"><span style={{width:`${value/maximum*100}%`}}/></span></div>)}</div>:<>
           <div className="usage-bars" aria-hidden="true">{series.values.map((value, index) =>
@@ -218,7 +212,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       </tr>)}</tbody></table></details>
       {!hosted && <p>Costs cover completed photo assessments. {operator ? "Reported costs come from the processing service. Estimates use saved rates and the best available token counts." : "Reported amounts reflect available processing receipts. Estimated amounts use your approved rates."}</p>}
     </section>
-    {modern && <section className="workspace-section"><h2>Downloads</h2>
+    {<section className="workspace-section"><h2>Downloads</h2>
       {!downloads.length ? <p>No exports in this period.</p> : <ul className="export-list">{downloads.slice(0,25).map((job) => <li key={job.id}>
         <strong>{job.title} · {bookFormats[bookSize(job.size)].label}</strong>
         <time dateTime={job.created_at.toISOString()}>{timestamp.format(job.created_at)}</time>

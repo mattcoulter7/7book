@@ -8,12 +8,11 @@ import { contextHash } from "@7book/domain/context-types";
 
 async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT = "1";
+
   const owner = randomUUID();
   await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'v23-fixture',$1::uuid::text,'Empty source fixture',true)", [owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
+
   });
   const folder = ".local/v23-context-evidence";
   await mkdir(folder, { recursive: true });

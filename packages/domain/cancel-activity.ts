@@ -3,7 +3,6 @@ import { transaction, type Tx } from "@7book/db";
 import { hosted, lockBilling, settleCredit } from "./credits";
 import { lockOriginal } from "./asset-lifecycle";
 import { schedulePlaceEvidence } from "./place-work";
-import { v2Owner } from "./photo-placement";
 
 async function cancelPhotoWork(tx: Tx, owner: string, asset: string) {
   const { rows: [original] } = await tx.query<{ sha256: string }>("SELECT sha256 FROM asset WHERE id=$1 AND owner=$2", [asset, owner]);
@@ -77,9 +76,9 @@ export async function cancelActivity(owner: string, target: ActivityTarget) {
       WHERE owner=$1 AND project=$2 AND id=ANY($3::uuid[]) AND state IN ('transferring','staged') RETURNING id`, [owner, project, ids]);
     const { rows: assets } = await tx.query<{ asset: string }>(`SELECT DISTINCT asset FROM upload_session WHERE owner=$1 AND project=$2
       AND id=ANY($3::uuid[]) AND state='uploaded' AND started_processing AND asset IS NOT NULL
-      AND (NOT $4 OR NOT EXISTS(SELECT 1 FROM upload_session other JOIN import_batch b ON b.id=other.batch AND b.canceled_at IS NULL
-        WHERE other.owner=$1 AND other.asset=upload_session.asset AND other.state='uploaded' AND NOT other.id=ANY($3::uuid[])))
-      ORDER BY asset`, [owner, project, ids, await v2Owner(tx, owner)]);
+      AND NOT EXISTS(SELECT 1 FROM upload_session other JOIN import_batch b ON b.id=other.batch AND b.canceled_at IS NULL
+        WHERE other.owner=$1 AND other.asset=upload_session.asset AND other.state='uploaded' AND NOT other.id=ANY($3::uuid[]))
+      ORDER BY asset`, [owner, project, ids]);
     const canceled: string[] = [];
     for (const { asset } of assets) if (await cancelPhotoWork(tx, owner, asset)) canceled.push(asset);
     await releasePhotoCredits(tx, owner, canceled);

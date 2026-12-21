@@ -50,8 +50,8 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 }
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
-  project, date, place, actions, infoActions, onCorrection, onRemoved, progress, initialPanel, frameContent, collaborator, reviewing, manualPlace,
-  occurrences, scopedPlace, scopedMemory, onLocate, prototype }: {
+  project, date, place, actions, infoActions, onCorrection, onRemoved, progress, initialPanel, frameContent, collaborator,
+  occurrences, scopedPlace, scopedMemory, onLocate, embedded }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
@@ -60,9 +60,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   initialPanel?: "info" | "place";
   frameContent?: ReactNode;
   collaborator?: boolean;
-  reviewing?: boolean;
-  manualPlace?: boolean;
-  occurrences?: Occurrence[]; scopedPlace?: { id: string; title: string }; scopedMemory?: string; onLocate?: (url: string) => void; prototype?:boolean;
+  occurrences?: Occurrence[]; scopedPlace?: { id: string; title: string }; scopedMemory?: string; onLocate?: (url: string) => void; embedded?:boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
@@ -76,8 +74,6 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [issue, setIssue] = useState("");
   const [version, setVersion] = useState(0);
   const [activity, setActivity] = useState(0);
-  const [suggestions, setSuggestions] = useState<{ asset: string; project: string; count: number }>();
-  const [showSuggestedPlace, setShowSuggestedPlace] = useState<string>();
   const [historyStatus, setHistoryStatus] = useState("");
   const [removedFromBook, setRemovedFromBook] = useState<{ project: string; change: string; asset: string }>();
   const [removal, setRemoval] = useState<{ asset: string; book?: string; impact?: Awaited<ReturnType<typeof photoRemovalImpact>> }>();
@@ -88,13 +84,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;
-  const v2 = Boolean(detail?.placement);
   const panel = openPanel?.asset === asset ? openPanel.type : null;
   const metadata = detail?.metadata;
   const rating = detail?.rating;
   const tags = photoTags(rating);
   const rotation = rotationSuggestion.safeParse(rating?.rotation);
-  const calendar = detail?.calendar;
   const grade = detail ? typeof rating?.score === "number" ? rating.score : null : score;
   const editingImage = imageEdit?.asset === asset && detail?.width && detail.height;
   const day = metadata?.localDate ?? date;
@@ -105,15 +99,9 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const position = venue?.point ?? metadata?.venuePoint ?? metadata?.place;
   const where = metadata
     ? livePlace || metadata.label || (metadata.place ? "Camera location available"
-      : metadata.googlePlaceId ? "Saved place" : !manualPlace && calendar ? "Place suggested from Calendar"
-        : !manualPlace && detail?.nearby ? "Place suggested from nearby photos" : "Place unknown")
+      : metadata.googlePlaceId ? "Saved place" : "Place unknown")
     : place || "";
-  const reviewBooks = project ?? detail?.projects.map(({ id }) => id).join(",");
-  const reviewProject = suggestions?.asset === asset ? suggestions.project : undefined;
-  const suggestionCount = suggestions?.asset === asset ? suggestions.count : 0;
-  const localPlaceSuggestion = Boolean(calendar || detail?.nearby);
   const localRotationSuggestion = rotation.success && rotation.data.confidence >= .85;
-  const manualPlaceOnly = manualPlace && showSuggestedPlace !== asset;
   const mapLink = metadata?.place || metadata?.label || metadata?.googlePlaceId
     ? "/photos?" + new URLSearchParams({ location: asset, ...(project ? { book: project } : {}) }) : null;
 
@@ -173,22 +161,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       }).catch(() => { if (!controller.signal.aborted) setIssue("Could not load photo information."); });
     return () => controller.abort();
   }, [asset, project, version, activity, collaborator]);
-  useEffect(() => {
-    if (!reviewBooks || collaborator || reviewing || frameContent || v2) return;
-    const abort = new AbortController();
-    const query = new URLSearchParams({ review: "1", count: "1", focus: asset });
-    void (async () => {
-      for (const book of reviewBooks.split(",")) {
-        const response = await fetch(`/api/projects/${book}/workspace?${query}`, { cache: "no-store", signal: abort.signal });
-        if (!response.ok) continue;
-        const { suggestions: count } = await response.json();
-        if (abort.signal.aborted) return;
-        if (count > 0) { setSuggestions({ asset, project: book, count }); return; }
-      }
-      if (!abort.signal.aborted) setSuggestions(undefined);
-    })().catch(() => {});
-    return () => abort.abort();
-  }, [asset, reviewBooks, version, activity, detail?.visual_revision, collaborator, frameContent, reviewing, v2]);
+
   useEffect(() => {
     setGooglePlace(undefined);
     const placeId = metadata?.googlePlaceId;
@@ -249,21 +222,16 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
     } catch (error) { setIssue(error instanceof Error ? error.message : "Could not restore this photo."); }
     finally { setSaving(false); }
   }
-  async function correct(fields: Record<string, unknown>, fromReference?: boolean, resolvePin?: { latitude: number; longitude: number }) {
+  async function correct(fields: Record<string, unknown>) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
     setIssue("");
     try {
-      const result = v2 && detail?.placement ? await savePhotoPlacement(project, [asset], fields, {
+      if (!detail?.placement) throw new Error("Photo details are still loading.");
+      const result = await savePhotoPlacement(project, [asset], fields, {
         [asset]: project ? detail.placement.book_revision : detail.placement.library_revision,
-      }) : await (async () => {
-        const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ op: "correct", project, assets: [asset], fields, fromReference, resolvePin }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message);
-        return result;
-      })();
+      });
       setVersion((value) => value + 1);
       if (typeof result.change === "string") onCorrection?.(result.change);
       window.dispatchEvent(new Event("7book-photo-activity"));
@@ -315,36 +283,36 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   useEffect(() => {
     const overlay = dialog.current;
     const focused = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    if(prototype)overlay?.show();else overlay?.showModal();
+    if(embedded)overlay?.show();else overlay?.showModal();
     return () => {
       overlay?.close();
       requestAnimationFrame(() => { if (focused?.isConnected) focused.focus({ preventScroll: true }); });
     };
   }, []);
 
-  return <dialog ref={dialog} className={`lightbox${prototype?" prototype-photo":""}`} aria-label="Photo viewer" onCancel={(event) => {
+  return <dialog ref={dialog} className={`lightbox${embedded?" embedded-photo":""}`} aria-label="Photo viewer" onCancel={(event) => {
     event.preventDefault();
     if (editingImage) setImageEdit(undefined);
     else if (removal && !saving) dismissRemoval();
     else if (panel && !saving) dismissPanel(); else navigate(close);
   }}
-    onClick={(event) => { if (!prototype && event.target === event.currentTarget) navigate(close); }} onKeyDown={(event) => {
+    onClick={(event) => { if (!embedded && event.target === event.currentTarget) navigate(close); }} onKeyDown={(event) => {
       if (event.key === "Escape" && panel) {
         event.preventDefault();
         event.stopPropagation();
         if (!saving) { if (removal) dismissRemoval(); else dismissPanel(); }
         return;
       }
-      if(prototype && event.key==="Escape"){event.preventDefault();if(editingImage)setImageEdit(undefined);else navigate(close);return;}
+      if(embedded && event.key==="Escape"){event.preventDefault();if(editingImage)setImageEdit(undefined);else navigate(close);return;}
       if (editingImage || panel || (event.target instanceof HTMLElement && event.target.closest("input,textarea,select,[contenteditable=true]"))) return;
       if (event.key === "ArrowLeft" && previous) { event.preventDefault(); navigate(previous); }
       if (event.key === "ArrowRight" && next) { event.preventDefault(); navigate(next); }
     }}>
     <div className="lightbox-content">
-      <button className={prototype?"quiet lightbox-back":"icon-button lightbox-close"} aria-label="Close photo" title="Close photo" onClick={() => navigate(close)}
+      <button className={embedded?"quiet lightbox-back":"icon-button lightbox-close"} aria-label="Close photo" title="Close photo" onClick={() => navigate(close)}
         onPointerUp={(event) => {
           if (event.pointerType === "touch") { event.preventDefault(); requestAnimationFrame(() => navigate(close)); }
-        }} autoFocus>{prototype?"← Back":<X size={21} />}</button>
+        }} autoFocus>{embedded?"← Back":<X size={21} />}</button>
     <div className="lightbox-frame" onTouchStart={(event) => {
         if (frameContent || editingImage) return;
         const point = event.touches[0]; swipe.current = { x: point.clientX, y: point.clientY };
@@ -360,22 +328,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           edited={Boolean(detail.visual_transform)} suggestedTurn={imageEdit.suggested} close={() => setImageEdit(undefined)} saved={() => {
             setImageEdit(undefined); setVersion((value) => value + 1); router.refresh();
           }} /> : frameContent ?? (available ? <FullPhoto key={asset + ":" + (detail?.visual_revision ?? version)} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
-        {!editingImage && !collaborator && (localPlaceSuggestion || localRotationSuggestion || reviewProject && suggestionCount > 0) &&
-          (reviewProject && suggestionCount > 0 ? <Link className="photo-suggestions button"
-            href={`/projects/${reviewProject}?view=review&photo=${asset}`}><Sparkles size={16} /> {suggestionCount} {suggestionCount === 1 ? "suggestion" : "suggestions"}</Link>
-            : <button className="photo-suggestions button" type="button" onClick={(event) => {
-              trigger.current = event.currentTarget;
-              setIssue("");
-              if (localPlaceSuggestion) setShowSuggestedPlace(asset);
-              setPanel({ asset, type: localPlaceSuggestion ? "place" : "info" });
-            }}><Sparkles size={16} /> {localPlaceSuggestion && localRotationSuggestion ? "Suggestions" : "1 suggestion"}</button>)}
+        {!editingImage && !collaborator && localRotationSuggestion && <button className="photo-suggestions button" type="button" onClick={event => { trigger.current=event.currentTarget; setIssue(""); setPanel({ asset, type: "info" }); }}><Sparkles size={16} /> Rotation suggestion</button>}
         {!frameContent && !editingImage && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
         {!frameContent && !editingImage && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
       </div>
       <div className="lightbox-detail-body">
       <div className="lightbox-caption">
-        <div className="photo-caption">{prototype&&placeUrl?<button className="photo-context-link prototype-place-name" type="button" onClick={()=>locate(placeUrl)}><MapPin size={21}/>{scopedPlace?.title??where}</button>:<strong>{occurrences !== undefined ? "Photo in book" : detail?.name ?? label}</strong>}<span>
-          {day && !collaborator ? v2 || occurrences !== undefined ? <button type="button" className="photo-context-link" onClick={() => locate(project ? `/projects/${project}?view=photos&day=${day}` : `/photos?day=${day}`)}>{when}</button> : <Link href={`/photos?day=${day}`}>{when}</Link> : when}{!(prototype&&placeUrl)&&<> · {placeUrl ? <button type="button" className="photo-context-link" onClick={() => locate(placeUrl)}>{scopedPlace?.title ?? where}</button> : mapLink && !collaborator ? v2 ? <button type="button" className="photo-context-link" onClick={() => locate(mapLink)}>{where}</button> : <Link href={mapLink}>{where}</Link> : where}</>}
+        <div className="photo-caption">{embedded&&placeUrl?<button className="photo-context-link embedded-place-name" type="button" onClick={()=>locate(placeUrl)}><MapPin size={21}/>{scopedPlace?.title??where}</button>:<strong>{occurrences !== undefined ? "Photo in book" : detail?.name ?? label}</strong>}<span>
+          {day && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(project ? `/projects/${project}?view=photos&day=${day}` : `/photos?day=${day}`)}>{when}</button> : when}{!(embedded&&placeUrl)&&<> · {placeUrl ? <button type="button" className="photo-context-link" onClick={() => locate(placeUrl)}>{scopedPlace?.title ?? where}</button> : mapLink && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(mapLink)}>{where}</button> : where}</>}
           {!!metadata?.people.length && " · " + metadata.people.join(", ")}{tags.length > 0 && " · " + tags.join(", ")}</span>
           {livePlace && <small translate="no">Google Maps</small>}
         </div>
@@ -403,21 +363,21 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             setImageEdit(editingImage ? undefined : { asset });
           }}><Crop size={20} /></button>}
         {!collaborator && ([["date", "Change capture date", CalendarDays], ["place", "Change capture place", MapPin], ["info", "Photo information", Info]] as const)
-          .map(([type, name, Icon]) => <button key={type} className={prototype?"quiet prototype-photo-action":"icon-button"} type="button" aria-label={name} title={name}
+          .map(([type, name, Icon]) => <button key={type} className={embedded?"quiet embedded-photo-action":"icon-button"} type="button" aria-label={name} title={name}
             aria-expanded={panel === type} disabled={saving || (type !== "info" && (!available || !detail))} onClick={(event) => {
               trigger.current = event.currentTarget;
               if (panel === type) dismissPanel();
               else { setRemoval(undefined); setIssue(""); setPanel({ asset, type }); }
-            }}>{prototype?(type==="date"?"Edit date":type==="place"?"Change place":"Photo details"):<Icon size={20} />}</button>)}
+            }}>{embedded?(type==="date"?"Edit date":type==="place"?"Change place":"Photo details"):<Icon size={20} />}</button>)}
         {actions}
         {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
-        {!collaborator && !frameContent && <button className={prototype?"quiet prototype-photo-action":"icon-button"} type="button"
+        {!collaborator && !frameContent && <button className={embedded?"quiet embedded-photo-action":"icon-button"} type="button"
           aria-label="Remove photo" title="Remove photo" aria-expanded={panel === "remove"} disabled={saving || !detail}
           onClick={(event) => {
             trigger.current = event.currentTarget;
             if (panel === "remove") dismissPanel();
             else { setRemoval(undefined); setIssue(""); setPanel({ asset, type: "remove" }); }
-          }}>{prototype?"Remove photo":<Trash2 size={20} />}</button>}
+          }}>{embedded?"Remove photo":<Trash2 size={20} />}</button>}
       </div>}
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : panel === "remove" ? "Remove photo" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
@@ -500,7 +460,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             <p>{removal.book ? "Remove this photo from the book? It will stay in your photo library."
               : "Delete this photo from your library and all books? You can restore it to your library from Recently removed for 30 days."}</p>
             {removal.impact.books.map((book, index) => <p key={index}>{book.book}{book.cover && " · cover photo"}
-              {book.empty.length > 0 && ` · empty memories will be ${book.pipelineVersion === 2 ? "hidden" : "deleted"}`}{book.memories.length > 0 && " · " + book.memories.join(", ")}</p>)}
+              {book.empty.length > 0 && ` · empty memories will be ${"hidden"}`}{book.memories.length > 0 && " · " + book.memories.join(", ")}</p>)}
             <div className="photo-actions">
               <button className="quiet" type="button" ref={keepPhoto} disabled={saving} onClick={dismissRemoval}>Keep photo</button>
               <button type="button" disabled={saving} onClick={() => void removePhoto(removal.book, true)}>
@@ -520,28 +480,19 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         }}>
           <label>Capture date<input name="day" type="date" defaultValue={day ?? metadata?.dateRange?.start} required /></label>
           <label>Time at the photo’s location (optional)<input name="time" type="time" defaultValue={metadata?.localDateTime?.slice(11, 16)} /></label>
-          {!v2 && <label>End date (optional)<input name="end" type="date" defaultValue={metadata?.dateRange?.end} /></label>}
+
           <button disabled={saving}>Save date</button>
         </form>}
         {panel === "place" && metadata && <fieldset disabled={saving}>
-          {v2 && <p className="field-help">{project ? "Place for this book" : "Default place in your library"}{detail?.placement?.mode === "automatic" ? " · Found automatically" : ""}</p>}
-          {!manualPlaceOnly && calendar && <div className="photo-actions">
-            <p>Calendar {calendar.state === "matched" ? "match" : "suggestion"} · {calendar.name}</p>
-            {calendar.lookup_source && <small>{calendar.lookup_source === "personal" ? "Your places" : "Geoapify"}{calendar.distanceMeters !== null && ` · ${calendar.distanceMeters} m from the camera pin`}</small>}
-            <button type="button" className="quiet" onClick={() => void correct({ placeLabel: calendar.name, googlePlaceId: null,
-              latitude: metadata?.place?.latitude ?? calendar.latitude, longitude: metadata?.place?.longitude ?? calendar.longitude })}>Accept Calendar place</button>
-          </div>}
-          {!manualPlaceOnly && detail?.nearby && <p>Nearby photos suggest this pin. Save it to confirm the capture place.</p>}
-          <PlacePicker canonical={v2} savedVenue={venue} focusSearch={manualPlaceOnly}
-            initial={!manualPlaceOnly && detail?.nearby ? { ...detail.nearby, fromReference: true }
-              : { placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, canonicalPlaceId: detail?.placement?.place_id ?? undefined, ...metadata?.place,
+          {<p className="field-help">{project ? "Place for this book" : "Default place in your library"}{detail?.placement?.mode === "automatic" ? " · Found automatically" : ""}</p>}
+          <PlacePicker savedVenue={venue} focusSearch initial={{ placeLabel: metadata?.label ?? "", googlePlaceId: metadata?.googlePlaceId, canonicalPlaceId: detail?.placement?.place_id ?? undefined, ...metadata?.place,
                 placeDetails: metadata.venuePoint ? { ...metadata.venuePoint, regions: metadata.placeRegions } : undefined,
                 fromReference: metadata.placeEvidence === "reference" }}
           save={(value) => void correct({ placeLabel: value.placeLabel, googlePlaceId: value.googlePlaceId ?? null, canonicalPlaceId: value.canonicalPlaceId, placeDetails: value.placeDetails,
             ...(value.latitude !== undefined ? { latitude: value.latitude, longitude: value.longitude }
               : value.googlePlaceId && (value.googlePlaceId === metadata.googlePlaceId || !metadata.place) ? {}
-                : { latitude: null, longitude: null }) }, value.fromReference, value.resolvePin)} />
-          {v2 && (detail?.placement?.mode === "manual" || detail?.placement?.mode === "clear") &&
+                : { latitude: null, longitude: null }) })} />
+          {(detail?.placement?.mode === "manual" || detail?.placement?.mode === "clear") &&
             <button type="button" className="quiet" onClick={() => void resumePlace()}>Resume automatic placement</button>}
         </fieldset>}
       </aside>}

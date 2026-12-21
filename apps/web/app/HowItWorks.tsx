@@ -1,5 +1,3 @@
-import { suggestionGuide } from "./suggestion-guide";
-
 function Flow({ label, steps }: { label: string; steps: string[] }) {
   return <ol className="guide-flow" aria-label={label}>{steps.map((step) => <li key={step}>{step}</li>)}</ol>;
 }
@@ -12,7 +10,7 @@ export function HowItWorks() {
       <h2 id="grouping">How photos become memories</h2>
       <Flow label="Photo grouping" steps={["Add photos", "Find dates and places", "Prepare each visit", "Make your book"]} />
       <p>After approval, 7book reads capture details and looks for place clues. Photos at the same place on the same local capture day form a memory, including a return later that day. Photos with an uncertain place or day remain in Photos. You can add supported exported location or calendar context with consent.</p>
-      <details><summary>Older books</summary><p>Earlier books group related photos into memories and trips. A trip can span more than one day and include distinct stops. Their existing trips and review controls remain available.</p></details>
+
     </section>
 
     <section aria-labelledby="picks">
@@ -24,11 +22,7 @@ export function HowItWorks() {
     <section aria-labelledby="suggestions">
       <h2 id="suggestions">How suggestions work</h2>
       <p>When a useful place clue could add a visit to your book, you may see a suggestion near the proof. You can use it, choose another place or skip it. You can always open an unplaced photo and add a place or date.</p>
-      <details><summary>Suggestions in older books</summary><p>Open Action required to see proposed changes and their supporting details.</p><table className="guide-suggestions">
-        <thead><tr><th scope="col">Suggestion</th><th scope="col">How it works</th></tr></thead>
-        <tbody>{Object.entries(suggestionGuide).map(([type, { label, description }]) =>
-          <tr key={type} id={`suggestion-${type}`}><th scope="row">{label}</th><td>{description}</td></tr>)}</tbody>
-      </table></details>
+
     </section>
 
     <section aria-labelledby="updates">

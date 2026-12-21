@@ -8,7 +8,7 @@ async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/wave31_ux");
   process.env.GEOAPIFY_API_KEY = "fixture-no-live-requests";
   process.env.GEOAPIFY_DAILY_LIMIT = "2";
-  process.env.SEVEN_V2_PUBLIC_LOOKUP = "1";
+  process.env.PLACE_PUBLIC_LOOKUP = "1";
   await pool.query("TRUNCATE geoapify_usage, geoapify_cache");
   const original = globalThis.fetch;
   let calls = 0;

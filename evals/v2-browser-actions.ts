@@ -43,7 +43,6 @@ async function main() {
   await mkdir(evidence, { recursive: true });
   const targetTitle = "Batch target " + randomUUID().slice(0, 5);
   const target = await createProject(owner, { title: targetTitle });
-  const modern = process.env.SEVEN_V22_UX !== "0";
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: "reduce" });
@@ -55,19 +54,22 @@ async function main() {
     assert.equal(await page.locator("[data-memory-card]").count(), 0);
     await page.screenshot({ path: `${evidence}/empty-board-390.png` });
     await open(page, "/photos");
-    const make = page.getByRole("button", { name: "Make book from batch", exact: true }).first();
+    await page.getByLabel("Group photos by").selectOption("upload");
+    const upload = page.locator(`[data-gallery-group="${batch}"]`);
+    const make = upload.getByRole("button", { name: "Make book from batch", exact: true });
     await make.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${evidence}/batch-actions-390.png` });
     await make.tap();
-    await page.waitForURL(modern ? /\/projects\/[a-f0-9-]+(?:\?view=book)?$/u : /\/projects\/[a-f0-9-]+\?view=memories/u);
-    if (modern) await page.locator("#book-pages").waitFor();
+    await page.waitForURL(/\/projects\/[a-f0-9-]+(?:\?view=book)?$/u);
+    await page.locator("#book-pages").waitFor();
     const created = new URL(page.url()).pathname.split("/").at(-1)!;
     const initial = await readBoard(owner, created);
     assert.equal(initial.memories.length, 2);
     assert.equal(initial.tray.length, 1);
     assert.equal((await pool.query("SELECT count(*)::int FROM project_source_batch WHERE project=$1 AND batch=$2", [created, batch])).rows[0].count, 1);
     await open(page, "/photos");
-    const add = page.getByRole("button", { name: "Add batch to book", exact: true }).first();
+    await page.getByLabel("Group photos by").selectOption("upload");
+    const add = upload.getByRole("button", { name: "Add batch to book", exact: true });
     await add.evaluate((button) => button.scrollIntoView({ block: "center", behavior: "instant" }));
     await add.tap();
     try {
@@ -130,12 +132,12 @@ async function main() {
     const walk = assets[2] as string;
     // A suggestion for an already printed Museum day is intentionally hidden
     // in v2.2. Put this unplaced test photo on an independently missing day.
-    if (modern) await changePhotoPlacement(owner, null, { op: "correctCapture", request: randomUUID(), assets: [walk], day: "2025-02-04" });
+    await changePhotoPlacement(owner, null, { op: "correctCapture", request: randomUUID(), assets: [walk], day: "2025-02-04" });
     await transaction(async (tx) => {
       await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
         SELECT asset,$2,$3,checksum,'{"venueText":"Museum"}',0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$4
         ON CONFLICT DO NOTHING`, [walk, rubric, editorialVersion, lock.preprocessingVersion]);
-      if (modern) {
+      {
         // Supply deterministic fixture vectors at the same cache boundary as a
         // completed comparison. Let the actual worker finish the cached stages.
         for (const [index, asset] of (assets as string[]).entries()) await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
@@ -148,14 +150,14 @@ async function main() {
     });
     await until(() => readPlaceQuestions(owner, target), (groups) => groups.some(({ assets }) => assets.includes(walk)));
     await open(page, `/projects/${target}?view=memories`);
-    if (modern) {
+    {
       assert.equal(await page.getByRole("region", { name: "Place questions" }).count(), 0);
       await until(() => readProofOpportunity(owner, target), (opportunity) => !!opportunity?.group.assets.includes(walk));
       await until(() => getProject(owner, target), (book) => !!book && book.processing === 0);
       await open(page, `/projects/${target}?view=book`);
     }
     const tray = page.getByRole("region", { name: "Place questions" });
-    await tray.getByRole("button", { name: modern ? /Add this visit/ : /group needs a place/ }).tap();
+    await tray.getByRole("button", { name: /Add this visit/ }).tap();
     const reference = tray.getByRole("button", { name: "View reference photo" });
     await reference.tap();
     await page.getByRole("button", { name: "Close photo", exact: true }).tap();

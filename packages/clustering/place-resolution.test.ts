@@ -2,7 +2,7 @@
 import test from "node:test";
 import { resolvePlacePhotos, type PlacePhoto, type PlaceCandidate, type ResolutionRule } from "./place-resolution";
 
-const enabled = new Set<ResolutionRule>(["gps-sign", "calendar-sign", "variant", "bracket"]);
+const enabled = new Set<ResolutionRule>(["gps-sign", "context-sign", "variant", "bracket"]);
 const day = "2025-02-01";
 const candidate = (id: string, signals: PlaceCandidate["signals"] = []): PlaceCandidate => ({ id, label: id, point: null, source: "fixture", signals });
 const photo = (id: string, input: Partial<PlacePhoto> = {}): PlacePhoto => ({ id, day, point: null, sign: null, clock: "device", candidates: [], ...input });
@@ -38,11 +38,15 @@ test("same-capture variant follows an independent anchor, propagation cannot cha
   for (const id of ["chain", "tomorrow", "different-sign"]) assert.equal(result.get(id)?.place, null);
 });
 
-test("calendar requires independent sign and does not equate a schedule with attendance", () => {
-  const schedule = { kind: "calendar" as const, origin: "event" };
+test("imported schedules require qualified presence and independent premises evidence", () => {
+  const schedule = { kind: "context-hint" as const, origin: "event" };
   const sign = { kind: "sign" as const, origin: "photo" };
-  assert.equal(resolvePlacePhotos([photo("p", { candidates: [candidate("Café", [schedule])] })], enabled).get("p")?.place, null);
-  assert.equal(resolvePlacePhotos([photo("p", { candidates: [candidate("Café", [schedule, sign])] })], enabled).get("p")?.rule, "calendar-sign");
+  const presence = { kind: "context-presence" as const, origin: "qualified-timeline-stop" };
+  const result = (signals: PlaceCandidate["signals"]) => resolvePlacePhotos([photo("p", { candidates: [candidate("Caf?", signals)] })], enabled).get("p");
+  assert.equal(result([schedule])?.place, null);
+  assert.equal(result([schedule, sign])?.place, null);
+  assert.equal(result([schedule, presence])?.place, null);
+  assert.equal(result([schedule, presence, sign])?.rule, "context-sign");
 });
 
 test("a bounded visual continuation needs a trusted independent anchor and respects a different-shot choice", () => {

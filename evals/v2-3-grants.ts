@@ -10,11 +10,11 @@ import type {IngestionTask} from "@7book/domain/task-state";
 
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT="1";
+
   const owner=randomUUID(),foreign=randomUUID();
   for(const person of [owner,foreign])await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-grants',$1::uuid::text,'Grant fixture',true)",[person]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[person]);
+
   });
   const book=await createProject(owner,{title:"Restricted"});
   const calendar=["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:private-fixture-event","DTSTART:20250201T010000Z","DTEND:20250201T020000Z","LOCATION:Private fixture marker","END:VEVENT","END:VCALENDAR"].join("\r\n");

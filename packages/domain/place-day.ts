@@ -125,9 +125,9 @@ export async function rememberEditorialIntent(tx: Tx, project: string, memories:
 
 /** Caller has the project lock. This is the sole v2 membership projection. */
 export async function syncPlaceDayMemories(tx: Tx, project: string, assets?: readonly string[]) {
-  const { rows: [book] } = await tx.query<{ owner: string; pipeline_version: number; pick_count: number }>(
-    "SELECT owner,pipeline_version,pick_count FROM project WHERE id=$1 FOR UPDATE", [project]);
-  if (!book || book.pipeline_version !== 2) return { changed: [] as string[], memories: [] as string[] };
+  const { rows: [book] } = await tx.query<{ owner: string; historical_archive: boolean; pick_count: number }>(
+    "SELECT owner,historical_archive,pick_count FROM project WHERE id=$1 FOR UPDATE", [project]);
+  if (!book || book.historical_archive) return { changed: [] as string[], memories: [] as string[] };
   if (assets) await refreshCaptureFacts(tx, book.owner, assets);
   const placements = await effectivePhotoPlacement(tx, book.owner, project, assets);
   const { rows: current } = await tx.query<{ asset: string; memory: string; place_id: string; local_day: string }>(
@@ -183,8 +183,8 @@ export async function syncPlaceDayMemories(tx: Tx, project: string, assets?: rea
 }
 
 export async function auditPlaceDayMemories(tx: Tx, project: string, assets?: readonly string[]) {
-  const { rows: [book] } = await tx.query<{ owner: string; pipeline_version: number }>("SELECT owner,pipeline_version FROM project WHERE id=$1", [project]);
-  if (!book || book.pipeline_version !== 2) throw new BookError("BOOK_VERSION", "This book does not use place-day memories.", 409);
+  const { rows: [book] } = await tx.query<{ owner: string; historical_archive: boolean }>("SELECT owner,historical_archive FROM project WHERE id=$1", [project]);
+  if (!book || book.historical_archive) throw new BookError("BOOK_NOT_FOUND", "This book is unavailable.", 409);
   const expected = new Map((await effectivePhotoPlacement(tx, book.owner, project, assets))
     .filter((row) => row.eligible && row.place_id && row.local_day).map((row) => [row.asset, placeDayKey(row.place_id, row.local_day)]));
   const { rows } = await tx.query<{ asset: string; place_id: string; local_day: string }>(
@@ -197,7 +197,7 @@ export async function auditNextPlaceDayBook() {
   const { transaction } = await import("@7book/db");
   await transaction(async (tx) => {
     const { rows: [book] } = await tx.query<{ id: string; place_audit_cursor: string | null }>(`SELECT id,place_audit_cursor FROM project
-      WHERE pipeline_version=2 AND archived_at IS NULL AND NOT conversion_draft
+      WHERE NOT historical_archive AND archived_at IS NULL AND NOT conversion_draft
         AND (place_audit_cursor IS NOT NULL OR place_audited_at IS NULL OR place_audited_at<now()-interval '1 day')
       ORDER BY place_audit_cursor IS NOT NULL DESC,place_audited_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED`);
     if (!book) return;

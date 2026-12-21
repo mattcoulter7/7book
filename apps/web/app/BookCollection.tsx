@@ -28,7 +28,7 @@ export function BookCollection({ cards }: { cards: Card[] }) {
     try {
       setResume(Object.fromEntries(cards.flatMap(({ project }) => {
         const saved = localStorage.getItem(`7book-resume:${project.id}`);
-        return project.pipeline_version === 2 && saved?.startsWith(`/projects/${project.id}?`) ? [[project.id, saved]] : [];
+        return saved?.startsWith(`/projects/${project.id}?`) ? [[project.id, saved]] : [];
       })));
     } catch {}
   }, [cards]);

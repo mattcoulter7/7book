@@ -30,7 +30,6 @@ export type BookPhotos = {
     state: "queued" | "ready" | "failed";
     thumbnail: boolean;
     issue: string | null;
-    reasons: string[];
     status: Exclude<PhotoFilter, "all">;
     progress: number;
     stage: string;

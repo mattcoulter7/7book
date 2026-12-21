@@ -1,6 +1,7 @@
 ﻿import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { pool } from "../packages/db";
+import { pool, transaction } from "../packages/db";
+import { applyPlacement, commitAutomaticPlaces } from "../packages/domain/photo-placement";
 import { seed } from "./wave31-fixture";
 import { startDriveImport } from "../packages/domain/google-drive";
 import { matchPersonalPlaces, readPersonalPlaces } from "../packages/domain/personal-places";
@@ -16,7 +17,9 @@ async function main() {
   const fixture = await seed();
   const { rows: [{ owner }] } = await pool.query("SELECT owner FROM project WHERE id=$1", [fixture.project]);
   process.env.GOOGLE_CLIENT_ID = "12345-upload-fixture.apps.googleusercontent.com";
+  process.env.GOOGLE_CLIENT_SECRET = "synthetic-upload-fixture";
   process.env.GOOGLE_DRIVE_PROJECT_NUMBER = "12345";
+  process.env.GOOGLE_DRIVE_ENCRYPTION_KEY = Buffer.alloc(32).toString("base64");
   process.env.GOOGLE_MAPS_BROWSER_KEY = "fixture-browser-key";
   const selection = randomUUID();
   const input = { project: fixture.project, selection, token: "fixture-token", expiresIn: 3600,
@@ -65,21 +68,20 @@ async function main() {
   assert.ok(Math.abs(processing!.costs[0].expected!-.04)<.0001);
 
   const pin={latitude:-37.81,longitude:144.96};
-  await pool.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2",[fixture.project,fixture.assets[0],
-    { placeLabel:"My custom cafe",latitude:pin.latitude,longitude:pin.longitude,placeEvidence:"confirmed",googlePlaceId:null }]);
-  await pool.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=$2",[fixture.project,fixture.assets[1],
-    { placeLabel:"Copied suggestion",latitude:pin.latitude,longitude:pin.longitude,placeEvidence:"reference" }]);
+  await transaction(async tx=>{
+    await applyPlacement(tx,owner,null,{op:"namePlace",assets:[fixture.assets[0]],request:randomUUID(),place:{label:"My custom cafe",point:pin}});
+    const {rows:[fact]}=await tx.query<{fingerprint:string}>("SELECT fingerprint FROM photo_capture_fact WHERE asset=$1",[fixture.assets[1]]);
+    const automatic=await commitAutomaticPlaces(tx,owner,[{asset:fixture.assets[1],expectedRevision:null,fingerprint:fact.fingerprint,
+      place:{id:randomUUID(),label:"Copied suggestion",point:pin,source:"geoapify",externalId:randomUUID(),kind:"venue"},rule:"gps-sign",evidence:[]}],async()=>true);
+    assert.ok(automatic);
+    assert.equal((await tx.query("SELECT mode FROM photo_place_decision WHERE owner=$1 AND asset=$2 AND project IS NULL",[owner,fixture.assets[1]])).rows[0].mode,"automatic");
+  });
   const catalog=await readPersonalPlaces(owner);
   assert.ok(catalog.some(place=>place.name==="My custom cafe"));
   assert.ok(!catalog.some(place=>place.name==="Copied suggestion"));
   assert.equal(matchPersonalPlaces(catalog,undefined,{...pin,latitude:pin.latitude+.0002},true)[0]?.placeLabel,"My custom cafe");
   assert.equal(matchPersonalPlaces(catalog,undefined,{...pin,latitude:pin.latitude+.0004},true).length,0);
   assert.equal((await readPersonalPlaces(randomUUID())).length,0);
-  const calendarAsset = fixture.assets[400];
-  await pool.query("DELETE FROM project_asset WHERE asset=$1", [calendarAsset]);
-  const { rows: [connection] } = await pool.query("INSERT INTO google_calendar_connection(owner,refresh_secret) VALUES($1,'fixture') RETURNING id", [owner]);
-  await pool.query(`INSERT INTO google_calendar_photo_place(asset,owner,connection,state,name,latitude,longitude,lookup_source)
-    VALUES($1,$2,$3,'suggested','Calendar cafe',-37.81,144.96,'personal')`, [calendarAsset,owner,connection.id]);
   const realFetch=globalThis.fetch;
   process.env.MAP_PLACE_PROVIDER="geoapify";
   process.env.GEOAPIFY_API_KEY="fixture-lookup";
@@ -119,13 +121,13 @@ async function main() {
         await page.reload({waitUntil:"load"});
         assert.equal(await page.locator("[data-gallery-photo]").count(),1);
         if (width === 1440 || width === 390) {
-          await page.goto(origin+"/photos?photo="+calendarAsset,{waitUntil:"load"});
-          const suggestion = page.getByRole("dialog", {name:"Photo viewer"}).getByRole("button",{name:"1 suggestion",exact:true});
-          await suggestion.waitFor();
-          await page.screenshot({path:output+"/suggestion-"+width+".png"});
-          await suggestion.click();
-          await page.getByRole("button",{name:"Accept Calendar place",exact:true}).waitFor();
-          await page.getByRole("dialog", {name:"Photo viewer"}).getByText("Your places", {exact:true}).waitFor();
+          await page.goto(origin+"/photos?photo="+fixture.assets[0],{waitUntil:"load"});
+          const viewer=page.getByRole("dialog",{name:"Photo viewer"});
+          await viewer.getByRole("button",{name:"My custom cafe",exact:true}).click();
+          await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("location")===fixture.assets[0]);
+          await page.goBack();
+          await viewer.waitFor();
+          await page.screenshot({path:output+"/photo-place-return-"+width+".png"});
         }
         await context.close();
       }

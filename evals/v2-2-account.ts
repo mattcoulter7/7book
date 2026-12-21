@@ -19,7 +19,7 @@ import { authenticate, origin } from "./wave31-fixture";
 
 async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_e2e");
-  const source = process.env.SEVEN_V22_EVIDENCE ?? ".local/v22-ingestion-evidence";
+  const source = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
   const { owner, token, project, assets, job } = JSON.parse(await readFile(`${source}/fixture.json`, "utf8"));
   const proof = (await readBook(owner, project))!;
   const printed = assets.find((asset: string) => bookOccurrences(proof.scene).byAsset[asset]?.some(({ role }) => role === "interior"));
@@ -76,7 +76,10 @@ async function main() {
     // A later revision of an unrelated field must not invalidate this attachment.
     await pool.query("UPDATE project SET revision=revision+1 WHERE id=$1", [second]);
     const latest = (await readAccountGallery(owner, second)).revision!;
-    await assert.rejects(updateGallery(owner, { op: "undoAttach", project: second, assets: [printed], revision: latest }), { code: "UNDO_STALE" });
+    // The retired raw-asset Undo cannot detach a previously included photo.
+    await assert.rejects(updateGallery(owner, { op: "undoAttach", project: second, assets: [printed], revision: latest }), { name: "ZodError" });
+    await assert.rejects(updateGallery(owner, { op: "undoAttachment", project: second, change: randomUUID() }), { code: "UNDO_STALE" });
+    assert.equal((await readAccountGallery(owner, second)).photos.length, 2);
     await updateGallery(owner, { op: "undoAttachment", project: second, change: attachment.change });
     assert.equal((await readAccountGallery(owner, second)).photos.length, 1);
     await assert.rejects(() => inspectAsset(owner, additional, second), /unavailable|not found/i);
@@ -96,7 +99,6 @@ async function main() {
     await page.goBack(); await page.getByText("Visits in your books").waitFor();
     await page.getByRole("link", { name: "Your places", exact: false }).last().click();
     assert.equal(await page.getByRole("textbox", { name: "Search your places" }).inputValue(), place.name);
-    process.env.SEVEN_V21_CONTEXT = "1";
     const library = await libraryImport(owner);
     const savedPath = `${evidence}/saved-fixture.json`, aliasesPath = `${evidence}/aliases-fixture.json`;
     await writeFile(savedPath, JSON.stringify({ type: "FeatureCollection", features: [{ type: "Feature", properties: { name: "Saved garden" }, geometry: { type: "Point", coordinates: [144.5,-37.5] } }] }));

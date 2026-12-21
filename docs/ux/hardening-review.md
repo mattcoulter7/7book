@@ -1,5 +1,7 @@
 # Repository UX hardening
 
+Historical verification record. Current guidance is in [AGENTS.md](../../AGENTS.md) and [Product standard](PRODUCT-STANDARD.md). The previous navigation and review flow are retained here as evidence of the tested release.
+
 **Status | BLOCKED for live verification.** The scope covers the app shell and profile menu, book and account photo libraries, imports, memory editing and movement, Activity, notifications, billing, archive and print export. Live Google Photos selection, federated sign-in and Stripe Checkout require configured test integrations.
 
 Standards covered include gallery, memory, drag and drop, Activity, import, billing and responsive shell patterns. The new regression cases are UX-024 through UX-029.

@@ -8,12 +8,11 @@ import { BookError, id } from "@7book/contracts";
 import { requireAccount } from "@7book/domain/auth";
 import { assessmentModel, assessmentPrice, backfillAssessmentCosts, saveAssessmentPrice } from "@7book/domain/assessment-cost";
 import { approveUploadReview, discardAwaitingUpload, finishPartialUpload } from "@7book/domain/upload-review";
-import { v2Owner } from "@7book/domain/photo-placement";
 import { pool } from "@7book/db";
 
 export async function savePrice(form: FormData) {
   const user = await requireAccount(await headers());
-  if (!user.is_owner && await v2Owner(pool, user.id)) throw new BookError("ACCOUNT_REQUIRED", "Assessment prices are managed by the service owner.", 403);
+  if (!user.is_owner) throw new BookError("ACCOUNT_REQUIRED", "Assessment prices are managed by the service owner.", 403);
   const batch = id.safeParse(form.get("batch")).data;
   const path = "/reports" + (batch ? "?batch=" + batch : "");
   const input = form.get("input");
@@ -71,7 +70,7 @@ export async function continuePartialUpload(form: FormData) {
 
 export async function recalculateCosts() {
   const user = await requireAccount(await headers());
-  if (!user.is_owner && await v2Owner(pool, user.id)) throw new BookError("ACCOUNT_REQUIRED", "Assessment prices are managed by the service owner.", 403);
+  if (!user.is_owner) throw new BookError("ACCOUNT_REQUIRED", "Assessment prices are managed by the service owner.", 403);
   await backfillAssessmentCosts(user.id);
   redirect("/reports?period=all&notice=recalculated");
 }

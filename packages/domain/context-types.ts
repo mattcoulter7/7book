@@ -4,9 +4,6 @@ import type { Place } from "@7book/clustering/metadata";
 
 export const contextParserVersion = 1;
 export const contextPolicyVersion = "takeout-context-1";
-export const contextEnabled = () => process.env.SEVEN_V21_CONTEXT === "1";
-export const contextAutomatic = () => contextEnabled() && process.env.SEVEN_V21_CONTEXT_AUTOMATIC === "1";
-export const calendarFileOnly = () => process.env.SEVEN_V21_CALENDAR_FILE_ONLY === "1";
 export const contextHash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export type ContextKind = "stop" | "sample" | "movement" | "plan" | "reservation" | "saved" | "site" | "alias" | "direction";

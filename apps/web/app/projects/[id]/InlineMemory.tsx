@@ -21,7 +21,7 @@ export class DraftConflict extends Error {
 }
 
 export function InlineField({ value, revision, storageKey, save, kind, headingId, blankDraft, onDraft, flushRef, reviewRecoveredNote = false }: {
-  value: string; revision: number; storageKey: string; save: Save; kind: "book-title" | "trip-title" | "memory-title" | "note";
+  value: string; revision: number; storageKey: string; save: Save; kind: "book-title" | "memory-title" | "note";
   headingId?: string;
   blankDraft?: boolean;
   onDraft?: (text: string | null) => void; flushRef?: RefObject<(() => Promise<boolean>) | null>; reviewRecoveredNote?: boolean;
@@ -178,8 +178,7 @@ export function InlineField({ value, revision, storageKey, save, kind, headingId
     if (keepDraft) void flush(kind !== "note"); else cancel();
   }
 
-  const label = kind === "book-title" ? "Book title" : kind === "trip-title" ? "Trip name"
-    : kind === "memory-title" ? "Memory name in the book" : "What do you remember?";
+  const label = kind === "book-title" ? "Book title" : kind === "memory-title" ? "Memory name in the book" : "What do you remember?";
   const text = draft ?? value;
   const handleKey = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
@@ -200,8 +199,7 @@ export function InlineField({ value, revision, storageKey, save, kind, headingId
       setEditing(true);
     }}>{text || "Untitled memory"} <Pencil size={16} /></button>;
   return <div className={"inline-field inline-" + kind}>
-    {editing ? editable : kind === "trip-title" ? <h3 aria-label={text}>{editTitle}</h3>
-      : kind === "memory-title" ? <h2 id={headingId} aria-label={text}>{editTitle}</h2> : <h1>{editTitle}</h1>}
+    {editing ? editable : kind === "memory-title" ? <h2 id={headingId} aria-label={text}>{editTitle}</h2> : <h1>{editTitle}</h1>}
     {status && <small role="status">{status}{!conflict && status.startsWith("Could not save") && change.current !== null &&
       <button className="quiet" type="button" onClick={() => void flush(kind !== "note")}>Try again</button>}</small>}
     {recoveredPrivateNote.current && <div className="photo-actions">
@@ -231,23 +229,15 @@ export function InlineBookTitle({ project, title, revision }: { project: string;
 
 export function MemoryChips({ project, detail, collaborator }: { project: string; detail: Detail; collaborator?: boolean }) {
   const { memory, context } = detail;
-  const v2 = Boolean(memory.place_id);
   const router = useRouter();
-  const [panel, setPanel] = useState<"date" | "place" | null>(null);
+  const [panel, setPanel] = useState<"place" | null>(null);
   const [message, setMessage] = useState("");
-  const [pendingPlace, setPendingPlace] = useState<Record<string, unknown>>();
-  const scopeChoice = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const [placeUndo, setPlaceUndo] = useState<string>();
   const locations = useMemoryPlaces(context.destinations, true);
   const storedName = rememberedName(memory.title);
   const title = (memory.title_manual ? memory.title : locations.text || context.location || storedName) ||
     (locations.hasUnnamed ? "Saved place" : context.day || "Undated memory");
-  useEffect(() => {
-    if (!pendingPlace || !scopeChoice.current) return;
-    scopeChoice.current.focus({ preventScroll: true });
-    scopeChoice.current.closest('[role="group"]')?.scrollIntoView({ block: "center", behavior: "instant" });
-  }, [pendingPlace]);
   async function save(fields: object) {
     if (saving) return;
     setSaving(true);
@@ -258,7 +248,6 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
       try { saved = await persist(memory.revision); }
       catch (error) {
         if (!(error instanceof WorkspaceError) || error.code !== "REVISION_CONFLICT") throw error;
-        if (pendingPlace && "applyPlaceToPhotos" in fields && fields.applyPlaceToPhotos) throw error;
         const latest: Detail = await workspaceRequest(project, undefined, "?memory=" + memory.id);
         const keys = "location" in fields ? ["location", "location_confirmed", "latitude", "longitude", "google_place_id"] as const
           : ["start_date", "end_date", "date_confirmed"] as const;
@@ -268,8 +257,7 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
       setPlaceUndo(typeof saved?.change === "string" ? saved.change : undefined);
       setMessage("");
       setPanel(null);
-      setPendingPlace(undefined);
-      if (v2 && typeof saved?.change === "string" && "location" in fields) {
+      if (typeof saved?.change === "string" && "location" in fields) {
         sessionStorage.setItem("7book-placement-undo-" + project, saved.change);
         router.push("/projects/" + project + "?view=memories");
         return;
@@ -297,42 +285,23 @@ export function MemoryChips({ project, detail, collaborator }: { project: string
       }} />
     {locations.fromGoogle && <MapsAttribution />}
     <div className="photo-actions">
-      {v2 ? <span className="chip"><CalendarDays size={16} /> {context.day}</span>
-        : <button type="button" className="quiet chip" aria-expanded={panel === "date"} onClick={() => setPanel(panel === "date" ? null : "date")}>
-          <CalendarDays size={16} /> {context.day || "Pick a day"}</button>}
+      {<span className="chip"><CalendarDays size={16} /> {context.day}</span>}
       <button type="button" className="quiet chip" disabled={saving} aria-expanded={panel === "place"} onClick={() => {
-        setPendingPlace(undefined);
-        setPanel(panel === "place" ? null : "place");
+          setPanel(panel === "place" ? null : "place");
       }}>
         <MapPin size={16} /> {title === context.day || title === "Undated memory" ? "Pick a place" : "Edit place"}</button>
     </div>
-    {panel === "date" && <form className="chip-panel" onSubmit={(event) => {
-      event.preventDefault(); const values = new FormData(event.currentTarget);
-      void save({ startDate: values.get("day") || null, endDate: values.get("end") || values.get("day") || null });
-    }}>
-      <label>Day<input name="day" type="date" defaultValue={context.day ?? ""} /></label>
-      <label>Last day, if this lasted longer<input name="end" type="date" defaultValue={context.end !== context.day ? context.end ?? "" : ""} /></label>
-      <button>Save date</button>
-    </form>}
     {panel === "place" && <div className="chip-panel">
       {context.inferred && <p>Location estimated from the photos in this memory.</p>}
-      {!pendingPlace && <PlacePicker canonical={v2} focusSearch initial={{ ...context.venuePoint, canonicalPlaceId: memory.place_id ?? undefined, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "",
+      {<PlacePicker focusSearch initial={{ ...context.venuePoint, canonicalPlaceId: memory.place_id ?? undefined, placeLabel: memory.location_confirmed ? memory.location : context.destinations[0]?.name ?? "",
         googlePlaceId: context.googlePlaceId, placeDetails: context.venuePoint && memory.place_regions?.length
           ? { ...context.venuePoint, regions: memory.place_regions } : undefined }}
         save={(value) => {
           const fields = { location: value.placeLabel, locationConfirmed: true, googlePlaceId: value.googlePlaceId ?? null, canonicalPlaceId: value.canonicalPlaceId, placeDetails: value.placeDetails,
             coordinates: value.latitude === undefined || value.longitude === undefined ? null : { latitude: value.latitude, longitude: value.longitude } };
-          if (!v2 && !collaborator && detail.photos.length && (fields.location || fields.googlePlaceId || fields.coordinates)) setPendingPlace(fields);
-          else void save(fields);
+          void save(fields);
         }} />}
-      {!v2 && pendingPlace && <div className="activity-confirm" role="group" aria-label="Apply place to photos">
-        <p>Update this place on {detail.photos.length === 1 ? "the photo" : `all ${detail.photos.length} photos`} in this memory?</p>
-        <div className="photo-actions">
-          <button type="button" disabled={saving} onClick={() => void save({ ...pendingPlace, applyPlaceToPhotos: true })}>Update photos too</button>
-          <button ref={scopeChoice} type="button" className="quiet" disabled={saving} onClick={() => void save(pendingPlace)}>Memory only</button>
-          <button type="button" className="quiet" disabled={saving} onClick={() => setPendingPlace(undefined)}>Choose another place</button>
-        </div>
-      </div>}</div>}
+      </div>}
     {placeUndo && <div className="photo-actions" role="status">Photo places updated in this book.
       <button type="button" className="quiet" disabled={saving} onClick={async () => {
         setSaving(true);

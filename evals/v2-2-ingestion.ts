@@ -15,7 +15,7 @@ import { readBoard } from "@7book/domain/board";
 import { readBook } from "@7book/domain/books";
 import { authenticate, origin } from "./wave31-fixture";
 
-const evidence = process.env.SEVEN_V22_EVIDENCE ?? ".local/v22-ingestion-evidence";
+const evidence = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
 async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, message: string) {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
@@ -34,8 +34,6 @@ async function run() {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded,timezone) VALUES ($1::uuid,'v22-fixture',$1::uuid::text,'Photo fixture',true,'Australia/Sydney')", [owner]);
     await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,false,null,now(),now())', [owner, "Photo fixture", owner + "@example.test"]);
     await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$1,now()+interval \'3 hours\',now(),now())', [owner, token]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
     await tx.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state)
       VALUES ($1,$2,$3,$4,100,'Previously verified museum photo',2400,1800,'ready')`,
     [reference, owner, createHash("sha256").update(reference).digest("hex"), "fixture-reference/" + reference]);
@@ -125,11 +123,9 @@ async function run() {
       console.error("Export did not become visible", snapshot?.exports.map(({id,state,issue})=>({id,state,issue})));
       throw error;
     }
-    if(process.env.SEVEN_V23_UX!=="0"){
-      assert.equal(new URL(page.url()).searchParams.get("download"),"1");
-      await page.getByText("Ready to download",{exact:true}).waitFor();
-      assert.equal(await page.locator("#book-pages").isVisible(),false);
-    }
+    assert.equal(new URL(page.url()).searchParams.get("download"),"1");
+    await page.getByText("Ready to download",{exact:true}).waitFor();
+    assert.equal(await page.locator("#book-pages").isVisible(),false);
     await page.screenshot({ path: `${evidence}/download.png`, fullPage: true });
     const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
     await download.saveAs(`${evidence}/initial.pdf`);

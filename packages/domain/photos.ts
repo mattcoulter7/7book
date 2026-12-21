@@ -1,4 +1,3 @@
-import { interpret } from "@7book/clustering";
 import { normalizeMetadata, type RawMetadata } from "@7book/clustering/metadata";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, readableEditorialVersions, rubric } from "@7book/ai/editorial";
@@ -7,31 +6,25 @@ import { pool, transaction, type Tx } from "@7book/db";
 import { z } from "zod";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { headBlob } from "@7book/storage";
-import type { PhotoBook, PhotoMetadata } from "./memory-grouping";
 import { usesGeoapify } from "./geoapify";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
 import { effectivePhotoPlacement } from "./place-day";
-import { v2Owner } from "./photo-placement";
-import { v22UxEnabled } from "./ux-version";
 
 export async function readPhotoMap(owner: string, project?: string, memory?: string, context?: string) {
   const scope = project ?? context ?? null;
-  const v2 = scope ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [scope, owner])).rowCount)
-    : await v2Owner(pool, owner);
-  const limit = v2 && v22UxEnabled(owner) ? 50_000 : galleryPhotoLimit;
+  const limit = 50_000;
   const { rows } = await pool.query<{ id: string; raw: RawMetadata; overrides: RawMetadata | null }>(`SELECT a.id,md.raw,pa.overrides
     FROM asset a JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=coalesce($2,$5::uuid) AND pa.owner=a.owner AND pa.included
-    LEFT JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.archived_at IS NULL
+    LEFT JOIN project p ON p.id=pa.project AND p.owner=$1 AND p.archived_at IS NULL AND NOT p.conversion_draft
     LEFT JOIN memory_asset ma ON ma.asset=a.id AND ma.project=p.id
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND a.state='ready' AND ($2::uuid IS NULL OR p.id IS NOT NULL)
       AND ($3::uuid IS NULL OR ma.memory=$3)
     ORDER BY a.created_at DESC,a.id LIMIT $4`, [owner, project ?? null, memory ?? null, limit + 1, context ?? null]);
   const points: { id: string; latitude: number; longitude: number; label: string }[] = [];
   const venues: { id: string; placeId: string; label: string }[] = [];
-  const effective = new Map(v2 ? (await effectivePhotoPlacement(pool, owner, scope, rows.slice(0, limit).map(({ id }) => id))).map((row) => [row.asset, row]) : []);
+  const effective = new Map((await effectivePhotoPlacement(pool, owner, scope, rows.slice(0, limit).map(({ id }) => id))).map((row) => [row.asset, row]));
   for (const { id, raw, overrides } of rows.slice(0, limit)) {
-    if (v2) {
       const placement = effective.get(id);
       if (placement?.latitude != null && placement.longitude != null) points.push({ id, latitude: placement.latitude, longitude: placement.longitude, label: placement.label ?? "" });
       else if (placement?.google_place_id && !usesGeoapify()) venues.push({ id, placeId: placement.google_place_id, label: placement.label ?? "" });
@@ -39,39 +32,17 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
         const evidence = normalizeMetadata({ ...raw, "7book:Corrections": {} });
         if (evidence.place && !evidence.placeConflict) points.push({ id, ...evidence.place, label: "" });
       }
-      continue;
-    }
-    const { place, venuePoint, placeConflict, label, googlePlaceId } = normalizeMetadata(raw, overrides ?? {});
-    const pin = venuePoint ?? (!placeConflict ? place : null);
-    if (googlePlaceId && !usesGeoapify()) venues.push({ id, placeId: googlePlaceId, label: label ?? "" });
-    else if (pin) points.push({ id, ...pin, label: label ?? "" });
   }
   return { points, venues, limited: rows.length > limit, limit };
-}
-
-export async function updatePhotoExceptions(tx: Tx, book: PhotoBook, photos: PhotoMetadata[]) {
-  if (!photos.length) return;
-  if ((await tx.query("SELECT 1 FROM project WHERE id=$1 AND pipeline_version=2", [book.id])).rowCount) return;
-  const input = photos.map(({ asset, raw, overrides }) => ({
-    asset, reasons: interpret(raw, overrides).reasons,
-  }));
-  await tx.query(`WITH input AS (SELECT * FROM jsonb_to_recordset($2::jsonb) AS item(asset uuid,reasons text[])),
-    cleared AS (DELETE FROM clustering_exception e USING input i WHERE e.project=$1 AND e.asset=i.asset
-      AND cardinality(i.reasons)=0 AND e.resolution IS NULL AND e.suggestion IS NULL)
-    INSERT INTO clustering_exception(project,asset,reasons)
-    SELECT $1,asset,reasons FROM input WHERE cardinality(reasons)>0
-    ON CONFLICT (project,asset) DO UPDATE SET reasons=excluded.reasons
-    WHERE clustering_exception.resolution IS NULL AND clustering_exception.suggestion IS NULL`, [book.id, JSON.stringify(input)]);
 }
 
 export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all", intent?: string): Promise<(BookPhotos & {
   receipts: Awaited<ReturnType<typeof import("./upload-review").readProjectUploadReceipts>>; credits?: number;
 }) | null> {
-  const { rows: [book] } = await pool.query("SELECT id FROM project WHERE id=$1 AND owner=$2", [project, owner]);
+  const { rows: [book] } = await pool.query("SELECT id FROM project WHERE id=$1 AND owner=$2 AND NOT historical_archive AND NOT conversion_draft", [project, owner]);
   if (!book) return null;
   const { rows: [result] } = await pool.query<Omit<BookPhotos, "next" | "transfers">>(`WITH gallery AS (
     SELECT a.id,a.name,a.state,pa.imported_at,(d.asset IS NOT NULL) AS thumbnail,ma.memory,
-      coalesce(e.reasons,'{}') AS reasons,
       (CASE WHEN md.asset IS NULL THEN 0 ELSE 15 END + CASE WHEN d.asset IS NULL THEN 0 ELSE 15 END
         + CASE WHEN ae.asset IS NULL THEN 0 ELSE 25 END + CASE WHEN aa.asset IS NULL THEN 0 ELSE 45 END)::int AS progress,
       CASE WHEN a.state='failed' OR hosted.state='waiting' THEN a.issue
@@ -102,7 +73,6 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     LEFT JOIN photo_processing_request hosted ON hosted.owner=a.owner AND hosted.asset=a.id
       AND hosted.generation=($5::text || ':' || $6 || ':' || $7)
     LEFT JOIN memory_asset ma ON ma.project=pa.project AND ma.asset=a.id
-    LEFT JOIN clustering_exception e ON e.project=pa.project AND e.asset=a.id AND e.resolution IS NULL
     WHERE pa.project=$1 AND pa.owner=$2 AND pa.included AND a.deleted_at IS NULL
   ), windowed AS (
     SELECT * FROM gallery WHERE ($9='all' OR status=$9 OR ($9='unassigned' AND state='ready' AND memory IS NULL))

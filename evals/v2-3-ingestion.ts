@@ -35,7 +35,7 @@ async function main(){
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded,timezone) VALUES($1::uuid,'v23-fixture',$1::uuid::text,'V2.3 account fixture',true,'Australia/Sydney')",[owner]);
     await tx.query('INSERT INTO "user" VALUES($1,$2,$3,true,null,now(),now())',[owner,"V2.3 account fixture",owner+"@example.test"]);
     await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'4 hours\',now(),now())',[randomUUID(),token,owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
   });
   const counts=async()=> (await pool.query(`SELECT (SELECT count(*)::int FROM project WHERE owner=$1) AS projects,
     (SELECT count(*)::int FROM asset WHERE owner=$1) AS photos,(SELECT count(*)::int FROM import_batch WHERE owner=$1) AS batches,

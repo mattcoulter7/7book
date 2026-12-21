@@ -11,7 +11,7 @@ import { bookOccurrences } from "@7book/book/occurrences";
 import { editBook, readBook } from "@7book/domain/books";
 import { authenticate, origin } from "./wave31-fixture";
 
-const base = process.env.SEVEN_V22_EVIDENCE ?? ".local/v22-ingestion-evidence";
+const base = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 async function main() {

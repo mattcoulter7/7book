@@ -6,7 +6,7 @@ import { transaction, type Tx } from "@7book/db";
 import { editableProjectOwner } from "./sharing";
 import { effectivePhotoPlacement, refreshCaptureFacts, syncPlaceDayMemories } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
-import { contextAutomatic,contextPolicyVersion } from "./context-types";
+import { contextPolicyVersion } from "./context-types";
 
 const point = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) });
 export const placeInput = z.object({
@@ -39,21 +39,6 @@ type Decision = {
 const inherited = (): Decision => ({ place_id: null, mode: "inherit", source: "inherit", evidence: [], confidence: "unplaced",
   algorithm: null, input_fingerprint: null, capture_override: false, capture_day: null, capture_instant: null, capture_local_time: null });
 const conflict = () => new BookError("PLACEMENT_CHANGED", "These photos have newer changes. Review the refreshed photos and try again.", 409);
-
-export async function v2Owner(tx: Pick<Tx, "query">, owner: string) {
-  const { rows: [row] } = await tx.query<{ enabled: boolean }>(`SELECT
-    EXISTS(SELECT 1 FROM project WHERE owner=$1 AND pipeline_version=2 AND NOT conversion_draft) OR
-    EXISTS(SELECT 1 FROM photo_place_decision WHERE owner=$1 AND project IS NULL) OR
-    EXISTS(SELECT 1 FROM service_setting WHERE key='v2_enabled_owners' AND value->>($1::uuid::text)='true') AS enabled`, [owner]);
-  return row.enabled || await newBookPipelineVersion(tx, owner) === 2;
-}
-
-export async function newBookPipelineVersion(tx: Pick<Tx, "query">, owner: string) {
-  const { rows: [row] } = await tx.query<{ enabled: boolean; disabled: boolean }>(`SELECT
-    EXISTS(SELECT 1 FROM service_setting WHERE key='v2_enabled_owners' AND value->>($1::text)='true') AS enabled,
-    EXISTS(SELECT 1 FROM service_setting WHERE key='v2_new_books_disabled' AND value='true'::jsonb) AS disabled`, [owner]);
-  return !row.disabled && (row.enabled || process.env.SEVEN_V2_NEW_BOOKS === "1") ? 2 : 1;
-}
 
 export async function canonicalPlace(tx: Tx, owner: string, input: {
   label: string | null; point?: { latitude: number; longitude: number } | null; namespace?: string; externalId?: string;
@@ -117,17 +102,15 @@ async function writeDecision(tx: Tx, owner: string, project: string | null, asse
 export async function applyPlacement(tx: Tx, actor: string, project: string | null, action: PlacementAction, conversionSource?: "conversion-copied" | "conversion-explicit") {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`place-request:${actor}:${action.request}`]);
   const owner = project ? (await tx.query<{ owner: string }>(
-    "SELECT owner FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import", [project, actor])).rows[0]?.owner
+    "SELECT owner FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL AND NOT library_import AND (NOT conversion_draft OR $3)", [project, actor, Boolean(conversionSource)])).rows[0]?.owner
     ?? await editableProjectOwner(tx, actor, project) : actor;
   if (!owner) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   if (project) {
-    const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND archived_at IS NULL FOR UPDATE", [project, owner]);
+    const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND historical_archive=false AND archived_at IS NULL AND (NOT conversion_draft OR $3) FOR UPDATE", [project, owner, Boolean(conversionSource)]);
     if (!locked.rowCount || owner !== actor && await editableProjectOwner(tx, actor, project) !== owner)
       throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-  } else if (!await v2Owner(tx, owner)) {
-    throw new BookError("BOOK_VERSION", "Place-day placement is unavailable for this account.", 409);
   }
-  const { rows: [account] } = await tx.query("SELECT 1 FROM app_profile WHERE id=$1 AND enabled", [owner]);
+  const { rows: [account] } = await tx.query("SELECT 1 FROM app_profile WHERE id=$1 AND (enabled OR $2)", [owner, Boolean(conversionSource)]);
   if (!account) throw new BookError("ACCOUNT_UNAVAILABLE", "This account is unavailable.", 403);
   const { rows: [replay] } = await tx.query<{ result: unknown; same: boolean }>(`SELECT result,
     request=$3::jsonb AND project IS NOT DISTINCT FROM $4::uuid AS same FROM place_change WHERE actor=$1 AND request_id=$2`,
@@ -147,11 +130,11 @@ export async function applyPlacement(tx: Tx, actor: string, project: string | nu
   }
   const assets = [...new Set(action.op === "undoPlacement" ? undo!.items.map(({ asset }) => asset) : action.assets)].sort();
   const { rows: projects } = await tx.query<{ id: string; revision: number }>(`SELECT p.id,p.revision FROM project p
-    WHERE p.owner=$1 AND p.pipeline_version=2 AND NOT p.library_import AND p.archived_at IS NULL
+    WHERE p.owner=$1 AND p.historical_archive=false AND NOT p.library_import AND p.archived_at IS NULL AND (NOT p.conversion_draft OR $4)
     AND ($2::uuid IS NOT NULL AND p.id=$2 OR $2::uuid IS NULL AND EXISTS (
       SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.included AND pa.asset=ANY($3::uuid[])))
-    ORDER BY p.id FOR UPDATE`, [owner, project, assets]);
-  if (project && !projects.length) throw new BookError("BOOK_VERSION", "This book cannot use this place edit.", 409);
+    ORDER BY p.id FOR UPDATE`, [owner, project, assets, Boolean(project && conversionSource)]);
+  if (project && !projects.length) throw new BookError("BOOK_NOT_FOUND", "This book is unavailable.", 409);
   if (project && action.op !== "undoPlacement" && action.revision !== undefined && projects[0].revision !== action.revision) throw conflict();
   const locked = await tx.query(`SELECT a.id FROM asset a WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.deleted_at IS NULL AND a.state='ready'
     AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM project_asset pa WHERE pa.asset=a.id AND pa.project=$3 AND pa.included))
@@ -189,10 +172,10 @@ export async function applyPlacement(tx: Tx, actor: string, project: string | nu
         const { rows: [status] } = await tx.query<{ valid: boolean }>(`SELECT $2::int>0 AND
           (SELECT count(*) FROM context_observation o JOIN context_import c ON c.id=o.source AND c.state='active'
             WHERE o.owner=$1 AND ('context:'||o.id::text)=ANY($3::text[]))=$2
-          AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key IN ('v21_context_writes_disabled','v23_context_writes_disabled') AND value='true'::jsonb)
+          AND NOT EXISTS(SELECT 1 FROM service_setting WHERE key='context_writes_disabled' AND value='true'::jsonb)
           AND (SELECT count(*) FROM context_import c WHERE c.owner=$1 AND c.state='active' AND ('context-version:'||c.id::text||':'||c.revision::text)=ANY($4::text[]))=cardinality($4::text[]) AS valid`,
         [owner,refs.length,refs,versions]);
-        if (!status.valid || !contextAutomatic() || process.env.SEVEN_V23_CONTEXT_WRITES==="0") next = { ...next, place_id:null,mode:"inherit",source:"inherit",evidence:[],confidence:"unplaced",algorithm:null,input_fingerprint:null };
+        if (!status.valid) next = { ...next, place_id:null,mode:"inherit",source:"inherit",evidence:[],confidence:"unplaced",algorithm:null,input_fingerprint:null };
       }
     } else if (action.op === "correctCapture") {
       const date = action.capture ? parseCapture(action.capture, "Your correction") : null;
@@ -256,15 +239,15 @@ export type AutomaticPlacePatch = {
 export async function commitAutomaticPlaces(tx: Tx, owner: string, patches: AutomaticPlacePatch[],
   guard: () => Promise<boolean>, project: string | null = null, options: { revocation?: boolean; receipt?: string; receipts?:Map<string,string> } = {}) {
   const assets = patches.map(({ asset }) => asset).sort();
-  const { rows: books } = await tx.query<{ id: string }>(`SELECT p.id FROM project p WHERE owner=$1 AND pipeline_version=2
-    AND archived_at IS NULL AND NOT library_import AND ($3::uuid IS NULL OR p.id=$3) AND EXISTS (
+  const { rows: books } = await tx.query<{ id: string }>(`SELECT p.id FROM project p WHERE owner=$1 AND historical_archive=false
+    AND archived_at IS NULL AND NOT library_import AND NOT conversion_draft AND ($3::uuid IS NULL OR p.id=$3) AND EXISTS (
       SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.included AND pa.asset=ANY($2::uuid[]))
     ORDER BY p.id FOR UPDATE`, [owner, assets, project]);
   const { rows: available } = await tx.query<{ id: string }>(`SELECT id FROM asset WHERE owner=$1 AND id=ANY($2::uuid[])
     AND ($3 OR deleted_at IS NULL AND state='ready' AND processing_canceled_at IS NULL) ORDER BY id FOR UPDATE`, [owner, assets, Boolean(options.revocation)]);
   if (!await guard()) return null;
-  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2 AND (archived_at IS NULL OR $3)", [project, owner, Boolean(options.revocation)])).rowCount) return [];
-  if (!options.revocation && (await tx.query("SELECT 1 FROM service_setting WHERE key='v2_automatic_disabled' AND value='true'::jsonb")).rowCount) return [];
+  if (project && !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND historical_archive=false AND NOT conversion_draft AND (archived_at IS NULL OR $3)", [project, owner, Boolean(options.revocation)])).rowCount) return [];
+  if (!options.revocation && (await tx.query("SELECT 1 FROM service_setting WHERE key='place_automatic_disabled' AND value='true'::jsonb")).rowCount) return [];
   if (!options.revocation && !(await tx.query(`SELECT 1 FROM app_profile a WHERE id=$1 AND enabled AND NOT EXISTS (
     SELECT 1 FROM account_data_request r WHERE r.owner=a.id AND r.kind='close' AND r.state='requested')`, [owner])).rowCount) return [];
   const active = new Set(available.map(({ id }) => id));

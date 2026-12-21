@@ -8,11 +8,11 @@ import {activateContextFiles} from "@7book/domain/context-source";
 import {schedulePlaceEvidence} from "@7book/domain/place-work";
 
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");process.env.SEVEN_V21_CONTEXT="1";
+  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
   const owner=randomUUID(),days=["2025-02-01","2025-02-08","2025-02-15","2025-05-01","2025-01-31"],assets=days.map(()=>randomUUID());
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-reexport',$1::uuid::text,'Re-export fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     for(const [index,asset] of assets.entries()){
       const raw={"ExifIFD:DateTimeOriginal":`${days[index].replaceAll("-",":")} ${index===4?"17:30:00":"12:30:00"}`,"ExifIFD:OffsetTimeOriginal":index===4?"-08:00":"+11:00"};
       await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'Re-export photo',4000,3000,'ready')",[asset,owner,contextHash(asset)]);

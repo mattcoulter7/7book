@@ -1,5 +1,7 @@
 # v2.3 staged rollout and rollback
 
+> Historical rollout record for this release. For current deployment and operational controls see [latest-only operations](latest-only-operations.md). Runtime flags and cohort commands described here have been retired. This record retains its original evidence and limitations.
+
 Use only isolated fixtures until the v2.3 A01–A14 and V01–V10 ledger, independent review and comparison index pass. Existing v2/v2.1 gate decisions, manually corrected places, archived projects and snapshots retain their meaning. No production action was authorised for this implementation.
 
 ## Staging and verification

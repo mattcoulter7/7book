@@ -6,13 +6,12 @@ import { inspectAsset, readAccountGallery, updateGallery } from "@7book/domain/a
 import { receiveSidecar } from "@7book/domain/metadata";
 import { readPersonalPlaces, readPlaceDirectory } from "@7book/domain/personal-places";
 import { listLibraryRemovals } from "@7book/domain/asset-lifecycle";
-import { changePhotoPlacement, placementAction, requirePlacementVersion, v2Owner } from "@7book/domain/photo-placement";
+import { changePhotoPlacement, placementAction, requirePlacementVersion } from "@7book/domain/photo-placement";
 import { createProject, addBatchToBook, createBookFromPhotos } from "@7book/domain/projects";
 import { approveUploadReview, finishPartialUpload } from "@7book/domain/upload-review";
 import { pool } from "@7book/db";
 import { applyGallerySelection, browseGalleryResults, createGallerySelection, galleryBrowseInput, gallerySnapshotAction, gallerySnapshotInput, gallerySelectionMembership, galleryDayInput, toggleGalleryDays, galleryNarrowInput, narrowGallerySelection } from "@7book/domain/gallery-selection";
 import { removeContextSource } from "@7book/domain/context-source";
-import { v22UxEnabled } from "@7book/domain/ux-version";
 
 const updateLimit = 220_000;
 // Each selected UUID takes 39 bytes in a compact JSON array.
@@ -38,9 +37,8 @@ export async function GET(request: Request) {
       return Response.json({ places }, { headers: { "cache-control": "private, no-store" } });
     }
     const placeAssets = place ? (await readPlaceDirectory(user.id)).find((item) => item.id === place)?.assets ?? [] : undefined;
-    const modern = v22UxEnabled(user.id) && (project ? Boolean((await pool.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND pipeline_version=2", [project, user.id])).rowCount) : await v2Owner(pool, user.id));
     const result = query.get("removed") === "1" ? await listLibraryRemovals(user.id)
-      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, modern || after ? { after, limit: modern ? galleryPageSize : undefined } : undefined);
+      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, { after, limit: galleryPageSize });
     const selection = id.optional().parse(query.get("selection") ?? undefined);
     if (selection && "photos" in result && Array.isArray(result.photos)) return Response.json({ ...result, selected: await gallerySelectionMembership(user.id, selection, project,
       query.get("reuse") === "1", result.photos.map(({ id }) => id)) }, { headers: { "cache-control": "private, no-store" } });

@@ -26,7 +26,7 @@ async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_e2e");
   const { owner, project } = JSON.parse(await readFile(".local/v2-ingestion-evidence/rendered-39.json", "utf8"));
   const data = await readBook(owner, project);
-  assert.ok(data && data.book.pipeline_version === 2);
+  assert.ok(data && data.visits.length > 0, "The proof uses actual dated place visits.");
   const index = bookOccurrences(data.scene);
   const secondary = Object.values(index.byAsset).flat().find((item) => item.role === "interior" && item.frame > 0 &&
     data.visits.some((visit) => visit.id === item.memory && data.visits.some((other) => other.id !== item.memory && other.placeId === visit.placeId && index.byMemory[other.id]?.length)));

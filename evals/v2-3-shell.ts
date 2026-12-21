@@ -40,7 +40,7 @@ async function main() {
         const boxes = Object.fromEntries(Object.entries({ header: "header.site-header", brand: "header .wordmark", nav: "header nav", content: ".wave-content", proof: ".book-spread", pager: ".print-nav" }).map(([key, selector]) => {
           const box = document.querySelector(selector)!.getBoundingClientRect(); return [key, { x: box.x, y: box.y, width: box.width, height: box.height, bottom: box.bottom }];
         })) as Record<"header"|"brand"|"nav"|"content"|"proof"|"pager", {x:number;y:number;width:number;height:number;bottom:number}>;
-        const controls=[...document.querySelectorAll<HTMLElement>(".prototype-pager a,.prototype-pager summary,.prototype-pager .page-arrow")]
+        const controls=[...document.querySelectorAll<HTMLElement>(".proof-pager a,.proof-pager summary,.proof-pager .page-arrow")]
           .filter(item=>item.getBoundingClientRect().width>0&&item.getBoundingClientRect().height>0&&!item.closest(".book-contents-grid,.book-setting-fields"))
           .map(item=>({label:item.textContent||item.getAttribute("aria-label"),rect:item.getBoundingClientRect()}));
         const collisions=controls.flatMap((a,index)=>controls.slice(index+1).filter(b=>a.rect.left<b.rect.right-2&&a.rect.right>b.rect.left+2&&a.rect.top<b.rect.bottom-2&&a.rect.bottom>b.rect.top+2).map(b=>[a.label,b.label]));

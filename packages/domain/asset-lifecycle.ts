@@ -7,21 +7,21 @@ import { detachBookPhotos, requireRemovalImpact } from "./photo-removal";
 import { schedulePlaceEvidence } from "./place-work";
 
 const retained = `EXISTS (SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project
-  WHERE pa.asset=a.id AND pa.included AND NOT p.library_import)
-  OR EXISTS (SELECT 1 FROM project p WHERE p.cover_asset=a.id)
+  WHERE pa.asset=a.id AND pa.included AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft)
+  OR EXISTS (SELECT 1 FROM project p WHERE p.cover_asset=a.id AND NOT p.historical_archive AND NOT p.conversion_draft)
   OR EXISTS (SELECT 1 FROM snapshot_asset s WHERE s.asset=a.id)`;
 
 export async function trashLibraryPhotos(owner: string, input: string[], impactKey?: string) {
   const assets = [...new Set(input)].sort();
   return transaction(async (tx) => {
-    const { rows: books } = await tx.query<{ id: string }>(`SELECT id FROM project p WHERE owner=$1 AND NOT library_import
+    const { rows: books } = await tx.query<{ id: string }>(`SELECT id FROM project p WHERE owner=$1 AND NOT library_import AND NOT historical_archive AND NOT conversion_draft
       AND (cover_asset=ANY($2::uuid[]) OR EXISTS (
         SELECT 1 FROM project_asset WHERE project=p.id AND included AND asset=ANY($2::uuid[]))) ORDER BY id FOR UPDATE`, [owner, assets]);
     const projectIds = books.map(({ id }) => id);
     const { rows } = await tx.query<{ id: string }>(`SELECT a.id FROM asset a
       WHERE owner=$1 AND id=ANY($2::uuid[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`, [owner, assets]);
     if (rows.length !== assets.length) throw new BookError("PHOTO_UNAVAILABLE", "Some photos are no longer available.", 409);
-    const changedBooks = await tx.query(`SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND NOT p.library_import
+    const changedBooks = await tx.query(`SELECT 1 FROM project_asset pa JOIN project p ON p.id=pa.project AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft
       WHERE pa.owner=$1 AND pa.asset=ANY($2::uuid[]) AND pa.included AND NOT (p.id=ANY($3::uuid[])) LIMIT 1`,
     [owner, assets, projectIds]);
     if (changedBooks.rowCount) {
@@ -92,6 +92,11 @@ export async function clearPendingPurge(tx: Tx, owner: string, sha256: string) {
   await tx.query("UPDATE imported_sidecar SET asset=NULL WHERE asset=$1", [asset.id]);
   await tx.query("UPDATE imported_sidecar SET related_assets=array_remove(related_assets,$1) WHERE $1=ANY(related_assets)", [asset.id]);
   await tx.query("DELETE FROM imported_photo_name WHERE asset=$1", [asset.id]);
+  // Historical copies do not extend photo retention. Clear their dependent cover
+  // and hero references only when this photo's explicit removal is permanently purged.
+  await tx.query(`UPDATE project SET cover_asset=NULL WHERE cover_asset=$1 AND (historical_archive OR conversion_draft)`, [asset.id]);
+  await tx.query(`UPDATE memory m SET hero=NULL FROM project p WHERE m.project=p.id AND m.hero=$1
+    AND (p.historical_archive OR p.conversion_draft)`, [asset.id]);
   await tx.query("DELETE FROM project_asset WHERE asset=$1", [asset.id]);
   await tx.query("DELETE FROM asset WHERE id=$1", [asset.id]);
   return true;

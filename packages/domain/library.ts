@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { BookError, correction, id, ids, revision } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { lockProject, touchBook } from "./memories";
-import { queueGrouping } from "./memory-grouping";
+import { syncPlaceDayMemories } from "./place-day";
 import { cancelActivity } from "./cancel-activity";
 import { detachBookPhotos, requireRemovalImpact } from "./photo-removal";
 import { schedulePlaceEvidence, scheduleRestoredBookEvidence } from "./place-work";
@@ -23,7 +23,6 @@ export const libraryAction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("remove"), assets: ids, impactKey: z.string().regex(/^[a-f0-9]{64}$/u).optional() }),
   z.object({ op: z.literal("cancel"), upload: id }),
   z.object({ op: z.literal("retryUpload"), upload: id }),
-  z.object({ op: z.literal("correctMetadata"), asset: id, revision, fields: correction }),
 ]);
 
 // Record attachment identity and customer-controlled edits. Automatic placement,
@@ -45,7 +44,7 @@ async function attachmentIntent(tx: Tx, owner: string, project: string, assets: 
 export async function undoBookRemoval(owner: string, project: string, change: string) {
   return transaction(async (tx) => {
     const book = await lockProject(tx, owner, project);
-    if (book.pipeline_version !== 2 || book.conversion_draft) throw new BookError("UNDO_STALE", "This book changed. Review its photos.", 409);
+    if (book.conversion_draft) throw new BookError("UNDO_STALE", "This book changed. Review its photos.", 409);
     const { rows: [record] } = await tx.query<{ result: { project: string; assets: string[]; intent: unknown[] } }>(`SELECT result FROM idempotency
       WHERE owner=$1 AND scope='library:remove-undo' AND key=$2 FOR UPDATE`, [owner, change]);
     if (!record || record.result.project !== project || !isDeepStrictEqual(await attachmentIntent(tx, owner, project, record.result.assets, false), record.result.intent))
@@ -58,7 +57,7 @@ export async function undoBookRemoval(owner: string, project: string, change: st
 export async function undoLibraryAttachment(owner: string, project: string, change: string) {
   return transaction(async (tx) => {
     const book = await lockProject(tx, owner, project);
-    if (book.pipeline_version !== 2 || book.conversion_draft) throw new BookError("UNDO_STALE", "This book changed. Review its photos.", 409);
+    if (book.conversion_draft) throw new BookError("UNDO_STALE", "This book changed. Review its photos.", 409);
     const { rows: [record] } = await tx.query<{ result: { project: string; assets: string[]; intent: unknown[] } }>(`SELECT result FROM idempotency
       WHERE owner=$1 AND scope='library:attach-undo' AND key=$2 FOR UPDATE`, [owner, change]);
     if (!record || record.result.project !== project || !isDeepStrictEqual(await attachmentIntent(tx, owner, project, record.result.assets), record.result.intent))
@@ -74,16 +73,14 @@ export async function attachLibraryPhotos(tx: Tx, owner: string, project: string
   if (rows.length !== assets.length) throw new BookError("PHOTO_NOT_FOUND", "Some photos are unavailable in your library.", 404);
   const { rows: attached } = await tx.query<{ asset: string }>(`INSERT INTO project_asset(project,owner,asset) SELECT $1,$2,asset FROM unnest($3::uuid[]) asset
     ON CONFLICT (project,asset) DO UPDATE SET included=true,imported_at=now() WHERE NOT project_asset.included RETURNING asset`, [project, owner, assets]);
-  await queueGrouping(tx, project, attached.map(({ asset }) => asset));
-  if (current.pipeline_version === 2) {
-    await schedulePlaceEvidence(tx, owner, attached.map(({ asset }) => asset));
-    await scheduleRestoredBookEvidence(tx, owner, project, attached.map(({ asset }) => asset));
-  }
+  await syncPlaceDayMemories(tx, project, attached.map(({ asset }) => asset));
+  await schedulePlaceEvidence(tx, owner, attached.map(({ asset }) => asset));
+  await scheduleRestoredBookEvidence(tx, owner, project, attached.map(({ asset }) => asset));
   const { rows: [saved] } = await tx.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1", [project]);
   if (attached.length && saved.revision === current.revision) await touchBook(tx, project);
   const attachedIds = attached.map(({ asset }) => asset);
   let change: string | undefined;
-  if (recordUndo && current.pipeline_version === 2 && attachedIds.length) {
+  if (recordUndo && attachedIds.length) {
     change = randomUUID();
     await tx.query("INSERT INTO idempotency(owner,scope,key,result) VALUES($1,'library:attach-undo',$2,$3)",
       [owner, change, { project, assets: attachedIds, intent: await attachmentIntent(tx, owner, project, attachedIds) }]);
@@ -107,26 +104,13 @@ export async function editLibrary(owner: string, project: string, data: z.infer<
     if (current.conversion_draft && (data.op === "attach" || data.op === "remove")) {
       throw new BookError("CONVERSION_REVIEW", "Review the existing photos before activating this conversion.", 409);
     }
-    if (data.op === "correctMetadata") {
-      if (current.pipeline_version === 2) throw new BookError("BOOK_VERSION", "Use the photo’s place or date to edit it.", 409);
-      if (current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "Review the refreshed exceptions and try again.", 409);
-      const updated = await tx.query(`UPDATE project_asset pa SET overrides=overrides || $3::jsonb
-        WHERE project=$1 AND asset=$2 AND included
-          AND EXISTS (SELECT 1 FROM clustering_exception e WHERE e.project=pa.project AND e.asset=pa.asset AND e.resolution IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM memory_asset ma WHERE ma.project=pa.project AND ma.asset=pa.asset)`,
-      [project, data.asset, data.fields]);
-      if (!updated.rowCount) throw new BookError("PHOTO_UNAVAILABLE", "This photo is no longer awaiting metadata review.", 409);
-      await queueGrouping(tx, project, data.asset);
-      await touchBook(tx, project);
-      return;
-    }
     const assets = [...new Set(data.assets)];
     if (data.op === "attach") {
       return attachLibraryPhotos(tx, owner, project, assets, current);
     } else {
-      if (current.pipeline_version === 2 || data.impactKey) await requireRemovalImpact(tx, owner, assets, project, data.impactKey);
+      await requireRemovalImpact(tx, owner, assets, project, data.impactKey);
       await detachBookPhotos(tx, [project], assets);
-      if (current.pipeline_version === 2 && assets.length) {
+      if (assets.length) {
         const change = randomUUID();
         await tx.query("INSERT INTO idempotency(owner,scope,key,result) VALUES($1,'library:remove-undo',$2,$3)",
           [owner, change, { project, assets, intent: await attachmentIntent(tx, owner, project, assets, false) }]);

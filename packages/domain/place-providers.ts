@@ -34,7 +34,7 @@ export const personalPlaceProvider: PlaceProvider = {
 
 export const geoapifyPlaceProvider: PlaceProvider = {
   async lookup({ owner, point, sign, context }, signal) {
-    if (context || !usesGeoapify() || process.env.SEVEN_V2_PUBLIC_LOOKUP !== "1") return [];
+    if (context || !usesGeoapify() || process.env.PLACE_PUBLIC_LOOKUP !== "1") return [];
     const rows = point ? await placesAtPin(point, signal, true, owner) : sign ? await searchGeoapify(sign, undefined, signal, true, false, owner) : [];
     return rows.flatMap((row) => row.specific && row.providerId ? [{
       id: "geoapify:" + row.providerId, externalId: row.providerId, label: row.placeLabel,
@@ -50,7 +50,7 @@ const spatialResult = z.object({ available: z.boolean(), matches: z.array(z.obje
 
 export const spatialPlaceProvider: PlaceProvider = {
   async lookup({ point, sign, address, radius, context }, signal) {
-    if ((!point && !(context && sign)) || process.env.SEVEN_V2_SPATIAL_LOOKUP !== "1") return [];
+    if ((!point && !(context && sign)) || process.env.PLACE_SPATIAL_LOOKUP !== "1") return [];
     const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/place-lookup", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ latitude: point?.latitude ?? null, longitude: point?.longitude ?? null,

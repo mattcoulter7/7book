@@ -9,6 +9,7 @@ import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, previousEditorialVersion, rubric } from "@7book/ai/editorial";
 import { regenerateNames, runStory } from "@7book/domain/stories";
 import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
+import { applyPlacement } from "@7book/domain/photo-placement";
 import type { IngestionTask } from "@7book/domain/task-state";
 
 const evidence = ".local/v050-evidence";
@@ -19,10 +20,9 @@ const coordinate = { latitude: -37.8304, longitude: 144.9796 };
 async function main() {
   await mkdir(evidence, { recursive: true });
   const fixture = await seed();
-  const [memory] = fixture.memories;
+  let [memory] = fixture.memories;
   const assets = fixture.assets.slice(6, 13);
   const bookPath = `/projects/${fixture.project}`;
-  const memoryPath = `${bookPath}?view=memories&memory=${memory}`;
   const endpoint = `${bookPath.replace("/projects", "/api/projects")}/workspace`;
   const guest = randomUUID(), guestToken = randomUUID(), email = `${guest}@example.test`;
   const checksum = createHash("sha256").update(assets[0]).digest("hex");
@@ -32,8 +32,11 @@ async function main() {
       VALUES ($1::uuid,'v050-fixture',$1::text,'Garden editor',true,$2)`, [guest, email]);
     await tx.query('INSERT INTO "user" VALUES ($1,$2,$3,true,null,now(),now())', [guest, "Garden editor", email]);
     await tx.query(`INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$1,now()+interval '2 hours',now(),now())`, [guest, guestToken]);
-    await tx.query("UPDATE memory SET automatic_picks=true,location='',context_note='Private fixture note' WHERE id=$1", [memory]);
-    await tx.query("UPDATE project_asset SET overrides=$3 WHERE project=$1 AND asset=ANY($2::uuid[])", [fixture.project, assets, coordinate]);
+    const { rows: members } = await tx.query<{asset:string}>("SELECT asset FROM memory_asset WHERE memory=$1", [memory]);
+    await applyPlacement(tx, owner, fixture.project, { op: "namePlace", assets: members.map(({asset})=>asset), request: randomUUID(),
+      place: { label: venue, point: coordinate } });
+    memory = (await tx.query<{memory:string}>("SELECT memory FROM memory_asset WHERE project=$1 AND asset=$2", [fixture.project, assets[0]])).rows[0].memory;
+    await tx.query("UPDATE memory SET automatic_picks=true,title_manual=false,selection_accepted=false,context_note='Private fixture note' WHERE id=$1", [memory]);
     await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
       SELECT asset,'analysis',preprocess_version,storage_key,width,height,$2 FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [assets[0], checksum]);
     await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms) VALUES ($1,$2,$3,$4,$5,0)`,
@@ -47,6 +50,7 @@ async function main() {
         [asset, embeddingSpace, lock.preprocessingVersion, key, JSON.stringify(vector)]);
     }
   });
+  const memoryPath = `${bookPath}?view=memories&memory=${memory}`;
 
   let providerCalls = 0;
   const server = createServer((request, response) => {
@@ -112,13 +116,14 @@ async function main() {
 
     await page.keyboard.press("Escape");
     await page.goto(origin + bookPath + "?view=book");
+    await page.locator("#book-settings > summary").click();
     await page.getByLabel("Photos per memory").selectOption("2");
     await page.waitForFunction((url) => fetch(url).then((response) => response.json()).then((data) => data.memory.pick_count === 2),
       origin + endpoint + "?memory=" + memory);
     await page.goto(origin + memoryPath);
-    await page.getByText("2/2 picked").waitFor();
+    await page.getByText("2 picked", { exact: true }).waitFor();
     await page.reload();
-    await page.getByText("2/2 picked").waitFor();
+    await page.getByText("2 picked", { exact: true }).waitFor();
     assert.equal((await readMemory(page)).picks.length, 2);
     await page.getByText("How picks are suggested", { exact: true }).click();
     await page.getByText(/Suggested in round/).first().waitFor();
@@ -172,13 +177,14 @@ async function main() {
     assert.equal(providerCalls, 0);
     assert.equal((await post(editor, op((await readMemory(editor)).memory.revision, "Our garden day"))).status(), 200);
     assert.equal((await regenerateNames(owner, fixture.project, [memory])).queued, 0);
-    await editor.reload();
+    await editor.goto(origin + memoryPath);
+    assert.equal((await readMemory(editor)).memory.title, "Our garden day");
     await editor.getByRole("heading", { name: "Our garden day", exact: true }).waitFor();
-    await editor.getByRole("button", { name: "Edit place", exact: true }).tap();
-    await editor.getByRole("textbox", { name: "Place name" }).fill(restaurant);
-    await editor.getByRole("button", { name: "Use this place", exact: true }).tap();
-    await editor.getByRole("textbox", { name: "Place name" }).waitFor({ state: "detached" });
-    assert.equal((await readMemory(editor)).memory.location, restaurant);
+    // Editors may use existing places in the book, but cannot introduce a private owner's place.
+    const rejectedPlace = await post(editor, {type:"memory",memory,input:{op:"story",fields:{
+      revision:(await readMemory(editor)).memory.revision,location:restaurant,coordinates:coordinate}}});
+    assert.equal(rejectedPlace.status(),403);
+    assert.equal((await readMemory(editor)).memory.location, venue);
     await editor.getByRole("heading", { name: "Our garden day", exact: true }).waitFor();
     await page.reload();
     await page.getByRole("button", { name: "Manage access", exact: true }).click();

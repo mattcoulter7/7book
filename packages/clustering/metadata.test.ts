@@ -90,3 +90,19 @@ test("Takeout uses the local capture day when the photo has a reliable location"
   assert.equal(meta.inferredZone, "Australia/Melbourne");
   assert.equal(normalizeMetadata({ "7book:Sidecars": { date: sidecar } }).localDate, "2026-09-14");
 });
+
+test("GPS supplies the capture zone and explicit offsets resolve daylight-saving folds", () => {
+  const place = { "Composite:GPSLatitude": -37.81, "Composite:GPSLongitude": 144.96 };
+  const at = (wall: string, offset?: string) => ({
+    ...place, "ExifIFD:DateTimeOriginal": wall, "ExifIFD:OffsetTimeOriginal": offset,
+  });
+  for (const wall of ["2026:04:05 02:30:00", "2026:10:04 02:30:00"]) {
+    assert.equal(normalizeMetadata(at(wall)).instant, null);
+  }
+  const explicit = at("2026:04:05 02:30:00", "+11:00");
+  assert.equal(Date.parse(normalizeMetadata(explicit).instant!), Date.parse("2026-04-04T15:30:00Z"));
+  assert.equal(Date.parse(normalizeMetadata(at("2026:04:06 14:00:00")).instant!), Date.parse("2026-04-06T04:00:00Z"));
+  const beforeMidnight = normalizeMetadata({ ...at("2026:04:06 01:00:00"), "Composite:GPSDateTime": "2026:04:05 15:00:00Z" });
+  assert.equal(beforeMidnight.localDate, "2026-04-06");
+  assert.equal(Date.parse(beforeMidnight.instant!), Date.parse("2026-04-05T15:00:00Z"));
+});

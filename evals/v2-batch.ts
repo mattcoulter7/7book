@@ -1,15 +1,15 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { pool, transaction } from "@7book/db";
 import { archiveProject, createProject } from "@7book/domain/projects";
-import { requirePlacementVersion } from "@7book/domain/photo-placement";
-import { correctPhotos, readAccountGallery } from "@7book/domain/account-gallery";
+import { placementAction, requirePlacementVersion } from "@7book/domain/photo-placement";
+import { readAccountGallery } from "@7book/domain/account-gallery";
 import { changePhotoPlacement, canonicalPlace } from "@7book/domain/photo-placement";
-import { readBoard, editBoard } from "@7book/domain/board";
+import { readBoard, editBoard, boardAction } from "@7book/domain/board";
 import { readBook, editBook } from "@7book/domain/books";
-import { editMemory, readMemory, substituteStandout } from "@7book/domain/memories";
+import { editMemory, readMemory } from "@7book/domain/memories";
 import { auditPlaceDayMemories, syncPlaceDayMemories } from "@7book/domain/place-day";
-import { queueGrouping, groupPhoto } from "@7book/domain/memory-grouping";
+
 import { editLibrary, undoBookRemoval } from "@7book/domain/library";
 import { photoRemovalImpact } from "@7book/domain/photo-removal";
 import { normalizeMetadata } from "@7book/clustering/metadata";
@@ -65,8 +65,6 @@ async function run() {
   }
   const places = await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'fixture',$1::uuid::text,'V2 batch fixture',true)", [owner]);
-    await tx.query(`INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true))
-      ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value`, [owner]);
     await tx.query("INSERT INTO project(id,owner,title,library_import) VALUES ($1,$2,'Fixture library',true)", [library, owner]);
     for (const [index, batch] of batches.entries()) await tx.query("INSERT INTO import_batch(id,project,owner,client_key,closed_at) VALUES ($1,$2,$3,$4,now())", [batch, library, owner, "zip-" + index]);
     for (const [index, capture] of captures.entries()) {
@@ -103,11 +101,11 @@ async function run() {
   assert.equal(board.memories.reduce((sum, card) => sum + card.photos.length, 0), 36);
   await assert.rejects(pool.query("UPDATE memory_asset SET memory=$3 WHERE project=$1 AND asset=$2", [project, captures[0].id, board.memories.find((memory) => memory.location === "Café")!.id]), /v2 membership is derived/u);
   await assert.rejects(pool.query("UPDATE memory SET location='Old writer' WHERE id=$1", [board.memories[0].id]), /v2 memory locations/u);
-  await assert.rejects(editBoard(owner, project, { op: "regroupPreview", revision: board.revision }), { code: "BOOK_VERSION" });
-  await transaction((tx) => queueGrouping(tx, project, [captures[0].id]));
+  // Removed commands cannot enter the current board write boundary.
+  assert.equal(boardAction.safeParse({ op: "regroupPreview", revision: board.revision }).success, false);
+  await transaction(tx => syncPlaceDayMemories(tx, project, [captures[0].id]));
   assert.equal((await pool.query("SELECT count(*)::int FROM processing_task WHERE kind='group' AND payload->>'project'=$1", [project])).rows[0].count, 0);
-  assert.equal(await transaction((tx) => groupPhoto(tx, { id: project, timezone: "Australia/Sydney", timezone_confirmed: false },
-    { asset: captures[0].id, raw: {}, overrides: {} })), false);
+  assert.equal((await readBoard(owner, project)).memories.length, 3);
   await transaction(async (tx) => {
     await tx.query("SELECT set_config('seven.place_projection','on',true)");
     await tx.query("UPDATE memory SET hero=NULL WHERE project=$1 AND hero=$2", [other, captures[0].id]);
@@ -189,7 +187,10 @@ async function run() {
   }
   const outside = (await readBoard(owner, project)).memories.find((memory) => memory.id !== memoryId && memory.photos.some((photo) => photo.position === null))!.photos.find((photo) => photo.position === null)!;
   currentBook = (await readBook(owner, project))!;
-  await assert.rejects(substituteStandout(owner, project, { revision: currentBook.book.revision, asset: outside.id, memory: memoryId, replace: left }), { code: "PLACE_DAY_MISMATCH" });
+  const protectedMemory = (await readMemory(owner, project, memoryId))!;
+  await assert.rejects(editMemory(owner, project, memoryId, { op: "photoPreference", mode: "replace", revision: protectedMemory.memory.revision,
+    bookRevision: currentBook.book.revision, asset: outside.id, replace: left }), { code: "INVALID_SELECTION" });
+  assert.deepEqual((await readMemory(owner, project, memoryId))!.picks, protectedMemory.picks);
   await assert.rejects(editBook(owner, project, { op: "export", revision: currentBook.book.revision, request: randomUUID(), expectedCover: currentBook.cover?.id ?? null,
     manualReview: true, acceptResolution: true }), { code: "PREVIEW_CHANGED" });
   const exportInput = { op: "export" as const, revision: currentBook.book.revision, request: randomUUID(), expectedCover: currentBook.cover?.id ?? null,
@@ -241,8 +242,8 @@ async function run() {
   const otherSunday = beforeRemoval.memories.find((card) => card.day === "2025-02-02")!;
   const sundayAssets = otherSunday.photos.map(({ id }) => id);
   const impact = await photoRemovalImpact(owner, sundayAssets, other);
-  assert.deepEqual(impact.books.map(({ pipelineVersion, empty }) => ({ pipelineVersion, empty })), [
-    { pipelineVersion: 2, empty: [otherSunday.title] },
+  assert.deepEqual(impact.books.map(({ empty }) => ({ empty })), [
+    { empty: [otherSunday.title] },
   ]);
   await assert.rejects(editLibrary(owner, other, { op: "remove", assets: sundayAssets }), { code: "REMOVAL_CHANGED" });
   await editLibrary(owner, other, { op: "remove", assets: sundayAssets, impactKey: impact.key });
@@ -291,7 +292,7 @@ async function run() {
   await pool.query("DELETE FROM project_share WHERE project=$1 AND viewer=$2", [project, editor]);
   await assert.rejects(changePhotoPlacement(editor, project, { op: "undoPlacement", change: shared.change, request: randomUUID() }), { code: "BOOK_NOT_FOUND" });
   assert.throws(() => requirePlacementVersion(project, { op: "clearPlace", assets: [captures[0].id], request: randomUUID() }), { code: "PLACEMENT_CHANGED" });
-  await assert.rejects(transaction((tx) => correctPhotos(tx, owner, { op: "correct", project, assets: [captures[0].id], fields: { placeLabel: "Legacy edit" } })), { code: "BOOK_VERSION" });
+  assert.equal(placementAction.safeParse({ op: "correct", project, assets: [captures[0].id], fields: { placeLabel: "Legacy edit" } }).success, false);
   if (render) {
     const deadline = Date.now() + 120_000;
     for (;;) {

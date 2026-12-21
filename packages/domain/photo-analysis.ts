@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { embeddingSpace, lock } from "@7book/ai";
-import { editorialVersion, legacyEditorialVersion, legacyRubric, ratePhoto, rubric } from "@7book/ai/editorial";
+import { editorialVersion, ratePhoto, readableEditorialVersions, rubric } from "@7book/ai/editorial";
 import { BookError, id } from "@7book/contracts";
 import { pool, transaction, type Tx } from "@7book/db";
 import { readBlob } from "@7book/storage";
@@ -10,7 +10,7 @@ import { hosted } from "./credits";
 import { admitPhotoAnalysis, beginHostedAnalysis, failHostedAnalysis, finishHostedAnalysis } from "./hosted-processing";
 import { queueAnalysis } from "./analysis-queue";
 import { lockOriginal } from "./asset-lifecycle";
-import { queueGrouping } from "./memory-grouping";
+import { syncPlaceDayMemories } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
 import { assessmentModel, recordAssessment } from "./assessment-cost";
 
@@ -23,9 +23,11 @@ const vectorSchema = z.object({ vector: z.array(z.number()).length(768) }).refin
 
 export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal?: AbortSignal) {
   const { asset, checksum, reassess } = payload.parse(task.payload);
-  const legacy = stage === "vision" && task.input_key.includes(":" + legacyEditorialVersion + ":");
-  const kind = legacy ? legacyRubric : rubric;
-  const modelVersion = legacy ? legacyEditorialVersion : editorialVersion;
+  if (stage === "vision" && !readableEditorialVersions.some((version) => task.input_key.startsWith(`${asset}:${version}:${checksum}`))) {
+    return transaction((tx) => finishIngestionTask(tx, task));
+  }
+  const kind = rubric;
+  const modelVersion = editorialVersion;
   const { rows: [file] } = await pool.query<{ storage_key: string; cached: boolean; owner: string;
     approval: string | null; approved_model: string | null; previously_assessed: boolean }>(`SELECT d.storage_key,a.owner,
     a.assessment_approval AS approval,b.quote->>'model' AS approved_model,
@@ -52,7 +54,7 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
     });
   }
   if (hosted) {
-    const admission = legacy ? "ineligible" : await beginHostedAnalysis(task, asset, checksum, reassess);
+    const admission = await beginHostedAnalysis(task, asset, checksum, reassess);
     if (admission === "paused") return releaseIngestionTask(task, 300, false);
     if (admission === "ineligible") {
       await transaction(async (tx) => {
@@ -79,14 +81,14 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       await tx.query(`INSERT INTO asset_embedding(asset,space,preprocess_version,input_checksum,embedding)
         VALUES ($1,$2,$3,$4,$5::vector) ON CONFLICT DO NOTHING`, [asset, embeddingSpace, lock.preprocessingVersion, checksum, JSON.stringify(vector)]);
       const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
-        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
-      for (const book of books) await queueGrouping(tx, book.project, asset);
+        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL AND NOT p.conversion_draft`, [asset]);
+      for (const book of books) await syncPlaceDayMemories(tx, book.project, [asset]);
       await schedulePlaceEvidence(tx, file.owner, [asset]);
       await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });
   } else {
-    const { assessment, elapsedMs, usage, costUsd } = await ratePhoto(await buffer(await readBlob(file.storage_key)), legacy, signal).catch((error) => {
+    const { assessment, elapsedMs, usage, costUsd } = await ratePhoto(await buffer(await readBlob(file.storage_key)), signal).catch((error) => {
       if (error instanceof z.ZodError) throw new Error("Photo assessment returned incomplete data.");
       throw error;
     });
@@ -98,13 +100,13 @@ export async function runPhotoAnalysis(task: IngestionTask, stage: Stage, signal
       [asset, kind, modelVersion, checksum, assessment, elapsedMs, Boolean(reassess)]);
       await recordAssessment(tx, asset, file.owner, Boolean(reassess) || file.previously_assessed, usage, !reassess, costUsd, elapsedMs);
       const { rows: books } = await tx.query<{ project: string }>(`SELECT pa.project FROM project_asset pa JOIN project p ON p.id=pa.project
-        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL`, [asset]);
-      for (const book of books) await queueGrouping(tx, book.project, asset);
+        WHERE pa.asset=$1 AND pa.included AND NOT p.library_import AND p.archived_at IS NULL AND NOT p.conversion_draft`, [asset]);
+      for (const book of books) await syncPlaceDayMemories(tx, book.project, [asset]);
       await schedulePlaceEvidence(tx, file.owner, [asset]);
       await tx.query(`UPDATE memory SET automatic_title_attempted=false WHERE automatic_picks AND NOT protected AND NOT title_manual
         AND title='Untitled memory' AND EXISTS (SELECT 1 FROM selection_item WHERE memory=memory.id AND asset=$1)
         AND NOT EXISTS (SELECT 1 FROM memory_story_draft WHERE memory=memory.id AND state='pending')`, [asset]);
-      if (!legacy && !reassess) await finishHostedAnalysis(tx, asset, checksum, stage);
+      if (!reassess) await finishHostedAnalysis(tx, asset, checksum, stage);
       await finishIngestionTask(tx, task);
     });
   }

@@ -6,10 +6,10 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 |---|---|---|
 | UX-001 | Date heading overlaps preceding/next photo; sparse days leave enormous blanks | Normal-flow/measured rows, no intersecting headings/tiles at every viewport; compact packing |
 | UX-002 | Header says 0 photos while gallery has photos | Counts and visible membership agree, including after refresh and pending uploads |
-| UX-003 | Plus button used for photo selection | Familiar check circle; no ambiguity with add-to-book |
+| UX-003 | Plus button used for photo selection | Show the shared square check and keep the add-to-book action distinct |
 | UX-004 | Individual checkbox clicking and scattered controls | Additive shift ranges, date group select, contextual bulk actions, touch alternative |
 | UX-005 | Clicking image exposes a whole inspector panel | Photo-first lightbox with minimal contextual actions |
-| UX-006 | Activity occupies sidebar button | Nonmodal floating overlay when activity exists; persistence and discoverable history |
+| UX-006 | Activity occupies sidebar button | Nonmodal Activity from the header, persistent and discoverable history |
 | UX-007 | Processing jumps 0→30→75 and stalls | Truthful stages/counts or indeterminate progress, no invented timer percent |
 | UX-008 | Separate save note, save picks, check text fit, bottom Memory Story form | Inline autosave; thought cloud in header; automatic validation and regeneration |
 | UX-009 | Focal point coordinate sliders | Automatic crop; no numeric/sliders in ordinary UX |
@@ -17,7 +17,7 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-011 | Move-here boxes / assignment dropdowns | Drag preview and neighbors slide before drop; transient new-memory insertion |
 | UX-012 | Scroll arrows despite no overflow | Show only available direction, keyboard/touch path |
 | UX-013 | Missing metadata/file name dominates grid | Small status glyphs, details on demand; calendar/map picking |
-| UX-014 | Profile navigation loses sidebar | Persistent shell and bottom profile menu |
+| UX-014 | Account navigation loses the workspace shell | Persistent horizontal header, labelled Account menu, focus and return preserved |
 | UX-015 | Unrated and unsorted photos look excluded | Only confirmed non-picks subdued; processing and selection distinct |
 | UX-016 | Ratings cluster around 7/10 | Calibrated ranking evaluated on representative dataset; no fabricated spread |
 | UX-017 | World map for Melbourne book | Auto frame real region and pins, handle missing coordinates honestly |
@@ -71,7 +71,7 @@ These come from the actual 7book discussion and screenshots, not guessed source-
 | UX-056 | A manually named venue had to be entered again on every visit | Keep a searchable owner-scoped library of confirmed places from photos and memories. Match within 35 metres for coordinate lookup, show source and distance, and keep private results out of provider caches. Verify radius, owner isolation, fallback and gallery reload in `evals/upload-place-followup.ts`. |
 | UX-057 | Calendar place suggestions were visible in the place editor but had no photo-viewer badge | Use the same top-left suggestion action for active Calendar, nearby and rotation suggestions. Verify keyboard/touch access to the suggested place in `evals/upload-place-followup.ts`. |
 
-The manual acceptance, trip, split/regroup and review-queue portions of UX-034, UX-036, UX-040, UX-045, UX-048 and UX-057 remain regression checks for v1. In v2, independently supported automatic placement can be committed by an enabled rule, with visible scope, provenance and Undo. Apply the raw metadata, accessibility, uncertainty, non-propagation and persistence safeguards to both pipelines.
+Historical trip, live Calendar, split/regroup and separate review-queue examples record failures in earlier releases. The current experience uses flat place-day memories, scoped placement, private context imports and a useful optional question on the proof. For those historical cases, test the same protections for raw metadata, accessibility, uncertainty, non-propagation, editorial intent and persistence in the current commands. The applicable place-day, navigation, worker and print regression cases below cover these outcomes.
 
 | ID | Scenario | Required observable outcome |
 |---|---|---|

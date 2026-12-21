@@ -2,7 +2,6 @@ import { BookError } from "@7book/contracts";
 import { pool, transaction } from "@7book/db";
 import { hosted, lockBilling } from "./credits";
 import { notify } from "./notifications";
-import { disconnectGoogleCalendar } from "./google-calendar";
 import { lockOwnerContext } from "./context-epoch";
 
 export async function checkAccountInactivity() {
@@ -46,7 +45,7 @@ export async function requestAccountClosure(owner: string, confirm: string) {
       SET owner=excluded.owner RETURNING id`, [owner]);
     await notify(tx, owner, "closure", "account-close:" + request.id);
   });
-  await disconnectGoogleCalendar(owner);
+  await pool.query("UPDATE google_calendar_connection SET refresh_secret='retired',needs_reconnect=true WHERE owner=$1", [owner]);
 }
 
 export async function cancelAccountClosure(owner: string) {

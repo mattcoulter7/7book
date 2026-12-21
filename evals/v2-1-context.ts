@@ -21,7 +21,6 @@ import { type IngestionTask } from "@7book/domain/task-state";
 import { readBoard } from "@7book/domain/board";
 import { storagePath } from "@7book/storage";
 import { distanceKm } from "@7book/clustering";
-import { calendarEvents, connectGoogleCalendar, startGoogleCalendar } from "@7book/domain/google-calendar";
 import { readPlaceQuestions,decidePlaceGroup,readProofOpportunity } from "@7book/domain/place-questions";
 
 const signal = new AbortController().signal;
@@ -47,15 +46,12 @@ const provider: PlaceProvider = { async lookup(q) {
 
 async function run() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT = "1";
-  process.env.SEVEN_V21_CONTEXT_AUTOMATIC = "1";
-  process.env.SEVEN_V21_CALENDAR_FILE_ONLY = "1";
   const owner = randomUUID(), library = randomUUID(), batch = randomUUID();
   const assets = Array.from({ length: 14 }, () => randomUUID());
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   await transaction(async (tx) => {
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES ($1::uuid,'fixture',$1::uuid::text,'Context fixture',true)", [owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES ('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value", [owner]);
+
     await tx.query("INSERT INTO project(id,owner,title,library_import) VALUES ($1,$2,'Context fixture library',true)", [library,owner]);
     await tx.query("INSERT INTO import_batch(id,owner,project,client_key,closed_at) VALUES ($1,$2,$3,'photos',now())", [batch,owner,library]);
     for (const [index,asset] of assets.entries()) {
@@ -299,9 +295,6 @@ async function run() {
   const discarded=await upload(book,"Timeline.json",timeline,()=>pool.query("INSERT INTO account_data_request(owner,kind,execute_after) VALUES($1,'close',now()+interval '1 day')",[owner]));
   assert.equal(discarded.status,"discarded");
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM context_import WHERE owner=$1",[owner])).rows[0].n,beforeClosing);
-  await assert.rejects(startGoogleCalendar(owner),{code:"CALENDAR_UNAVAILABLE"});
-  assert.equal(await connectGoogleCalendar(owner,"a","a".repeat(43)),false);
-  assert.deepEqual(await calendarEvents({owner,connection:randomUUID(),refresh_secret:"invalid"},0,1),[]);
   console.log(JSON.stringify({owner,book,copy,photos:14,stopOnly:0,signOnly:0,combined:1,wrongDevice:0,reverseOrder:1,contextBeforePhotos:true,batchIsolation:true,duplicate:true,removed:true,manualClear:true,staleWorker:true,undoAfterRemoval:true,joined,cancelledPlan:true,accountClosure:true,accountCascade:true,contextOnlyCharges:0,lookupCalls}));
 }
 

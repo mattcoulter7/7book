@@ -49,6 +49,35 @@ async function main() {
     assert.notDeepEqual(changed.crop, chosen.crop);
     const neighbour = pageWithFrames.frames.find((frame) => frame.asset !== chosen.asset)!;
     assert.ok(afterCrop.scene.pages.flatMap(({ frames }) => frames).some((frame) => frame.asset === neighbour.asset && JSON.stringify(frame.crop) === JSON.stringify(neighbour.crop)));
+    const currentCrop = async () => (await readBook(owner, project))!.scene.pages
+      .find((item) => item.number === occurrence.page)!.frames.find((frame) => frame.asset === chosen.asset)!.crop;
+    const retryBaseline = await currentCrop();
+    await page.getByRole("button", { name: "Crop", exact: true }).click();
+    await crop.focus();
+    await page.keyboard.press(chosen.crop.w < chosen.width * .95
+      ? (retryBaseline.x > 1 ? "ArrowRight" : "ArrowLeft")
+      : (retryBaseline.y > 1 ? "ArrowDown" : "ArrowUp"));
+    const path = `**/api/projects/${project}/workspace`;
+    await page.route(path, async (route) => {
+      if (route.request().method() !== "POST" || route.request().postDataJSON()?.input?.op !== "focal") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({ status: 503, json: { message: "The crop could not be saved." } });
+    });
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "The crop could not be saved." }).waitFor();
+    assert.deepEqual(await currentCrop(), retryBaseline, "A rejected crop must leave the committed artwork intact");
+    await page.screenshot({ path: `${evidence}/crop-save-failure.png` });
+    await page.unroute(path);
+    await page.reload({ waitUntil: "load" });
+    await page.getByRole("alert").filter({ hasText: "There’s an unsaved crop change." }).waitFor();
+    await mutate(() => page.getByRole("button", { name: "Retry crop" }).click());
+    await page.getByText("Crop saved.", { exact: true }).waitFor();
+    assert.notDeepEqual(await currentCrop(), retryBaseline);
+    await mutate(() => page.getByRole("button", { name: "Undo crop" }).click());
+    await page.getByText("Saving crop…", { exact: true }).waitFor({ state: "hidden" });
+    assert.deepEqual(await currentCrop(), retryBaseline);
     await page.getByRole("button", { name: "Switch positions", exact: true }).click();
     await mutate(() => page.getByRole("button", { name: "Switch with photo 1", exact: true }).click());
     const switched = (await readMemory(owner, project, memory))!;
@@ -86,7 +115,7 @@ async function main() {
       }, savedSize);
       console.log(`Changing size from ${savedSize} to ${value}`);
       try {
-        if(await page.locator(".prototype-book-settings").count()){
+        if(await page.locator(".book-size-settings").count()){
           await sizeControl.selectOption(value);await page.locator(`[data-size-preview="${value}"]`).waitFor();
           assert.equal((await readBook(owner,project))!.book.size,savedSize);
           await mutate(()=>page.getByRole("button",{name:"Apply size",exact:true}).click());
@@ -122,7 +151,48 @@ async function main() {
     }
     await delay(500);
     await page.screenshot({ path: `${evidence}/restored.png` });
-    console.log(JSON.stringify({ project, memory, asset: chosen.asset, cropPersisted: true, switchAndSwapUndone: true, originalPicks: originalPicks.length }));
+    const phone = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    try {
+      await authenticate(phone, token);
+      const touch = await phone.newPage();
+      touch.setDefaultTimeout(60_000);
+      await touch.goto(occurrenceLink(project, occurrence));
+      await touch.locator(`[data-frame-asset="${chosen.asset}"][aria-pressed="true"]`).waitFor();
+      const touchBaseline = await currentCrop();
+      await touch.getByRole("button", { name: "Crop", exact: true }).click();
+      const target = touch.getByRole("button", { name: /Position photo in book/ });
+      await target.evaluate(element => element.scrollIntoView({block:"center",inline:"center",behavior:"instant"}));
+      const rect = (await target.boundingBox())!;
+      assert.ok(rect.width > 0 && rect.height > 0);
+      const horizontal = (await target.getAttribute("aria-keyshortcuts"))?.includes("ArrowLeft");
+      const leading = horizontal ? touchBaseline.x : touchBaseline.y;
+      const trailing = horizontal ? chosen.width-touchBaseline.w-touchBaseline.x : chosen.height-touchBaseline.h-touchBaseline.y;
+      const direction = leading >= trailing ? 1 : -1;
+      const distance = Math.min(24, (horizontal?rect.width:rect.height)/3);
+      assert.ok(Math.max(leading,trailing)>0 && distance>2, "The current crop has room to move on the available axis");
+      const point = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      assert.ok(await target.evaluate((node, {x,y}) => node.contains(document.elementFromPoint(x,y)), point), "Touch begins on the visible crop frame, below the sticky header");
+      const done = touch.getByRole("button", { name: "Done", exact: true });
+      assert.equal(await done.isEnabled(),false);
+      const cdp = await phone.newCDPSession(touch);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      for (let step = 1; step <= 5; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{
+          x: point.x + (horizontal ? direction * step * distance/5 : 0), y: point.y + (horizontal ? 0 : direction * step * distance/5),
+        }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await cdp.detach();
+      await touch.screenshot({ path: `${evidence}/touch-crop-preview.png` });
+      await touch.waitForFunction(() => Array.from(document.querySelectorAll<HTMLButtonElement>("button")).some(button=>button.textContent?.trim()==="Done"&&!button.disabled));
+      const saved = touch.waitForResponse(response => response.url().includes("/workspace") && response.request().method() === "POST");
+      await done.click();
+      assert.ok((await saved).ok());
+      await touch.reload({ waitUntil: "load" });
+      await touch.locator(`[data-frame-asset="${chosen.asset}"][aria-pressed="true"]`).waitFor();
+      assert.notDeepEqual(await currentCrop(), touchBaseline, "Touch crop must persist across reload");
+    } finally { await phone.close(); }
+    console.log(JSON.stringify({ project, memory, asset: chosen.asset, cropPersisted: true, cropRetryAndUndo: true, touchCropPersisted: true, switchAndSwapUndone: true, originalPicks: originalPicks.length }));
   } finally { await browser.close(); }
 }
 

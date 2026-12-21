@@ -26,7 +26,7 @@ async function fixture(order: number[], sourcesFirst: boolean) {
   const owner=randomUUID(), assets=Array.from({length:6},()=>randomUUID());
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-fixture',$1::uuid::text,'Ava fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
   });
   async function addPhoto(index:number){
     const asset=assets[index], raw={"ExifIFD:DateTimeOriginal":index===4?"2025:04:01 12:30:00":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
@@ -100,7 +100,7 @@ async function fixture(order: number[], sourcesFirst: boolean) {
 
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
-  process.env.SEVEN_V21_CONTEXT="1";
+
   const results=[await fixture([0,1],false),await fixture([1,0],false),await fixture([0,1],true)];
   for(const result of results)assert.deepEqual(result.final,results[0].final);
   console.log(JSON.stringify({deterministicPropagation:results}));

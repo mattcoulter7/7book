@@ -81,12 +81,12 @@ export async function editSharing(owner: string, project: string, input: z.infer
 export async function editableProjectOwner(tx: Pick<Tx, "query">, editor: string, project: string) {
   const { rows: [book] } = await tx.query<{ owner: string }>(`SELECT p.owner FROM project p
     JOIN app_profile a ON a.id=p.owner AND a.enabled JOIN project_share s ON s.project=p.id AND s.viewer=$2 AND s.role='edit'
-    WHERE p.id=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft`, [project, editor]);
+    WHERE p.id=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft AND NOT EXISTS(SELECT 1 FROM project_history h WHERE h.project=p.id AND h.review_required)`, [project, editor]);
   return book?.owner;
 }
 
 export async function sharedProjects(viewer: string) {
-  return (await pool.query<{ id: string; title: string; role: ShareRole }>(`SELECT p.id,p.title,s.role FROM project_share s JOIN project p ON p.id=s.project
+  return (await pool.query<{ id: string; title: string; role: ShareRole }>(`SELECT p.id,p.title,CASE WHEN EXISTS(SELECT 1 FROM project_history h WHERE h.project=p.id AND h.review_required) THEN 'view' ELSE s.role END AS role FROM project_share s JOIN project p ON p.id=s.project
     JOIN app_profile author ON author.id=p.owner AND author.enabled
     WHERE s.viewer=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft ORDER BY p.updated_at DESC,p.id`, [viewer])).rows;
 }

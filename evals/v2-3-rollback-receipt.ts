@@ -16,7 +16,7 @@ async function main(){
   const raw={"ExifIFD:DateTimeOriginal":"2025:02:01 12:30:00","ExifIFD:OffsetTimeOriginal":"+11:00"};
   await transaction(async tx=>{
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-receipt-rollback',$1::uuid::text,'Rollback fixture',true)",[owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
     for(const asset of assets){
       await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'Receipt rollback photo',4000,3000,'ready')",[asset,owner,contextHash(asset)]);
       await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",[asset,raw,normalizeMetadata(raw)]);
@@ -37,13 +37,13 @@ async function main(){
   const before=await readBoard(owner,book);assert.ok(before.memories.some(memory=>memory.location==="Withdrawn place"));
   const audit=await retractContextReceiptPage(owner,receipt,false);assert.equal(audit.attributed,2);assert.equal(audit.eligiblePage,1);
   await assert.rejects(retractContextReceiptPage(owner,receipt,true),/Pause context writes/);
-  await pool.query("INSERT INTO service_setting(key,value) VALUES('v23_context_writes_disabled','true'::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+  await pool.query("INSERT INTO service_setting(key,value) VALUES('context_writes_disabled','true'::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
   try{
     const changed=await retractContextReceiptPage(owner,receipt,true);assert.equal(changed.retracted,1);
     const retry=await retractContextReceiptPage(owner,receipt,true);assert.equal(retry.retracted,0);assert.equal(retry.eligiblePage,0);
     const after=await readBoard(owner,book);assert.ok(after.memories.some(memory=>memory.location==="Surviving place"));assert.ok(!after.memories.some(memory=>memory.location==="Withdrawn place"));
     const {rows:[clear]}=await pool.query("SELECT mode,place_id FROM photo_place_decision WHERE owner=$1 AND asset=$2 AND project IS NULL",[owner,assets[1]]);assert.deepEqual(clear,{mode:"clear",place_id:null});
     console.log(JSON.stringify({owner,receipt,book,attributed:2,retracted:1,laterClearPreserved:true,unrelatedReceiptPreserved:true,retryIdempotent:true}));
-  }finally{await pool.query("UPDATE service_setting SET value='false'::jsonb WHERE key='v23_context_writes_disabled'");}
+  }finally{await pool.query("UPDATE service_setting SET value='false'::jsonb WHERE key='context_writes_disabled'");}
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>pool.end());

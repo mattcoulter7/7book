@@ -41,7 +41,7 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
   const products=receipt?.products.filter(product=>product.records>0)??[];
   const picked=selected??products.filter(product=>product.product!=="maps-activity").map(product=>product.product);
   const chosen=picked.filter(product=>product!=="maps-activity"||activity);
-  const returnLabel=returnPath.startsWith("/projects/")?"Back to book":returnPath.startsWith("/reports")?"Back to Reports":returnPath.startsWith("/privacy")?"Back to Privacy & data":returnPath.startsWith("/places")?"Back to Your places":"Back to All photos";
+  const returnLabel=returnPath.startsWith("/projects/")?"Back to book":returnPath.startsWith("/reports")?"Back to Reports":returnPath.startsWith("/connected-accounts")?"Back to Connected accounts":returnPath.startsWith("/privacy")?"Back to Privacy & data":returnPath.startsWith("/places")?"Back to Your places":"Back to All photos";
 
   useEffect(()=>{
     if(!request)return;

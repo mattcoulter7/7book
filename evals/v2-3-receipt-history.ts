@@ -14,7 +14,7 @@ async function main(){
     await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-history',$1::uuid::text,'History fixture',true)",[owner]);
     await tx.query('INSERT INTO "user" VALUES($1,$2,$3,true,null,now(),now())',[owner,"History fixture",owner+"@example.test"]);
     await tx.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'2 hours\',now(),now())',[randomUUID(),token,owner]);
-    await tx.query("INSERT INTO service_setting(key,value) VALUES('v2_enabled_owners',jsonb_build_object($1::text,true)) ON CONFLICT(key) DO UPDATE SET value=service_setting.value||excluded.value",[owner]);
+
   });
   const ids=Array.from({length:contextHistoryPageSize+2},()=>randomUUID());
   for(const request of ids)await beginContextReceipt(owner,{request,files:1}); // actual recoverable, unconfirmed imports
