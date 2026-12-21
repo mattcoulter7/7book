@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { storagePath } from "@7book/storage";
+import { lock } from "@7book/ai";
 import { createGallerySelection, toggleGalleryDays, narrowGallerySelection, applyGallerySelection } from "@7book/domain/gallery-selection";
 
 async function run() {
@@ -34,7 +35,8 @@ async function run() {
     ...Array.from({ length: 5 }, (_, i) => ({ place: "museum", at: `2025:02:01 14:00:0${i}` })),
     ...Array.from({ length: 4 }, (_, i) => ({ place: "museum", at: `2025:02:02 09:00:0${i}` })),
   ].map((capture) => ({ ...capture, id: randomUUID() }));
-  const originals = new Map<string, { digest: string; bytes: number; key: string }>();
+  const originals = new Map<string, { digest: string; bytes: number; key: string;
+    derivatives: Record<string, { key: string; width: number; height: number; checksum: string }> }>();
   if (render) {
     const source = ".local/v2-ingestion-evidence/" + owner;
     await promisify(execFile)(process.env.PYTHON_BIN ?? "python", ["fixtures/v2-photos.py", source, "39"]);
@@ -43,7 +45,22 @@ async function run() {
       const buffer = await readFile(source + "/photo-" + index + ".jpg");
       const key = `fixtures/${owner}/${capture.id}.jpg`;
       await writeFile(storagePath(key), buffer);
-      originals.set(capture.id, { digest: createHash("sha256").update(buffer).digest("hex"), bytes: buffer.length, key });
+      // The browser fixture must have the same real thumbnail and preview files
+      // as a prepared photo; an original alone only supplies the full-size path.
+      const prefix = `derivatives/${owner}/${capture.id}/v${lock.preprocessingVersion}`;
+      const response = await fetch((process.env.IMAGE_SERVICE_URL ?? "http://127.0.0.1:8000") + "/process", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ original: key, prefix, operation: "prepare" }), signal: AbortSignal.timeout(90_000),
+      });
+      assert.ok(response.ok, `Image fixture preparation failed (${response.status})`);
+      const prepared = await response.json() as { derivatives: { [purpose: string]: { key: string; width: number; height: number; checksum: string } } };
+      for (const purpose of ["thumb", "preview", "analysis"]) {
+        const file = prepared.derivatives[purpose];
+        assert.equal(file.key, `${prefix}/${purpose}.jpg`);
+        assert.ok(file.width > 0 && file.height > 0);
+        assert.equal(createHash("sha256").update(await readFile(storagePath(file.key))).digest("hex"), file.checksum);
+      }
+      originals.set(capture.id, { digest: createHash("sha256").update(buffer).digest("hex"), bytes: buffer.length, key, derivatives: prepared.derivatives });
     }
   }
   const places = await transaction(async (tx) => {
@@ -58,6 +75,10 @@ async function run() {
       await tx.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state)
         VALUES ($1,$2,$3,$4,$6,$5,$7,$8,'ready')`, [capture.id, owner, original?.digest ?? digest, original?.key ?? "fixtures/" + digest, "Photo " + index,
           original?.bytes ?? 100, render ? index % 2 ? 1800 : 2400 : 4000, render ? index % 2 ? 2400 : 1800 : 3000]);
+      for (const [purpose, file] of Object.entries(original?.derivatives ?? {})) {
+        await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [capture.id,purpose,lock.preprocessingVersion,file.key,file.width,file.height,file.checksum]);
+      }
       const raw = { "ExifIFD:DateTimeOriginal": capture.at };
       await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES ($1,2,$2,'{}',$3)",
         [capture.id, raw, normalizeMetadata(raw)]);
