@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, BookOpen, BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Plus, Share2, Star, Trash2, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { emptySelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
 import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import type { PhotoSearch as PhotoSearchQuery } from "@7book/contracts/photo-search";
 import { PlacePicker } from "./PlacePicker";
+import { GalleryThumbnail } from "./GalleryThumbnail";
 import { mouseHover } from "./mouse-hover";
 import { photoPlacementInput, savePhotoPlacement } from "./place-command-client";
 import { compareGalleryPhotos, galleryPhotoMatches } from "@7book/contracts/gallery-filter";
@@ -62,6 +63,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const router = useRouter();
   const searchParams = useSearchParams();
   const browseCards = !reuse && !assign && Boolean(accountScope || project && occurrences !== undefined);
+  const thumbnailStatusId=useId();
   const accountBrowse = browseCards && !project;
   const GroupHeading = accountBrowse ? "h2" : "h3";
   const formatUpload = useMemo(() => new Intl.DateTimeFormat("en-AU", {
@@ -1070,6 +1072,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={browseCards ? undefined : { height }}>
             {tiles.map(({ photo, width }) => {
               const tile = group.key + ":" + photo.id;
+              const thumbnailDescription=`${thumbnailStatusId}-${encodeURIComponent(tile)}-thumbnail-status`;
               const selected = allSelected.has(photo.id);
               const status = photo.steps.find((step) => ["failed", "blocked", "running", "retrying", "pending"].includes(step.state));
               const locations = occurrences?.[photo.id] ?? [];
@@ -1085,6 +1088,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                 <div className={browseCards ? browse.media : browse.legacyMedia}>
                 <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(tile, button); else photoButtons.current.delete(tile); }}
                   draggable={false} aria-label={"Photo · " + dayLabel(photo.day)}
+                  aria-describedby={photo.thumbnail?thumbnailDescription:undefined}
                   aria-pressed={selecting ? selected : undefined} onClick={(event) => choose(photo, tile, event)}
                   onPointerDown={(event) => {
                     cancelPress();
@@ -1125,7 +1129,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                     photoButtons.current.get(target)?.focus();
                     if(event.shiftKey){captureGridPosition();tileSelectionAnchor.current=true;}
                   }}>
-                  {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading={browseCards && firstViewPhotos.has(photo.id) ? "eager" : "lazy"} decoding="async" /> : <ImageOff aria-hidden="true" />}
+                  {photo.thumbnail ? <GalleryThumbnail key={photo.state} asset={photo.id} eager={browseCards && firstViewPhotos.has(photo.id)} descriptionId={thumbnailDescription} /> : <ImageOff aria-hidden="true" />}
                   {photo.keeper && <span className="tile-keeper tile-badge" role="img" aria-label="Picked for the book" title="Picked for the book"><Star size={15} /></span>}
                   {photo.stackSize > 1 && <span className="tile-stack tile-badge" role="img" aria-label={photo.stackSize + " similar shots"}><Layers size={15} />{photo.stackSize}</span>}
                   {status && <span className="tile-progress tile-badge" role="img" aria-label={status.label + " · " + stageText[status.state]}

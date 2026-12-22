@@ -324,7 +324,7 @@ export async function readBookShelfCard(owner: string, project: string) {
 export async function readInitialBookReady(owner: string, project: string, intent: string, batches: string[]) {
   return transaction(async tx => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const { rows: [valid] }=await tx.query<{ ready:boolean }>(`SELECT NOT EXISTS(
+    const { rows: [valid] }=await tx.query<{ ready:boolean }>(`SELECT cardinality($3::uuid[])>0 AND NOT EXISTS(
       SELECT 1 FROM unnest($3::uuid[]) batch(id) WHERE NOT EXISTS(SELECT 1 FROM project_source_batch s
         JOIN import_batch b ON b.id=s.batch AND b.owner=s.owner AND b.book_intent=$4 AND b.canceled_at IS NULL
         JOIN project source ON source.id=b.project AND source.owner=b.owner AND source.archived_at IS NULL
@@ -332,6 +332,9 @@ export async function readInitialBookReady(owner: string, project: string, inten
       AND NOT EXISTS(SELECT 1 FROM import_batch b WHERE b.owner=$1 AND b.book_intent=$4 AND b.canceled_at IS NULL
         AND (NOT b.id=ANY($3::uuid[]) OR b.expected_files>b.received_files OR EXISTS(SELECT 1 FROM upload_session u
           WHERE u.batch=b.id AND u.owner=b.owner AND u.state IN ('staged','transferring'))))
+      AND NOT EXISTS(SELECT 1 FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=$1
+        WHERE n.batch=ANY($3::uuid[]) AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.owner=$1 AND pa.project=$2 AND pa.asset=a.id))
       AND NOT EXISTS(SELECT 1 FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner
         WHERE pa.owner=$1 AND pa.project=$2 AND pa.included AND (a.state<>'ready' OR a.processing_canceled_at IS NOT NULL OR a.awaiting_assessment_approval))
       AND NOT EXISTS(SELECT 1 FROM processing_task t JOIN project_asset pa ON pa.owner=t.owner AND pa.project=$2 AND pa.asset::text=t.payload->>'asset' AND pa.included

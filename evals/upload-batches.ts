@@ -4,7 +4,7 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import archiver from "archiver";
-import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
+import { chromium, firefox, webkit, type Browser, type Page, type Response } from "playwright";
 import { pool, transaction } from "@7book/db";
 import { cleanFinishedUploads, photoStaging, registerPhotoUpload, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { readAccountGallery } from "@7book/domain/account-gallery";
@@ -91,6 +91,110 @@ async function verifyGeometry(page: Page) {
     return issues;
   });
   assert.deepEqual(issues, []);
+}
+
+async function decodeUploadPhotos(page: Page, batch: string, description: string) {
+  const group = page.locator(`[data-gallery-group="${batch}"]`);
+  await group.locator("[data-gallery-photo]").first().scrollIntoViewIfNeeded();
+  await group.locator("[data-gallery-photo]").last().scrollIntoViewIfNeeded();
+  // A recovery may replace an interrupted src. Wait for the current DOM's
+  // actual complete photos before decoding them, never an obsolete request.
+  await page.waitForFunction(id => {
+    const photos = [...document.querySelectorAll<HTMLImageElement>(`[data-gallery-group="${id}"] img`)];
+    return photos.length === 2 && photos.every(photo => photo.isConnected && photo.complete && photo.naturalWidth > 0 && photo.naturalHeight > 0);
+  }, batch);
+  const decoded = await withinBrowserDeadline(group.locator("img").evaluateAll(async images => {
+    const photos = images as HTMLImageElement[];
+    await Promise.all(photos.map(photo => photo.decode()));
+    return photos.map(photo => ({ complete: photo.complete, width: photo.naturalWidth, height: photo.naturalHeight }));
+  }), description);
+  assert.equal(decoded.length, 2);
+  assert.ok(decoded.every(photo => photo.complete && photo.width > 0 && photo.height > 0), "Both uploaded photo previews must decode");
+}
+
+async function verifyThumbnailRecovery(browser: Browser, token: string, batch: string, asset: string, offscreenAsset: string) {
+  const path = `/api/photos/${asset}/thumbnail`;
+  const context = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 900 }, hasTouch: true });
+  await authenticate(context, token);
+  const page = await context.newPage();
+  await withTrace(page, "thumbnail-recovery", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let held = 0, offscreenRetries = 0, failed = false;
+    const successfulRetries: { url: string; cache: string | undefined }[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname === `/api/photos/${offscreenAsset}/thumbnail` && url.searchParams.has("previewRetry")) offscreenRetries++;
+    });
+    page.on("response", response => {
+      const url = new URL(response.url());
+      if (url.pathname === path && url.searchParams.has("previewRetry") && response.ok()) {
+        successfulRetries.push({ url: response.url(), cache: response.headers()["cache-control"] });
+      }
+    });
+    // The initial actual thumbnail request never completes during this
+    // visible gallery check. The recovery must use the real endpoint.
+    await page.route(url => url.pathname === path && !url.searchParams.has("previewRetry"), async route => {
+      held++;
+      await gate;
+      await route.abort("aborted");
+    });
+    try {
+      await page.goto("/photos", { waitUntil: "domcontentloaded" });
+      await page.getByRole("combobox", { name: "Group photos by" }).selectOption("upload");
+      const tile = page.locator(`[data-gallery-group="${batch}"] [data-gallery-photo="${asset}"]`);
+      await tile.scrollIntoViewIfNeeded();
+      await decodeUploadPhotos(page, batch, "recovered visible thumbnail to decode");
+      const current = await tile.locator("img").evaluate(node => (node as HTMLImageElement).currentSrc);
+      assert.ok(held > 0, "The original thumbnail request must actually remain in flight");
+      assert.ok(successfulRetries.some(response => response.url === current && response.cache === "private, no-store"), "The current decoded image must come from an actual authorised retry");
+      assert.equal(offscreenRetries, 0, "Offscreen photos must not start visible-preview retries");
+      await page.screenshot({ path: `${evidence}/thumbnail-recovered.png` });
+    } catch (error) { failed = true; throw error; }
+    finally {
+      release();
+      await finishBrowserWork(page.unrouteAll({ behavior: "wait" }), "held original thumbnail request to finish", failed);
+    }
+  });
+
+  const signedOut = await browser.newContext({ baseURL: origin });
+  try {
+    const response = await signedOut.request.get(`${path}?previewRetry=${randomUUID()}`);
+    assert.equal(response.status(), 401);
+    assert.equal((await response.body()).byteLength, 0);
+    assert.equal(response.headers()["cache-control"], "private, no-store");
+  } finally { await withinBrowserDeadline(signedOut.close(), "signed-out thumbnail context close"); }
+
+  // A real unavailable asset still has its fixture derivative, but the
+  // authenticated thumb route must deny serving its bytes while failed.
+  await pool.query("UPDATE asset SET state='failed' WHERE id=$1", [asset]);
+  try {
+    const deniedContext = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 900 }, hasTouch: true });
+    await authenticate(deniedContext, token);
+    const deniedPage = await deniedContext.newPage();
+    await withTrace(deniedPage, "thumbnail-denied", async () => {
+      const responses: Response[] = [];
+      deniedPage.on("response", response => {
+        if (new URL(response.url()).pathname === path && new URL(response.url()).searchParams.has("previewRetry")) responses.push(response);
+      });
+      await deniedPage.goto("/photos", { waitUntil: "domcontentloaded" });
+      const tile = deniedPage.locator(`[data-gallery-photo="${asset}"]`).first();
+      await tile.scrollIntoViewIfNeeded();
+      const photo = tile.locator(".tile-image");
+      await deniedPage.waitForFunction(id => {
+        const tile = document.querySelector(`[data-gallery-photo="${id}"] .tile-image`);
+        const description = tile?.getAttribute("aria-describedby");
+        return description && document.getElementById(description)?.textContent === "Photo preview unavailable";
+      }, asset);
+      assert.equal(await photo.locator("img").count(), 0, "An unavailable preview must reveal no image");
+      assert.equal(responses.length, 2, "Only two authorised retries may be attempted");
+      for (const response of responses) {
+        assert.equal(response.status(), 404);
+        assert.equal((await response.body()).byteLength, 0, "A denied thumbnail must disclose no image bytes");
+      }
+      await deniedPage.screenshot({ path: `${evidence}/thumbnail-unavailable.png` });
+    });
+  } finally { await pool.query("UPDATE asset SET state='ready' WHERE id=$1", [asset]); }
 }
 
 async function verifyLargeReuse(page: Page, owner: string, project: string, assets: string[]) {
@@ -248,13 +352,7 @@ async function check() {
           await group.scrollIntoViewIfNeeded();
           await verifyGeometry(page);
           milestone(`${engine.name()} ${width}px: decoding actual upload images`);
-          const decoded = await withinBrowserDeadline(group.locator("img").evaluateAll(async images => {
-            const photos=images as HTMLImageElement[];
-            await Promise.all(photos.map(photo=>photo.decode()));
-            return photos.map(photo=>({ complete:photo.complete, width:photo.naturalWidth, height:photo.naturalHeight }));
-          }),`${engine.name()} ${width}px upload images to decode`);
-          assert.equal(decoded.length,2);
-          assert.ok(decoded.every(photo=>photo.complete&&photo.width>0&&photo.height>0),"Both uploaded photo previews must decode");
+          await decodeUploadPhotos(page, first.id, `${engine.name()} ${width}px upload images to decode`);
           await page.locator("nextjs-portal").evaluateAll((nodes) => nodes.forEach((node) => { (node as HTMLElement).style.display = "none"; }));
           await page.screenshot({ path: `${evidence}/${engine.name()}-${width}.png` });
         }
@@ -306,6 +404,10 @@ async function check() {
           assert.deepEqual(target.photos.map(({ id }) => id), assets.slice(0, 2));
         }
       });
+      if (engine.name() === "chromium") {
+        milestone("Visible interrupted thumbnail recovery and denied response");
+        await verifyThumbnailRecovery(browser, token, first.id, assets[0], assets.at(-1)!);
+      }
       milestone(`${engine.name()} complete`);
     });
   }
