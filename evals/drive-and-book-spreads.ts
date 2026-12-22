@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { applyPlacement } from "@7book/domain/photo-placement";
 import { chromium, firefox, webkit, type Page } from "playwright";
 import { lock } from "@7book/ai";
+import { editorialVersion, rubric } from "@7book/ai/editorial";
 import { pool, transaction } from "@7book/db";
 import { readBook } from "@7book/domain/books";
 import { authenticate, origin, seed } from "./wave31-fixture";
@@ -33,7 +34,9 @@ async function main() {
     longitude: index < 100 ? (index < 40 ? 176 : 168) + index / 10000 : null,
   }));
   await transaction(async (tx) => {
-    await tx.query("UPDATE project SET title='New Zealand',size='28x21',map=true,photo_fit='fill' WHERE id=$1", [project]);
+    // The existing fill-style book uses the coloured-paper layout whose
+    // original full-page appearance must survive the new warm-paper default.
+    await tx.query("UPDATE project SET title='New Zealand',size='28x21',map=true,photo_fit='fill',paper_style='tinted' WHERE id=$1", [project]);
     await tx.query("UPDATE memory SET included=id=ANY($2::uuid[]) WHERE project=$1", [project, memories.slice(0, 3)]);
     await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
       SELECT asset,'print',$2,storage_key,width,height,checksum FROM asset_derivative
@@ -42,6 +45,20 @@ async function main() {
       await applyPlacement(tx, owner, project, { op: "namePlace", assets: [place.asset], request: randomUUID(),
         place: { label: place.name, point: place.latitude !== null && place.longitude !== null ? { latitude: place.latitude, longitude: place.longitude } : null } });
     }
+  });
+  const { scene: existingScene } = (await readBook(owner, project))!;
+  const existingFull = existingScene.pages.find(({ memory, frames }) => memory === memories[2] && frames.length === 1)!;
+  assert.ok(existingFull);
+  assert.deepEqual([existingFull.frames[0].x, existingFull.frames[0].y, existingFull.frames[0].w, existingFull.frames[0].h], [0, 0, existingScene.width, existingScene.height]);
+  // The warm reference uses margins for ordinary photos but still allows a
+  // high-resolution, highly rated compatible image to fill a whole page.
+  const featuredAsset = existingFull.frames[0].asset;
+  await transaction(async tx => {
+    await tx.query("UPDATE project SET paper_style='warm' WHERE id=$1", [project]);
+    await tx.query(`INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum)
+      SELECT asset,'analysis',$2,storage_key,width,height,checksum FROM asset_derivative WHERE asset=$1 AND purpose='preview'`, [featuredAsset, lock.preprocessingVersion]);
+    await tx.query(`INSERT INTO asset_analysis(asset,kind,version,input_checksum,result,elapsed_ms)
+      SELECT asset,$2,$3,checksum,'{"score":97}',0 FROM asset_derivative WHERE asset=$1 AND purpose='analysis' AND preprocess_version=$4`, [featuredAsset, rubric, editorialVersion, lock.preprocessingVersion]);
   });
   const { scene } = (await readBook(owner, project))!;
   const maps = scene.pages.filter(({ label }) => label === "Memory map");
