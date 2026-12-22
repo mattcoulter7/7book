@@ -920,7 +920,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task .settings-length-options {display:flex;flex-wrap:wrap;gap:6px;margin-block:8px;}
 .settings-task .settings-length-options button {min-height:44px;}
 .settings-task .settings-page-count span {white-space:nowrap;}
-@media(min-width:761px) and (min-height:550px){
+@media(min-height:600px),(min-width:761px) and (min-height:550px){
   .settings-task .settings-fields:not([hidden]) {display:flex;flex-direction:column;overflow:hidden;}
   .settings-task .settings-fields > .size-preview-card,.settings-task .settings-fields > .settings-detail-link,.settings-task .settings-fields > .settings-warning {flex-shrink:0;}
   .settings-task .settings-choices {min-height:0;overflow:auto;overscroll-behavior:contain;}

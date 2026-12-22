@@ -86,18 +86,22 @@ async function main(){
               return [...sheet.querySelectorAll<SVGSVGElement>(":scope > svg[x][y]")].map(frame=>{
                 const x=frame.x.baseVal.value,y=frame.y.baseVal.value,w=Number(frame.getAttribute("width")),h=Number(frame.getAttribute("height"));
                 const expectedTop=new DOMPoint(x,y).matrixTransform(transform),expectedBottom=new DOMPoint(x+w,y+h).matrixTransform(transform);
-                // SVG bounding boxes can include the out-of-crop source image.
-                // Measure the transformed clipping viewport of the real frame.
-                const frameTransform=frame.getScreenCTM()!,view=frame.viewBox.baseVal;
-                const actualTop=new DOMPoint(view.x,view.y).matrixTransform(frameTransform),actualBottom=new DOMPoint(view.x+view.width,view.y+view.height).matrixTransform(frameTransform);
-                return{page:sheet.getAttribute("aria-label"),frame:frame.querySelector("title")?.textContent,expected:[expectedTop.x,expectedTop.y,expectedBottom.x,expectedBottom.y],actual:[actualTop.x,actualTop.y,actualBottom.x,actualBottom.y],delta:Math.max(Math.abs(expectedTop.x-actualTop.x),Math.abs(expectedTop.y-actualTop.y),Math.abs(expectedBottom.x-actualBottom.x),Math.abs(expectedBottom.y-actualBottom.y))};
+                // The nested SVG's own bounding box can include out-of-crop
+                // pixels, and Gecko reports a different root CTM. Measure a
+                // transparent descendant exactly covering its source viewBox.
+                // It is a geometry probe only, added after capture and removed
+                // before accessibility scanning.
+                const view=frame.viewBox.baseVal,probe=document.createElementNS("http://www.w3.org/2000/svg","rect");
+                probe.setAttribute("x",String(view.x));probe.setAttribute("y",String(view.y));probe.setAttribute("width",String(view.width));probe.setAttribute("height",String(view.height));probe.setAttribute("opacity","0");probe.setAttribute("pointer-events","none");probe.setAttribute("aria-hidden","true");
+                frame.appendChild(probe);const actual=probe.getBoundingClientRect();probe.remove();
+                return{page:sheet.getAttribute("aria-label"),frame:frame.querySelector("title")?.textContent,expected:[expectedTop.x,expectedTop.y,expectedBottom.x,expectedBottom.y],actual:[actual.x,actual.y,actual.right,actual.bottom],delta:Math.max(Math.abs(expectedTop.x-actual.x),Math.abs(expectedTop.y-actual.y),Math.abs(expectedBottom.x-actual.right),Math.abs(expectedBottom.y-actual.bottom))};
               });
             });
             return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,fields:boxes.fields,choices:boxes.choices,footer:boxes.footer,buttons,frameBounds,focus:document.activeElement?.id||document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName};
           });
           assert.equal(geometry.overflow,0,JSON.stringify(geometry));
           if(geometry.preview&&geometry.preview.height>0){assert.ok(geometry.frameBounds.length>0,JSON.stringify(geometry));assert.ok(geometry.frameBounds.every(frame=>frame.delta<=1),JSON.stringify(geometry.frameBounds));}
-          if(geometry.dialog){assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=width+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=height+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=width&&button.y>=0&&button.bottom<=height&&button.height>=44),JSON.stringify(geometry));const {preview,fields,choices}=geometry;if(width>=761&&preview&&preview.height>0){assert.ok(fields&&choices);assert.ok(preview.y>=fields.y-1&&preview.bottom<=fields.bottom+1&&choices.y>=preview.bottom,JSON.stringify(geometry));}}
+          if(geometry.dialog){const [actualWidth,actualHeight]=geometry.viewport;assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=actualWidth+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=actualHeight+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=actualWidth&&button.y>=0&&button.bottom<=actualHeight&&button.height>=44),JSON.stringify(geometry));const {preview,fields,choices}=geometry;if((actualHeight>=600||actualWidth>=761&&actualHeight>=550)&&preview&&preview.height>0){assert.ok(fields&&choices);assert.ok(preview.y>=fields.y-1&&preview.bottom<=fields.bottom+1&&choices.y>=preview.bottom,JSON.stringify(geometry));}}
           await writeFile(`${dir}/${name}-geometry.json`,JSON.stringify(geometry,null,2));
           if(scan)await checkScreenAccessibility(page,`${dir}/${name}-axe.json`);
         }
@@ -185,6 +189,18 @@ async function main(){
           response=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).settings.include_cover===true);await cover.check();actual=await response;assert.ok(actual.ok(),await actual.text());proposal=await actual.json();await ready();await paper.click();
         }else proposal=await stage("5");
         assert.equal(proposal.blocked,false);assert.equal(proposal.length.status,"exact");assert.equal(proposal.insidePages,5);assert.equal(proposal.pages,6);assert.equal(proposal.selected?.asset,asset);await ready();await capture("05-five-preview");
+        const actualPreview=await page.evaluate(()=>[...document.querySelectorAll<SVGSVGElement>(".size-preview-card > svg, .settings-spread-thumbnail > div > svg")].filter(sheet=>sheet.getBoundingClientRect().width>0).map(sheet=>({page:Number(sheet.getAttribute("aria-label")?.match(/^Page (\d+)/)?.[1]),frames:[...sheet.querySelectorAll(":scope > svg[x][y]")].map(frame=>({alt:frame.querySelector("title")?.textContent,x:Number(frame.getAttribute("x")),y:Number(frame.getAttribute("y")),w:Number(frame.getAttribute("width")),h:Number(frame.getAttribute("height")),crop:frame.getAttribute("viewBox")?.split(/\s+/).map(Number),source:frame.querySelector("image")?.getAttribute("href")}))})));
+        const expectedPreview=(width<=760?[proposal.page]:proposal.spread).map((item:{number:number;frames:{asset:string;alt:string;x:number;y:number;w:number;h:number;crop:{x:number;y:number;w:number;h:number}}[]})=>({page:item.number,frames:item.frames.map(({asset,alt,x,y,w,h,crop})=>({alt,x,y,w,h,crop:[crop.x,crop.y,crop.w,crop.h],source:`/api/photos/${asset}/thumbnail`}))}));
+        assert.deepEqual(actualPreview,expectedPreview,"Actual thumbnail frames must match the complete current proposal and active/facing page");
+        await writeFile(`${dir}/05-exact-preview-frames.json`,JSON.stringify({expected:expectedPreview,actual:actualPreview},null,2));
+        if(full&&width===390){
+          // A phone keyboard can shorten the viewport. Verify the single scroll
+          // fallback and keep the typed target, focus and Apply action reachable.
+          await custom.focus();await page.setViewportSize({width,height:500});await custom.scrollIntoViewIfNeeded();
+          const inputVisible=await custom.evaluate(input=>{const r=input.getBoundingClientRect(),footer=document.querySelector(".settings-apply")!.getBoundingClientRect(),fields=input.closest(".settings-fields")!.getBoundingClientRect();return r.top>=fields.top-1&&r.bottom<=footer.top&&document.activeElement===input;});
+          assert.equal(inputVisible,true);await capture("05c-short-viewport");assert.equal(await custom.inputValue(),"5");
+          await page.setViewportSize({width,height});await capture("05d-restored-height");assert.equal(await custom.inputValue(),"5");await ready();
+        }
         if(full){
           await dialog.getByRole("button",{name:"See changes",exact:true}).click();await dialog.getByRole("heading",{name:"Changes to your book"}).waitFor();await capture("05b-changed-spreads");
           await dialog.getByRole("button",{name:"Back to settings",exact:false}).click();assert.equal(await custom.inputValue(),"5");await ready();
