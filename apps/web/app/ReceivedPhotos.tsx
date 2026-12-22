@@ -37,7 +37,10 @@ export function ReceivedPhotos({ initial }: { initial: Photos }) {
   const index = displayed.findIndex(({ id }) => id === viewing);
 
   return <section className={`workspace-section ${styles.gallery}`} aria-label="Photos shared with you">
-    <h1>All photos</h1>
+    <header className={styles.heading}>
+      <div><h1>All photos</h1><p className={styles.currentScope}>Shared with me</p></div>
+      <Link className="quiet button" href="/photos">My photos</Link>
+    </header>
     {(photos.photos.length > 0 || matches) && <PhotoSearch shared sharedLibrary details ready visibleCount={matches?.ids.length} onChange={setMatches} />}
     {matches?.received?.next && <p>Showing the first {displayed.length} matches. Refine your search to see a smaller set.</p>}
     {!displayed.length && <div className={styles.empty}><p>{matches ? "No matching photos." : "Photos other people share with you will appear here."}</p></div>}
@@ -61,11 +64,4 @@ export function ReceivedPhotos({ initial }: { initial: Photos }) {
       previous={index > 0 ? () => setViewing(displayed[index - 1].id) : undefined}
       next={index >= 0 && index < displayed.length - 1 ? () => setViewing(displayed[index + 1].id) : undefined} />}
   </section>;
-}
-
-export function PhotoAccessTabs({ shared,compact=false }: { shared: boolean;compact?:boolean }) {
-  return <nav className={`project-tabs ${styles.scope}${compact ? ` ${styles.compact}` : ""}`} aria-label="Photo library">
-    <Link href="/photos" aria-current={shared ? undefined : "page"}>My photos</Link>
-    <Link href="/photos?view=shared" aria-current={shared ? "page" : undefined}>Shared with me</Link>
-  </nav>;
 }

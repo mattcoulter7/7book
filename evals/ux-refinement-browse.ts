@@ -139,6 +139,9 @@ async function main() {
       await runCase("23-24",async()=>{
         await page.goto("/photos");const gallery=page.getByRole("region",{name:"Photos",exact:true});await gallery.locator("[data-gallery-photo]").first().waitFor();await capture("23");
         assert.equal(await gallery.locator("[data-gallery-photo]").count(),(await readAccountGallery(owner)).total);
+        assert.equal(await page.getByRole("link",{name:"Add photos",exact:true}).count(),1);assert.equal(await page.getByRole("button",{name:"Add photos",exact:true}).count(),0);
+        await gallery.getByRole("link",{name:"Shared with me",exact:true}).waitFor();await gallery.getByRole("link",{name:"Add place details",exact:true}).waitFor();
+        const firstTile=(await gallery.locator("[data-gallery-photo]").first().boundingBox())!;assert.ok(firstTile.y+firstTile.height<=viewport.height,"The first library photo and its actions must fit in the first viewport");
         await gallery.getByRole("button",{name:"Select",exact:true}).click();await gallery.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true}).click();
         const toolbar=gallery.getByRole("toolbar",{name:"Selected photo actions"});await toolbar.getByText("1 selected",{exact:true}).waitFor();await capture("24");
         await toolbar.getByRole("button",{name:"Clear selection",exact:true}).click();await toolbar.waitFor({state:"hidden"});

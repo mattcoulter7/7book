@@ -81,8 +81,9 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const needsApproval = receipts.some((entry) => entry.key && entry.quote && (entry.quote.credits !== null || entry.quote.cost !== null || !entry.quote.toProcess));
   const bookTask = Boolean(bookIntent);
   const taskChooser = bookTask && (!receipts.length && !transfers.length && !page.transferring || sourcesOpen && !transfers.length);
-  const showUploadChoices = bookTask ? taskChooser : Boolean(heading || page.total === 0 || receipts.length || transfers.length || page.transferring || sourcesOpen || library);
-  const showUploadPanel = Boolean(bookTask || showUploadChoices || context?.checking || notice || error);
+  const showUploadChoices = bookTask ? taskChooser : accountUpload ? Boolean(heading || sourcesOpen || library)
+    : Boolean(page.total === 0 || receipts.length || transfers.length || page.transferring || sourcesOpen || library);
+  const showUploadPanel = Boolean(bookTask || showUploadChoices || receipts.length || transfers.length || page.transferring || context?.checking || notice || error);
   const receiptId = receipts[0]?.id;
   const expected = receipts.reduce((total, entry) => total + (entry.expectedFiles ?? localExpected[entry.id] ?? entry.registeredFiles), 0)
     + Object.entries(localExpected).filter(([batch]) => !receipts.some(entry => entry.id === batch)).reduce((total, [, count]) => total + count, 0);
@@ -161,7 +162,8 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   }
 
   function restoreSourceFocus() {
-    const opener = openedFromHeader.current ? document.querySelector<HTMLElement>('summary[aria-label="Book actions"]') : sourceTrigger.current;
+    const opener = openedFromHeader.current ? document.querySelector<HTMLElement>('summary[aria-label="Book actions"]') :
+      accountUpload && !bookTask ? document.querySelector<HTMLElement>('a[href="/photos?add=1#add-photos"]') : sourceTrigger.current;
     requestAnimationFrame(() => (opener?.isConnected ? opener : sourceTrigger.current ?? sources.current?.querySelector<HTMLElement>("#photo-sources button"))?.focus({ preventScroll: true }));
   }
 

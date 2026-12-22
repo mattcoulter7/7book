@@ -14,7 +14,7 @@ import { getCreditBalance, hosted } from "@7book/domain/credits";
 import { googleDriveConfig } from "@7book/domain/google-drive";
 import { googlePickerEnabled } from "@7book/domain/google-picker";
 import { readReceivedPhotos } from "@7book/domain/photo-access";
-import { PhotoAccessTabs, ReceivedPhotos } from "../ReceivedPhotos";
+import { ReceivedPhotos } from "../ReceivedPhotos";
 import { galleryPageSize } from "@7book/contracts/photos";
 import { readPlaceDirectory } from "@7book/domain/personal-places";
 import {serviceReturn} from "../service-return";
@@ -59,7 +59,6 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
     } catch {}
   }
   if (query.view === "shared") return <section className="workspace-content account-gallery">
-    <PhotoAccessTabs shared compact />
     <ReceivedPhotos initial={await readReceivedPhotos(user.id)} />
   </section>;
   const make=query.make==="1";
@@ -81,12 +80,11 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
   const map = detail ? { name: detail.metadata.label ?? undefined, point: detail.metadata.place ?? undefined,
     placeId: detail.metadata.googlePlaceId ?? undefined, context: book } : undefined;
   return <section className="workspace-content account-gallery">
-    {!make&&!batch&&!placeRecord&&<PhotoAccessTabs shared={false} compact />}
     {!batch&&!placeRecord&&transfers&&upload&&<BookPhotos key={intent??upload} project={upload} initial={transfers} uploadOnly external={process.env.AI_PRIVACY_MODE === "external"}
       bookIntent={intent} credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()} />}
     {!make&&<PhotoGallery key={`${date ?? ""}:${location.data ?? ""}:${book ?? ""}:${batch??""}:${placeRecord?.id??""}`} initial={data} initialPhoto={photo}
       initialDay={date} initialMap={map} accountScope={user.id} placeScope={placeRecord?.id} placePresentation={placeRecord?{title:placeRecord.nickname??placeRecord.name,returnPath:placeReturn}:undefined}
       batchScope={batchRecord?{id:batchRecord.id,title:batchRecord.title,returnPath}:undefined} receiptSurface={!batch&&!placeRecord} uploadTimezone={user.timezone} books={books.map(({ id, title }) => ({ id, title }))}
-      headerAction={!batch&&!placeRecord&&<><Link className="quiet button" href="/place-details?return=%2Fphotos">Add place details</Link><Link className="button coral" href="/photos?add=1#add-photos">Add photos</Link></>}/>}
+      headerAction={!batch&&!placeRecord&&<><Link className="quiet button" href="/photos?view=shared">Shared with me</Link><Link className="quiet button" href="/place-details?return=%2Fphotos">Add place details</Link><Link className="button coral" href="/photos?add=1#add-photos">Add photos</Link></>}/>}
   </section>;
 }

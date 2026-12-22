@@ -781,13 +781,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       }
     }}>
     <div className={`section-heading${!browseCards&&!project&&!reuse?" gallery-minimal-heading":""}`}>{browseCards && <Link className={browse.back} href={batchScope?.returnPath ?? placePresentation?.returnPath ?? proofReturn}><ArrowLeft size={18} />Back</Link>}{accountBrowse ? <h1 className={browse.accountTitle}>All photos</h1> : <h2 className={!project&&!reuse?"gallery-context-heading":undefined}>{browseCards ? `${photoCount.toLocaleString("en-AU")} ${photoCount === 1 ? "photo" : "photos"}` : reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>}
+      {accountBrowse && headerAction && !selecting && <div className={browse.libraryActions}>{headerAction}</div>}
       <div className="photo-actions">
 
         {(browseCards||project||reuse)&&<>{!(browseCards && project && selecting) && selectControl}{filterControl}</>}
         {!accountBrowse && headerAction}
       </div>
     </div>
-    {accountBrowse && headerAction && <div className={browse.libraryActions}>{headerAction}</div>}
     {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} batch={batchScope?.id} place={placeScope} details={gallery.truncated} version={gallery.revision} restore={restoreSearch} placeholder={browseCards && project ? "Find a photo or place" : "Find a photo, date or place"}
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {(showFilters||gallery.total>0) && <div className="photo-actions gallery-filters">

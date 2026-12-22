@@ -1,14 +1,3 @@
-:global(.book-workspace) .scope {
-  width: fit-content;
-  padding: 3px;
-  display: flex;
-  border: 1px solid var(--ink);
-  background: var(--cream);
-  border-radius: 15px;
-  gap: 3px;
-}
-:global(.book-workspace) .scope a { min-height: 44px; display: flex; align-items: center; justify-content: center; white-space: nowrap; padding: 7px 14px; }
-.compact { justify-self: start; }
 :global(.book-workspace) .gallery {
   background: transparent;
   border: 0;
@@ -16,6 +5,9 @@
   box-shadow: none;
 }
 .gallery h1 { margin: 0; }
+.heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; }
+.heading > div { min-width:0; }
+.currentScope { margin:4px 0 0;color:var(--muted);font-size:.9rem;font-weight:700; }
 .empty {
   padding: 16px 0;
   display: grid;
@@ -44,6 +36,4 @@
 @media (max-width: 760px) { .grid:global(.received-photos) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 580px) {
   .grid:global(.received-photos) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  :global(.book-workspace) .scope { width: 100%; }
-  :global(.book-workspace) .scope a { flex: 1; min-width: 0; }
 }
