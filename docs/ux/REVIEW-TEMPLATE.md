@@ -17,6 +17,8 @@ Standards: [rule IDs/sections]
 | [example: sparse date gallery] | | | | |
 | [example: in-flight drag] | | | | |
 
+For reference comparisons add one row per case and width, including separate verdicts for matched state, visual fidelity, interaction, accessibility and persisted result. Link previous, reference and current screenshots with any justified adaptation and retest.
+
 Commands and actual exit results:
 Screenshots inspected (not merely generated):
 Motion/trace reviewed:

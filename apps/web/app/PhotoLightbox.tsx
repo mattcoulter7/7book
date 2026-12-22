@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, ChevronLeft, ChevronRight, Crop, ImageOff, Info, MapPin, Sparkles, Trash2, X } from "lucide-react";
+import { BookOpen, CalendarDays, ChevronLeft, ChevronRight, Crop, ImageOff, Info, MapPin, Sparkles, Trash2, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -51,7 +51,7 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
   project, date, place, actions, infoActions, onCorrection, onRemoved, progress, initialPanel, frameContent, collaborator,
-  occurrences, scopedPlace, scopedMemory, onLocate, embedded }: {
+  occurrences, scopedPlace, scopedMemory, onLocate, embedded, sequencePosition, visitPhotos }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
@@ -60,7 +60,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   initialPanel?: "info" | "place";
   frameContent?: ReactNode;
   collaborator?: boolean;
-  occurrences?: Occurrence[]; scopedPlace?: { id: string; title: string }; scopedMemory?: string; onLocate?: (url: string) => void; embedded?:boolean;
+  occurrences?: Occurrence[]; scopedPlace?: { id: string; title: string }; scopedMemory?: string; onLocate?: (url: string) => void; embedded?:boolean; sequencePosition?: { current: number; total: number }; visitPhotos?: { id: string; src: string; open: () => void }[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
@@ -91,8 +91,8 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const rotation = rotationSuggestion.safeParse(rating?.rotation);
   const grade = detail ? typeof rating?.score === "number" ? rating.score : null : score;
   const editingImage = imageEdit?.asset === asset && detail?.width && detail.height;
-  const day = metadata?.localDate ?? date;
-  const when = day ? dateLabel(day) : metadata?.dateRange
+  const day = project && scopedMemory ? date : metadata?.localDate ?? date;
+  const when = day ? (embedded ? new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(day + "T12:00:00Z")) : dateLabel(day)) : metadata?.dateRange
     ? dateLabel(metadata.dateRange.start) + " – " + dateLabel(metadata.dateRange.end) : "Date unknown";
   const venue = googlePlace?.asset === asset ? googlePlace.value : undefined;
   const livePlace = venue?.label;
@@ -283,7 +283,11 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   useEffect(() => {
     const overlay = dialog.current;
     const focused = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    if(embedded)overlay?.show();else overlay?.showModal();
+    if (embedded) {
+      overlay?.show();
+      overlay?.querySelector<HTMLElement>(".lightbox-back")?.focus({ preventScroll: true });
+      window.scrollTo({ top:0, behavior: "instant" });
+    } else overlay?.showModal();
     return () => {
       overlay?.close();
       requestAnimationFrame(() => { if (focused?.isConnected) focused.focus({ preventScroll: true }); });
@@ -309,10 +313,16 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       if (event.key === "ArrowRight" && next) { event.preventDefault(); navigate(next); }
     }}>
     <div className="lightbox-content">
+      <div className={embedded?"lightbox-layer-nav":"lightbox-floating-close"}>
       <button className={embedded?"quiet lightbox-back":"icon-button lightbox-close"} aria-label="Close photo" title="Close photo" onClick={() => navigate(close)}
         onPointerUp={(event) => {
           if (event.pointerType === "touch") { event.preventDefault(); requestAnimationFrame(() => navigate(close)); }
-        }} autoFocus>{embedded?"← Back":<X size={21} />}</button>
+        }} autoFocus={!embedded}>{embedded?"← Back":<X size={21} />}</button>
+      {embedded && sequencePosition && <div className="lightbox-sequence" aria-label="Photo sequence">
+        <button type="button" className="quiet" aria-label="Previous photo" disabled={!previous} onClick={() => previous && navigate(previous)}><ChevronLeft size={20}/></button>
+        <small aria-live="polite">{sequencePosition.current} / {sequencePosition.total}</small>
+        <button type="button" className="quiet" aria-label="Next photo" disabled={!next} onClick={() => next && navigate(next)}><ChevronRight size={20}/></button>
+      </div>}</div>
     <div className="lightbox-frame" onTouchStart={(event) => {
         if (frameContent || editingImage) return;
         const point = event.touches[0]; swipe.current = { x: point.clientX, y: point.clientY };
@@ -329,17 +339,17 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             setImageEdit(undefined); setVersion((value) => value + 1); router.refresh();
           }} /> : frameContent ?? (available ? <FullPhoto key={asset + ":" + (detail?.visual_revision ?? version)} asset={asset} label={label} /> : <ImageOff aria-label="Preview unavailable" size={42} />)}
         {!editingImage && !collaborator && localRotationSuggestion && <button className="photo-suggestions button" type="button" onClick={event => { trigger.current=event.currentTarget; setIssue(""); setPanel({ asset, type: "info" }); }}><Sparkles size={16} /> Rotation suggestion</button>}
-        {!frameContent && !editingImage && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
-        {!frameContent && !editingImage && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
+        {!embedded && !frameContent && !editingImage && previous && <button className="icon-button lightbox-prev" aria-label="Previous photo" title="Previous photo" onClick={() => navigate(previous)}><ChevronLeft /></button>}
+        {!embedded && !frameContent && !editingImage && next && <button className="icon-button lightbox-next" aria-label="Next photo" title="Next photo" onClick={() => navigate(next)}><ChevronRight /></button>}
       </div>
       <div className="lightbox-detail-body">
       <div className="lightbox-caption">
         <div className="photo-caption">{embedded&&placeUrl?<button className="photo-context-link embedded-place-name" type="button" onClick={()=>locate(placeUrl)}><MapPin size={21}/>{scopedPlace?.title??where}</button>:<strong>{occurrences !== undefined ? "Photo in book" : detail?.name ?? label}</strong>}<span>
-          {day && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(project ? `/projects/${project}?view=photos&day=${day}` : `/photos?day=${day}`)}>{when}</button> : when}{!(embedded&&placeUrl)&&<> · {placeUrl ? <button type="button" className="photo-context-link" onClick={() => locate(placeUrl)}>{scopedPlace?.title ?? where}</button> : mapLink && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(mapLink)}>{where}</button> : where}</>}
+          {day && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(project ? `/projects/${project}?view=photos&day=${day}` : `/photos?day=${day}`)}>{embedded && <CalendarDays size={17}/>}{when}</button> : when}{!(embedded&&placeUrl)&&<> · {placeUrl ? <button type="button" className="photo-context-link" onClick={() => locate(placeUrl)}>{scopedPlace?.title ?? where}</button> : mapLink && !collaborator ? <button type="button" className="photo-context-link" onClick={() => locate(mapLink)}>{where}</button> : where}</>}
           {!!metadata?.people.length && " · " + metadata.people.join(", ")}{tags.length > 0 && " · " + tags.join(", ")}</span>
           {livePlace && <small translate="no">Google Maps</small>}
         </div>
-        {grade != null && <div key={asset} className="photo-rating" aria-label={`7book assessment ${grade} out of 100`}>
+        {!embedded && grade != null && <div key={asset} className="photo-rating" aria-label={`7book assessment ${grade} out of 100`}>
           <span className="rating-burst" aria-hidden="true"><span>{grade >= 85 ? "POW!" : grade >= 70 ? "BAM!" : grade >= 50 ? "SNAP!" : "CLICK!"}</span></span>
           <strong>{grade}/100</strong>
         </div>}
@@ -347,7 +357,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
       {issue && !panel && <p role="alert">{issue}</p>}
       {project && occurrences !== undefined && <div className="photo-actions lightbox-locations" aria-label="Photo in this book">
         {occurrences.length === 0 ? <small>{localMemory ? "Not on a page" : "No page yet"}</small> : occurrences.map((item) =>
-          <button key={`${item.page}:${item.frame}`} type="button" className="quiet" onClick={() => locate(occurrenceLink(project, item))}>{occurrenceLabel(item)}</button>)}
+          <button key={`${item.page}:${item.frame}`} type="button" className="quiet" onClick={() => locate(occurrenceLink(project, item))}>{embedded&&<BookOpen size={17}/>}{occurrenceLabel(item)}</button>)}
         {localMemory && !collaborator && <button type="button" className="quiet" onClick={() => locate(`/projects/${project}?view=memories&memory=${localMemory}&photo=${asset}`)}>{occurrences.length ? "View memory" : "Use in book"}</button>}
         {!localMemory && !collaborator && detail && (!day || !canonicalPlace) && <button type="button" className="quiet" onClick={() => setPanel({ asset, type: !day ? "date" : "place" })}>{!day ? "Set date" : "Set place"}</button>}
       </div>}
@@ -357,27 +367,27 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             : <button type="button" className="quiet" onClick={() => locate(`/projects/${book.id}?view=photos&photo=${asset}`)}>Added · not on a page</button>}</li>)}</ul>
       </details> : null}
       {!editingImage && <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
-        {!collaborator && available && detail?.width && detail.height && !frameContent && <button className="icon-button" type="button"
+        {!embedded && !collaborator && available && detail?.width && detail.height && !frameContent && <button className="icon-button" type="button"
           aria-label="Crop and rotate photo" title="Crop and rotate photo" aria-pressed={Boolean(editingImage)} onClick={() => {
             setPanel(null);
             setImageEdit(editingImage ? undefined : { asset });
           }}><Crop size={20} /></button>}
-        {!collaborator && ([["date", "Change capture date", CalendarDays], ["place", "Change capture place", MapPin], ["info", "Photo information", Info]] as const)
-          .map(([type, name, Icon]) => <button key={type} className={embedded?"quiet embedded-photo-action":"icon-button"} type="button" aria-label={name} title={name}
+        {!collaborator && ([["place", "Change capture place", MapPin], ["date", "Change capture date", CalendarDays], ["info", "Photo information", Info]] as const)
+          .filter(([type])=>!embedded||type!=="info").map(([type, name, Icon]) => <button key={type} className={embedded?"quiet embedded-photo-action":"icon-button"} type="button" aria-label={name} title={name}
             aria-expanded={panel === type} disabled={saving || (type !== "info" && (!available || !detail))} onClick={(event) => {
               trigger.current = event.currentTarget;
               if (panel === type) dismissPanel();
               else { setRemoval(undefined); setIssue(""); setPanel({ asset, type }); }
             }}>{embedded?(type==="date"?"Edit date":type==="place"?"Change place":"Photo details"):<Icon size={20} />}</button>)}
         {actions}
-        {!collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
+        {!embedded && !collaborator && <PhotoNote key={asset} asset={asset} flushRef={flushNote} />}
         {!collaborator && !frameContent && <button className={embedded?"quiet embedded-photo-action":"icon-button"} type="button"
           aria-label="Remove photo" title="Remove photo" aria-expanded={panel === "remove"} disabled={saving || !detail}
           onClick={(event) => {
             trigger.current = event.currentTarget;
             if (panel === "remove") dismissPanel();
             else { setRemoval(undefined); setIssue(""); setPanel({ asset, type: "remove" }); }
-          }}>{embedded?"Remove photo":<Trash2 size={20} />}</button>}
+          }}>{embedded&&project?"Leave out":embedded?"Remove photo":<Trash2 size={20} />}</button>}
       </div>}
       {panel && <aside className="lightbox-info lightbox-popover" aria-label={panel === "info" ? "Photo information" : panel === "remove" ? "Remove photo" : "Edit photo details"}>
         <button className="icon-button lightbox-popover-close" aria-label="Close photo details" title="Close photo details"
@@ -496,6 +506,17 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
             <button type="button" className="quiet" onClick={() => void resumePlace()}>Resume automatic placement</button>}
         </fieldset>}
       </aside>}
+      {visitPhotos?.length ? <div className="photo-visit-thumbs"><strong>More from this visit</strong><div className="collage-choices" role="group" aria-label="Photos from this visit">
+        {visitPhotos.map((photo, index) => <button key={photo.id} type="button" className="collage-choice quiet" aria-label={`View photo ${index+1} from this visit`} aria-pressed={photo.id===asset} onClick={() => navigate(photo.open)}><img src={photo.src} alt=""/></button>)}
+      </div></div> : null}
+      {embedded&&!collaborator&&!editingImage&&<div className="embedded-photo-details">
+        <button type="button" className="quiet embedded-photo-action" aria-label="Photo information" aria-expanded={panel==="info"} onClick={event=>{
+          trigger.current=event.currentTarget;
+          if(panel==="info")dismissPanel();else{setIssue("");setPanel({asset,type:"info"});}
+        }}>{panel==="info"?"Close photo details":"Photo details"}</button>
+        <div hidden={panel!=="info"}><button type="button" className="quiet" disabled={!detail?.width||!detail.height} onClick={()=>{setPanel(null);setImageEdit({asset});}}>Crop and rotate photo</button>
+          <PhotoNote key={asset} asset={asset} flushRef={flushNote}/></div>
+      </div>}
       {children}
       </div>
     </div>

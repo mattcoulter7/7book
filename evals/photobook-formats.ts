@@ -15,20 +15,37 @@ import { authenticate, origin, seed } from "./wave31-fixture";
 const output = ".local/photobook-formats-evidence";
 const sizes = ["28x21", "21x21", "21x28"] as const;
 const bookSizeControl = (page: Page) => page.getByRole("combobox", { name: "Book size" });
+const settingsDialog = (page: Page) => page.getByRole("dialog", { name: "Book settings" });
+const applyButton = (page: Page) => settingsDialog(page).getByRole("button", { name: /^Apply(?: changes)?$/ });
 async function openSettings(page:Page){
-  const settings=page.locator("#book-settings");
-  await settings.waitFor();
-  if(!await settings.evaluate((node:HTMLDetailsElement)=>node.open))await page.locator("#book-settings > summary").click();
+  if(!await settingsDialog(page).isVisible())await page.locator("#book-settings").click();
+  await settingsDialog(page).waitFor();
   await bookSizeControl(page).waitFor();
+}
+async function stageSize(page:Page,size:BookSize, action:()=>Promise<unknown>){
+  const response=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().method()==="POST"
+    &&response.request().postDataJSON()?.type==="previewBookSettings"&&response.request().postDataJSON()?.settings?.size===size);
+  await action();
+  const preview=await response;
+  assert.ok(preview.ok(),await preview.text());
+  const proposed=await preview.json();
+  assert.equal(proposed.settings.size,size);
+  assert.equal(proposed.blocked,false,proposed.issues.join(" "));
+  await settingsDialog(page).locator(`[data-size-preview="${size}"]`).waitFor();
+  await page.waitForFunction(()=>!!document.querySelector<HTMLButtonElement>(".settings-apply button.coral:not(:disabled)"));
+}
+async function applyStagedSize(page:Page){
+  const [response]=await Promise.all([page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().method()==="POST"
+    && response.request().postDataJSON()?.input?.op==="settingsApply"),applyButton(page).click()]);
+  assert.ok(response.ok(),await response.text());
+  await settingsDialog(page).waitFor({state:"hidden"});
 }
 async function applySize(page:Page,size:BookSize){
   await openSettings(page);
   const field=bookSizeControl(page);
-  if(await field.inputValue()===size)return;
-  await field.selectOption(size);
-  await page.locator(`[data-size-preview="${size}"]`).waitFor();
-  await page.getByRole("button",{name:"Apply size",exact:true}).click();
-  await page.getByRole("button",{name:"Apply size",exact:true}).waitFor({state:"hidden"});
+  if(await field.inputValue()===size){await settingsDialog(page).getByRole("button",{name:"Cancel",exact:true}).click();return;}
+  await stageSize(page,size,()=>field.selectOption(size));
+  await applyStagedSize(page);
 }
 
 async function waitForArtwork(page: Page) {
@@ -62,19 +79,22 @@ async function checkPageRatio(page: Page, size: BookSize) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
 }
 
-async function verifyDownload(page: Page, owner: string, project: string, job: string, indexedAssets: string[], photos: string[]) {
+async function preparePrintFixtures(owner: string, indexedAssets: string[], photos: string[]) {
   await Promise.all(photos.map(async (asset) => {
     const prefix = storagePath(`derivatives/${owner}/${asset}/v${lock.preprocessingVersion}`);
     await mkdir(prefix, { recursive: true });
     await copyFile(`.local/wave31-fixtures/scene-${indexedAssets.indexOf(asset) % 7 + 1}.jpg`, `${prefix}/print.jpg`);
   }));
+}
+
+async function verifyDownload(page: Page, project: string, job: string) {
   await pool.query("UPDATE export_job SET created_at='2001-01-01' WHERE id=$1", [job]);
-  const renderer = spawn(process.execPath, ["--import", "tsx", "apps/renderer/main.ts"], { stdio: "inherit", windowsHide: true });
+  const renderer = process.argv.includes("--external-renderer") ? undefined : spawn(process.execPath, ["--import", "tsx", "apps/renderer/main.ts"], { stdio: "inherit", windowsHide: true });
   try {
     let state: string | undefined;
     for (let attempt = 0; attempt < 50; attempt++) {
       state = (await pool.query<{ state: string }>("SELECT state FROM export_job WHERE id=$1", [job])).rows[0]?.state;
-      if (state === "done" || state === "failed" || renderer.exitCode !== null) break;
+      if (state === "done" || state === "failed" || renderer && renderer.exitCode !== null) break;
       await delay(1000);
     }
     assert.equal(state, "done");
@@ -94,7 +114,7 @@ async function verifyDownload(page: Page, owner: string, project: string, job: s
       const denied = await anonymous.request.head(`${origin}/api/projects/${project}/exports/${job}/page-images.zip`);
       assert.equal(denied.status(), 404);
     } finally { await anonymous.close(); }
-  } finally { renderer.kill(); }
+  } finally { renderer?.kill(); }
 }
 
 async function main() {
@@ -137,12 +157,16 @@ async function main() {
     assert.equal(await field.inputValue(), "legacy");
     await checkPageRatio(page, "legacy");
     await field.focus();
-    await field.press("Home");
-    await page.locator('[data-size-preview="13x10"]').waitFor();
-    await page.getByRole("button",{name:"Apply size",exact:true}).click();
-    await page.getByRole("button",{name:"Apply size",exact:true}).waitFor({state:"hidden"});
+    await stageSize(page,"13x10",async()=>{await field.press("Home");await field.press("ArrowDown");});
+    assert.equal((await readBook(owner,project))?.book.size,"legacy");
+    await applyStagedSize(page);
     await checkPageRatio(page, "13x10");
-    assert.equal(await field.inputValue(),"13x10");
+    assert.equal((await readBook(owner,project))?.book.size,"13x10");
+    await page.getByRole("button",{name:"Undo book settings"}).click();
+    await checkPageRatio(page,"legacy");
+    assert.equal((await readBook(owner,project))?.book.size,"legacy");
+    await applySize(page,"13x10");
+    await checkPageRatio(page,"13x10");
     const selections = (await readBook(owner, project))!.photos.map(({ id }) => id);
     for (const size of sizes) {
       await applySize(page,size);
@@ -152,7 +176,6 @@ async function main() {
       await page.evaluate((offset) => window.scrollTo(0, offset), size === "21x28" ? 85 : 0);
       await page.screenshot({ path: `${output}/${size}-1440.png`, animations: "disabled" });
     }
-    await page.getByRole("button",{name:"Close book settings",exact:true}).click();
     await page.getByRole("button", { name: "Next page",exact:true }).click();
     await page.locator("[data-page-turn]").waitFor({ state: "visible" });
     const turning = page.locator(".book-turn-strip svg").first();
@@ -171,22 +194,25 @@ async function main() {
     assert.deepEqual(original.photos.map(({ id }) => id), selections);
     const exportInput = { op: "export" as const, revision: original.book.revision, request: randomUUID(), manualReview: true,
       acceptResolution: true, expectedCover: original.cover?.id ?? null, expectedPreview: original.previewHash };
+    if (process.argv.includes("--renderer") || process.argv.includes("--external-renderer")) await preparePrintFixtures(owner,fixture.assets,original.photos.map(({id})=>id));
     const job = await editBook(owner, project, exportInput);
     assert.ok(job);
 
     const path = `**/api/projects/${project}/workspace`;
-    const rejected = (route: import("playwright").Route) => route.request().method()==="POST"
+    const rejected = (route: import("playwright").Route) => route.request().method()==="POST" && route.request().postDataJSON()?.input?.op==="settingsApply"
       ? route.fulfill({ status: 409, json: { message: "The book changed. Reload the preview and try again." } }) : route.continue();
     await page.route(path, rejected);
     await bookSizeControl(page).focus();
-    await bookSizeControl(page).selectOption("39x29");
-    await page.locator('[data-size-preview="39x29"]').waitFor();
-    await page.getByRole("button",{name:"Apply size",exact:true}).click();
+    await stageSize(page,"39x29",()=>bookSizeControl(page).selectOption("39x29"));
+    await applyButton(page).click();
     await page.getByRole("alert").filter({ hasText: "The book changed" }).waitFor();
     assert.equal((await readBook(owner,project))?.book.size,"21x28");
     assert.equal(await bookSizeControl(page).inputValue(),"39x29");
-    await page.getByRole("button",{name:"Cancel size",exact:true}).click();
+    await settingsDialog(page).getByRole("button",{name:"Cancel",exact:true}).click();
+    await settingsDialog(page).waitFor({state:"hidden"});
+    await openSettings(page);
     assert.equal(await bookSizeControl(page).inputValue(), "21x28");
+    await settingsDialog(page).getByRole("button",{name:"Cancel",exact:true}).click();
     await checkPageRatio(page, "21x28");
     await page.unroute(path, rejected);
 
@@ -195,7 +221,6 @@ async function main() {
     const phone = await mobile.newPage();
     await phone.goto(url);
     await applySize(phone,"21x21");
-    await phone.getByRole("button",{name:"Close book settings",exact:true}).tap();
     await checkPageRatio(phone, "21x21");
     await phone.getByRole("link", { name: "Enlarge preview" }).tap();
     await phone.getByRole("dialog", { name: "Enlarged book preview" }).waitFor();
@@ -209,11 +234,11 @@ async function main() {
 
     const { rows: [{ scene }] } = await pool.query(`SELECT scene FROM book_snapshot s JOIN export_job e ON e.snapshot=s.id WHERE e.id=$1`, [job]);
     assert.equal(scene.format, "21x28");
-    assert.deepEqual(scene.pages, original.scene.pages);
+    assert.deepEqual(scene.pages, JSON.parse(JSON.stringify(original.scene.pages.map(page=>({...page,frames:page.frames.map(({cropIntent:_intent,...frame})=>frame)})))));
     assert.equal((await readBook(owner, project))?.book.size, "21x21");
     await assert.rejects(editBook(owner, project, { ...exportInput, request: randomUUID() }), { code: "REVISION_CONFLICT" });
-    if (process.argv.includes("--renderer")) {
-      await verifyDownload(page, owner, project, job, fixture.assets, original.photos.map(({ id }) => id));
+    if (process.argv.includes("--renderer") || process.argv.includes("--external-renderer")) {
+      await verifyDownload(page, project, job);
     }
   } finally {
     await browser.close();

@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { normalizeMetadata } from "@7book/clustering/metadata";
+import { pool, transaction } from "@7book/db";
+import { editBoard } from "@7book/domain/board";
+import { editBook, readBook } from "@7book/domain/books";
+import { editMemory, editMemorySchema, readMemory } from "@7book/domain/memories";
+import { canonicalPlace, changePhotoPlacement } from "@7book/domain/photo-placement";
+import { createBookFromPhotos } from "@7book/domain/projects";
+import { cropRegion, projectCropTransform } from "@7book/book/occurrences";
+
+async function run() {
+  assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_programme_crop", "Use the isolated crop fixture database.");
+  const owner = randomUUID(), outsider = randomUUID();
+  const assets = Array.from({ length: 3 }, () => randomUUID());
+  const [place, otherPlace] = await transaction(async tx => {
+    for (const id of [owner, outsider]) await tx.query(`INSERT INTO app_profile(id,issuer,subject,display_name,onboarded)
+      VALUES($1::uuid,'crop-fixture',$1::uuid::text,'Crop fixture',true)`, [id]);
+    for (const [index, asset] of assets.entries()) {
+      await tx.query(`INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state)
+        VALUES($1,$2,$3,$4,100,'Crop fixture',4000,3000,'ready')`, [asset, owner, createHash("sha256").update(asset).digest("hex"), "fixture/" + asset]);
+      const raw = { "ExifIFD:DateTimeOriginal": `2025:02:01 10:0${index}:00` };
+      await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",
+        [asset, raw, normalizeMetadata(raw)]);
+    }
+    return [await canonicalPlace(tx, owner, { source: "manual", label: "Market", kind: "private" }),
+      await canonicalPlace(tx, owner, { source: "manual", label: "Station", kind: "private" })];
+  });
+  await changePhotoPlacement(owner, null, { op: "setPlace", assets, place, request: randomUUID() });
+  const project = await createBookFromPhotos(owner, assets, randomUUID());
+  const reuse = await createBookFromPhotos(owner, assets, randomUUID());
+  const before = (await readBook(owner, project))!;
+  const reusedBefore = (await readBook(owner, reuse))!;
+  const page = before.scene.pages.find(page => page.memory && page.frames.length > 1)!;
+  assert.ok(page, "A real non-first collage frame must be present");
+  const chosen = page.frames[1];
+  const memory = page.memory!;
+  assert.deepEqual(chosen.cropIntent, { x: .5, y: .5, zoom: 1 });
+  const base = (await readMemory(owner, project, memory))!;
+  const rawScene = { ...before.scene, pages: before.scene.pages.map(page => ({
+    ...page, frames: page.frames.map(({ cropIntent: _intent, ...frame }) => frame),
+  })) };
+  assert.equal(before.previewHash, createHash("sha256").update(JSON.stringify(rawScene)).digest("hex"), "Default zoom must preserve the prior scene's print identity");
+  const input = { op: "focal" as const, revision: base.memory.revision, bookRevision: before.book.revision,
+    page: page.number, asset: chosen.asset, point: { x: .95, y: .02 }, zoom: 2.15 };
+  assert.equal(editMemorySchema.safeParse({ ...input, zoom: 2.41 }).success, false);
+  assert.equal(editMemorySchema.safeParse({ ...input, zoom: 0 }).success, false);
+  await assert.rejects(editMemory(outsider, project, memory, input), /not found/i);
+  await assert.rejects(editMemory(owner, project, memory, { ...input, bookRevision: input.bookRevision - 1 }), /book changed/i);
+  const result = await editMemory(owner, project, memory, input);
+  assert.ok(result.change);
+  const edited = (await readBook(owner, project))!;
+  const nextPage = edited.scene.pages.find(item => item.number === page.number)!;
+  const next = nextPage.frames[1];
+  const projected = projectCropTransform(chosen, cropRegion(before.scene.pages, page, chosen), { ...input.point, zoom: input.zoom });
+  assert.deepEqual({ crop: next.crop, ppi: next.ppi }, projected);
+  assert.deepEqual(next.cropIntent, { ...input.point, zoom: input.zoom });
+  assert.equal(next.asset, chosen.asset);
+  assert.deepEqual(nextPage.frames.filter(frame => frame.asset !== chosen.asset), page.frames.filter(frame => frame.asset !== chosen.asset));
+  assert.ok(edited.warnings.some(warning => warning.asset === chosen.asset && warning.ppi === next.ppi) || next.ppi >= 300);
+  assert.deepEqual((await readBook(owner, reuse))!.scene, reusedBefore.scene, "Cropping one book must preserve a second book's use of the asset");
+  const state = async () => (await pool.query("SELECT focal_x,focal_y,crop_zoom FROM photo_editorial_intent WHERE project=$1 AND asset=$2", [project, chosen.asset])).rows[0];
+  assert.deepEqual(await state(), { focal_x: input.point.x, focal_y: input.point.y, crop_zoom: input.zoom });
+  await editBoard(owner, project, { op: "undo", change: result.change });
+  assert.deepEqual((await readBook(owner, project))!.scene.pages, before.scene.pages, "Undo must restore physical crop, layout and neighbours exactly");
+  assert.deepEqual(await state(), { focal_x: .5, focal_y: .5, crop_zoom: 1 });
+  const current = (await readBook(owner, project))!;
+  const restoredMemory = (await readMemory(owner, project, memory))!;
+  const again = await editMemory(owner, project, memory, { ...input, revision: restoredMemory.memory.revision, bookRevision: current.book.revision });
+  assert.ok(again.change);
+  await changePhotoPlacement(owner, project, { op: "setPlace", assets: [chosen.asset], place: otherPlace, request: randomUUID() });
+  const moved = (await pool.query("SELECT memory,crop_zoom FROM memory_asset WHERE project=$1 AND asset=$2", [project, chosen.asset])).rows[0];
+  assert.notEqual(moved.memory, memory);
+  assert.equal(moved.crop_zoom, input.zoom);
+  await assert.rejects(editBoard(owner, project, { op: "undo", change: again.change }), /cannot be undone|changed/i);
+  await changePhotoPlacement(owner, project, { op: "clearPlace", assets: [chosen.asset], request: randomUUID() });
+  assert.equal((await pool.query("SELECT 1 FROM memory_asset WHERE project=$1 AND asset=$2", [project, chosen.asset])).rowCount, 0);
+  assert.equal((await state()).crop_zoom, input.zoom);
+  await changePhotoPlacement(owner, project, { op: "setPlace", assets: [chosen.asset], place, request: randomUUID() });
+  const rejoined = (await readBook(owner, project))!;
+  assert.ok(rejoined.scene.pages.flatMap(page => page.frames).some(frame => frame.asset === chosen.asset && frame.cropIntent?.zoom === input.zoom));
+  await editBook(owner, project, { op: "photo_fit", revision: rejoined.book.revision, fit: "fit" });
+  const fit = (await readBook(owner, project))!;
+  const fitPage = fit.scene.pages.find(item => item.memory && item.frames.some(frame => frame.asset === chosen.asset))!;
+  const fitFrame = fitPage.frames.find(frame => frame.asset === chosen.asset)!;
+  assert.deepEqual(fitFrame.crop, { x: 0, y: 0, w: fitFrame.width, h: fitFrame.height });
+  assert.equal(fitFrame.cropIntent, undefined);
+  const fitMemory = (await readMemory(owner, project, fitPage.memory!))!;
+  await assert.rejects(editMemory(owner, project, fitPage.memory!, { ...input, revision: fitMemory.memory.revision, bookRevision: fit.book.revision, page: fitPage.number }), /switch photo framing/i);
+  assert.equal((await state()).crop_zoom, input.zoom, "Fit retains deliberate Fill zoom for a future reflow");
+  await editBook(owner, project, { op: "photo_fit", revision: fit.book.revision, fit: "fill" });
+  const restoredFill = (await readBook(owner, project))!;
+  assert.ok(restoredFill.scene.pages.flatMap(page => page.frames).some(frame => frame.asset === chosen.asset && frame.cropIntent?.zoom === input.zoom));
+  console.log("Book crop: real domain preview projection, guarded save, permissions, exact Undo, cross-book isolation, place move/clear/rejoin and Fit preservation passed.");
+}
+
+run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

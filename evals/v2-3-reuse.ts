@@ -28,7 +28,7 @@ async function main(){
       await page.goto("/photos");
       const tile=page.locator(`[data-gallery-photo="${asset}"]`).first();
       await tile.getByRole("button",{name:"Select photo",exact:true}).click();
-      const opener=page.getByRole("button",{name:"Add to book",exact:true});
+      const opener=page.getByRole("button",{name:"Use in book",exact:true});
       const dialog=page.getByRole("dialog",{name:"Use 1 photo",exact:true});
       await opener.click();await dialog.waitFor();
       const bounds=(await dialog.boundingBox())!;

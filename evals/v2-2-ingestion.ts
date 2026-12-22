@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { pool, transaction } from "@7book/db";
 import { embeddingSpace, lock } from "@7book/ai";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
@@ -16,6 +16,23 @@ import { readBook } from "@7book/domain/books";
 import { authenticate, origin } from "./wave31-fixture";
 
 const evidence = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
+async function intakeCapture(page: Page, name: string) {
+  for (const viewport of [{width:1440,height:900},{width:390,height:844}]) {
+    const folder=`${evidence}/intake/${viewport.width}`;
+    await mkdir(folder,{recursive:true});
+    await page.setViewportSize(viewport);
+    await page.evaluate(async()=>{
+      await document.fonts.ready;
+      for(const img of document.querySelectorAll<HTMLImageElement>(".welcome-hero img, [aria-label='Selected photos'] img")) await img.decode();
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+    });
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),`${name} ${viewport.width} overflow`);
+    await page.screenshot({path:`${folder}/${name}.png`});
+    await page.screenshot({path:`${folder}/${name}-full.png`,fullPage:true});
+    await writeFile(`${folder}/${name}.json`,JSON.stringify({viewport,route:new URL(page.url()).pathname+new URL(page.url()).search,role:"owner",input:"real browser"}));
+  }
+  await page.setViewportSize({width:1440,height:900});
+}
 async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, message: string) {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
@@ -51,24 +68,56 @@ async function run() {
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: { width: 1440, height: 900 }, timezoneId: "Australia/Sydney" });
     await authenticate(context, token);
+    await context.tracing.start({screenshots:true,snapshots:true,sources:false});
     const page = await context.newPage();
     page.setDefaultTimeout(90_000);
     await page.goto("/");
     const firstRun=page.getByRole("link",{name:"Add my photos",exact:true});
+    await firstRun.waitFor();
+    await intakeCapture(page,"01-welcome");
     if(await firstRun.count())await firstRun.click();else await page.getByRole("link", { name: "Make a book", exact: true }).click();
     await page.waitForURL(/\/photos\?make=1&intent=/);
     intent = new URL(page.url()).searchParams.get("intent")!;
+    await page.getByRole("heading",{name:"Choose your photos",exact:true}).waitFor();
+    await intakeCapture(page,"02-source-chooser");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM project WHERE owner=$1 AND NOT library_import",[owner])).rows[0].n,0);
+    const canceledPicker=page.waitForEvent("filechooser");
+    await page.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true}).click();
+    await (await canceledPicker).setFiles([]);
+    await page.getByRole("heading",{name:"Choose your photos",exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForURL(url=>url.pathname==="/");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM project WHERE owner=$1 AND NOT library_import",[owner])).rows[0].n,0);
+    await page.getByRole("link",{name:"Add my photos",exact:true}).click();
+    await page.waitForURL(/\/photos\?make=1&intent=/);
+    intent = new URL(page.url()).searchParams.get("intent")!;
+    let releaseTransfer!:()=>void;
+    const transferGate=new Promise<void>(resolve=>{releaseTransfer=resolve;});
+    await page.route("**/api/uploads/**",async route=>{if(route.request().method()==="PATCH")await transferGate;await route.continue();});
     const chooser = page.waitForEvent("filechooser");
     await page.locator("#photo-sources").getByRole("button", { name: "Photos", exact: true }).click();
     await (await chooser).setFiles(Array.from({ length: 4 }, (_, i) => `${source}/photo-${i}.jpg`));
+    try {
+      await page.getByRole("heading",{name:"Adding your photos",exact:true}).waitFor();
+      await page.getByRole("progressbar",{name:"Upload progress",exact:true}).waitFor();
+      await intakeCapture(page,"03-actual-transfer");
+    } finally { releaseTransfer(); }
     const approve = page.getByRole("button", { name: "Approve processing", exact: true });
     await approve.waitFor({ timeout: 180_000 });
     const receipt = page.getByRole("region", { name: "Upload receipt" });
     assert.match(await receipt.innerText(), /4 to process/);
+    await page.reload();await approve.waitFor();
+    assert.equal(await page.locator("#photo-sources").count(),0,"A resumed approval does not open source intake over the quote");
+    await page.locator("[aria-label='Selected photos'] img").first().waitFor();
+    await intakeCapture(page,"04-actual-approval");
     await page.screenshot({ path: `${evidence}/approval.png`, fullPage: true });
     await approve.click();
     await until(async () => (await pool.query<{ count: number }>(`SELECT count(*)::int FROM import_approval a JOIN import_batch b ON b.id=a.batch WHERE b.owner=$1 AND b.book_intent=$2`, [owner, intent])).rows[0].count,
       (count) => count === 1, "Approval was not durably recorded");
+    await approve.waitFor({state:"hidden"});
+    await receipt.getByText(/Processing photos|Checking photos|Your book is ready to explore|Making your book/).first().waitFor();
+    await intakeCapture(page,"05-actual-background-handoff");
+    await context.tracing.stop({path:`${evidence}/intake/real-transfer-approval-handoff.zip`});
   } finally { await browser.close(); }
   // Only deterministic observations are injected at the vision result boundary.
   // The transfer, approval, preparation, worker, placement and PDF paths are real.

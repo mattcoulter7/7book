@@ -7,11 +7,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUploadStatus } from "./UploadManager";
 import { ActivityList } from "./ActivityList";
 import { SignOut } from "./SignOut";
+import { HowItWorksDialog } from "./HowItWorksDialog";
+import { profileInitials } from "./profile-initials";
+import { rememberServiceReturn, serviceLink, serviceReturn, serviceReturnStorage } from "./service-return";
+import accountStyles from "./AccountMenu.module.css";
 import type { readActivity } from "@7book/domain/activity";
 import type { listContextReceipts } from "@7book/domain/account-context-import";
 
 type Item = Awaited<ReturnType<typeof readActivity>>[number];
-export function AppShell({ name, avatar, external, hosted, version, children }: {
+export function AppShell({ name, avatar, external, hosted, children }: {
   name: string; avatar?: number; external: boolean; hosted: boolean; version: string; children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -21,6 +25,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
   const [details,setDetails]=useState<Awaited<ReturnType<typeof listContextReceipts>>>([]);
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState(false);
+  const [guide, setGuide] = useState(false);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [actionStatus, setActionStatus] = useState("");
   const [canceling, setCanceling] = useState(false);
@@ -31,6 +36,32 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
   const activityOpener = useRef<HTMLButtonElement | null>(null);
   const uploads = useUploadStatus();
   const dismissKey = "7book-activity-dismissed";
+  const utilityReturn = serviceReturn(pathname + (query.size ? `?${query}` : ""));
+
+  function utilityLink(destination: string, label: string) {
+    return <Link href={serviceLink(destination, utilityReturn)} onNavigate={() => {
+      setProfile(false);
+      rememberServiceReturn(destination, utilityReturn, "account");
+    }}>{label}</Link>;
+  }
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(serviceReturnStorage) ?? "null") as { target: string; path: string; scroll: number; entered: boolean; opener?: "guide" | "account" } | null;
+      if (!saved) return;
+      if (pathname === saved.target && !saved.entered) {
+        saved.entered = true;
+        sessionStorage.setItem(serviceReturnStorage, JSON.stringify(saved));
+      } else if (saved.entered && (utilityReturn === saved.path || utilityReturn + window.location.hash === saved.path)) {
+        sessionStorage.removeItem(serviceReturnStorage);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          window.scrollTo({ top: saved.scroll, behavior: "instant" });
+          const opener = saved.opener === "guide" ? document.querySelector<HTMLElement>("[data-guide-trigger]") : profileToggle.current;
+          opener?.focus({ preventScroll: true });
+        }));
+      }
+    } catch {}
+  }, [pathname, utilityReturn]);
   useEffect(() => {
     try { setDismissed(JSON.parse(sessionStorage.getItem(dismissKey) ?? "[]")); } catch {}
   }, []);
@@ -143,7 +174,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
     } catch { setActionStatus("Could not cancel. Check Activity and try again."); }
     finally { setCanceling(false); }
   }
-  const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]?.toUpperCase()).join("") || "7";
+  const initials = profileInitials(name);
   const activityButton = <button ref={toggle} className="activity-trigger" type="button" aria-expanded={open}
     aria-controls={open ? "activity-overlay" : undefined} onClick={(event) => open ? closeActivity() : openActivity(event.currentTarget)}>
     <Activity size={18} /> Activity {active > 0 && <span className="pill" aria-label={active + " in progress or waiting"}>{active}</span>}
@@ -159,7 +190,7 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
 
       </nav>
       {<div className="header-activity">{activityButton}</div>}
-      <div ref={profileMenu} className="account-profile" onBlur={(event) => {
+      <div ref={profileMenu} className={`account-profile ${accountStyles.profile}`} onBlur={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setProfile(false);
       }} onKeyDown={(event) => {
         if (event.key === "Escape" && profile) {
@@ -168,30 +199,26 @@ export function AppShell({ name, avatar, external, hosted, version, children }: 
           profileToggle.current?.focus({ preventScroll: true });
         }
       }}>
-        <button ref={profileToggle} type="button" className="quiet profile-toggle" aria-label={"Account menu for " + name} aria-expanded={profile}
+        <button ref={profileToggle} type="button" className={`quiet profile-toggle ${accountStyles.trigger}`} aria-label={"Account menu for " + name} aria-expanded={profile}
           aria-controls={profile ? "profile-menu" : undefined} onClick={() => setProfile(!profile)}>
-          <span className="avatar" aria-hidden="true">{avatar ? <img src={`/api/profile/avatar?v=${avatar}`} alt="" /> : initials}</span><span>{name}</span> ▾
+          <span className="avatar" aria-hidden="true">{avatar ? <img src={`/api/profile/avatar?v=${avatar}`} alt="" /> : initials}</span><span>Account</span> ▾
         </button>
-        {profile && <div className="profile-menu" id="profile-menu">
-          <Link onClick={() => setProfile(false)} href="/profile">{hosted ? "Account" : "Profile"}</Link>
-          {hosted && <Link onClick={() => setProfile(false)} href="/billing">Billing &amp; credits</Link>}
-          {<>
-            <Link onClick={() => setProfile(false)} href="/archive">Archived books</Link>
-            {hosted && <Link onClick={() => setProfile(false)} href="/notifications">Notifications</Link>}
-            {hosted && <Link onClick={() => setProfile(false)} href="/help">Help</Link>}</>}
-          <Link onClick={() => setProfile(false)} href="/connected-accounts">Connected accounts</Link>
-          <Link onClick={() => setProfile(false)} href="/how-it-works">How it works</Link>
-          <Link onClick={() => setProfile(false)} href="/privacy">Privacy &amp; data</Link>
-          <button className="quiet" type="button" onClick={() => {
-            setProfile(false);
-            if (open) { activityOpener.current = profileToggle.current; panel.current?.focus({ preventScroll: true }); }
-            else openActivity(profileToggle.current);
-          }}>Recent activity</button>
+        {profile && <div className={`profile-menu ${accountStyles.menu}`} id="profile-menu">
+          <p>{name}</p>
+          {utilityLink("/profile", "Profile")}
+          {hosted && utilityLink("/billing", "Billing & credits")}
+          {utilityLink("/archive", "Archive")}
+          {hosted && utilityLink("/notifications", "Notifications")}
+          {utilityLink("/connected-accounts", "Connected accounts")}
+          <button className="quiet" type="button" onClick={() => { setProfile(false); setGuide(true); }}>How it works</button>
+          {utilityLink("/help", "Help")}
+          {utilityLink("/privacy", "Privacy & data")}
           <SignOut />
-          <small>7book v{version}</small>
         </div>}
       </div>
     </header>
+
+    {guide && <HowItWorksDialog close={() => setGuide(false)} opener={profileToggle.current} returnPath={utilityReturn} from="account" />}
 
     {open && <aside ref={panel} tabIndex={-1} className="activity-overlay panel" id="activity-overlay" aria-label="Activity"
       onKeyDown={(event) => { if (event.key === "Escape") closeActivity(); }}>

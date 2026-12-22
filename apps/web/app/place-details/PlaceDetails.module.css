@@ -1,0 +1,15 @@
+.page:global(.place-details-page) {
+  width: min(610px, 100%);
+  max-width: none;
+  margin: 0 auto 24px;
+  gap: 16px;
+}
+.back { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; font-weight: 700; gap: 6px; }
+.drop > button { width: min(100%, 250px); min-height: 44px; font-weight: 700; }
+@media (max-width: 580px), (pointer: coarse) {
+  .page:global(.place-details-page) .drop { padding: 0; border: 0; }
+  .drop > :is(svg, .dragHint) { display: none; }
+  .drop > button { width: 100%; }
+}
+
+.historyHeading { scroll-margin-top:130px; }

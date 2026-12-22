@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Share2, Star, Trash2, X } from "lucide-react";
+import { ArrowLeft, BookOpen, BookPlus, CalendarDays, Check, CircleDashed, ImageOff, Layers, ListFilter, MapPin, Minus, Plus, Share2, Star, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { emptySelection, selectedIds, toggleGroup, toggleSelection } from "@7book/selection/ranges";
 import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gallery";
@@ -23,6 +23,7 @@ import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
 import "./gallery-groups.css";
+import browse from "./BrowseGallery.module.css";
 
 type Book = { id: string; title: string; };
 type Gallery = Awaited<ReturnType<typeof readAccountGallery>>;
@@ -30,6 +31,9 @@ const stageText = { done: "Ready", running: "In progress", pending: "Waiting", f
   retrying: "Will try again", waiting: "Awaiting preparation", previous: "Earlier rating", blocked: "Will try again", canceled: "Canceled" };
 const formatDate = new Intl.DateTimeFormat("en-AU", { dateStyle: "long", timeZone: "UTC" });
 const dayLabel = (day: string | null) => day ? formatDate.format(new Date(day + "T12:00:00Z")) : "Date unknown";
+const formatCardDate = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const cardDay = (day: string | null) => day ? formatCardDate.format(new Date(day + "T12:00:00Z")) : "Date unknown";
+const fullCardDate = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 export async function libraryMutation(data: unknown) {
   const response = await fetch("/api/library", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
@@ -38,9 +42,10 @@ export async function libraryMutation(data: unknown) {
   return result;
 }
 
-export function PhotoGallery({ initial, project, reuse = false, books = [], assign, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope, occurrences, initialFilter, accountScope, receiptSurface = false }: {
+export function PhotoGallery({ initial, project, reuse = false, books = [], assign, consumed, headerAction, initialPhoto, initialDay, initialMap, uploadTimezone, placeScope, placePresentation, occurrences, initialFilter, accountScope, receiptSurface = false, batchScope }: {
   initial: Gallery; project?: string; reuse?: boolean; books?: Book[]; initialPhoto?: string;
   initialDay?: string; initialMap?: PhotoMapTarget; placeScope?: string;
+  placePresentation?: { title: string; returnPath: string };
   assign?: (assets: string[]) => Promise<boolean>;
   consumed?: string[];
   headerAction?: ReactNode;
@@ -49,9 +54,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   initialFilter?: "unplaced" | "unpicked-standouts";
   accountScope?: string;
   receiptSurface?: boolean;
+  batchScope?: { id: string; title: string; returnPath: string };
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const browseCards = !reuse && !assign && Boolean(accountScope || project && occurrences !== undefined);
+  const accountBrowse = browseCards && !project;
   const formatUpload = useMemo(() => new Intl.DateTimeFormat("en-AU", {
     dateStyle: "medium", timeStyle: "short", timeZone: uploadTimezone ?? "UTC",
   }), [uploadTimezone]);
@@ -67,7 +75,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [resultView, setResultView] = useState<{ key: string; gallery: Gallery & { signature: string; resultIds: string[] } }>();
   const [findingResults, setFindingResults] = useState(false);
   const previousFilter = useRef("all");
-  const scopeKey = `${accountScope ?? project ?? "local"}:${project ?? "library"}:${placeScope ?? ""}`;
+  const scopeKey = `${accountScope ?? project ?? "local"}:${project ?? "library"}:${placeScope ?? ""}:${batchScope?.id ?? ""}`;
   const historyEnabled = !reuse && (occurrences !== undefined || Boolean(accountScope));
   const openedFromGallery = useRef(false);
   const [restoreSearch, setRestoreSearch] = useState<PhotoSearchQuery>();
@@ -86,6 +94,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [targetBook, setTargetBook] = useState(project ?? "");
   const newBookRequest = useRef<{ key: string; request: string } | undefined>(undefined);
   const [action, setAction] = useState<"attach" | "date" | "place" | "remove" | "trash" | "reassess" | "share" | null>(null);
+  const [singleReuse, setSingleReuse] = useState<string | null>(null);
+  const [destinations, setDestinations] = useState<{ project: string; already: number; add: number }[] | null>();
+  const [destinationAttempt, setDestinationAttempt] = useState(0);
   const [removal, setRemoval] = useState<Awaited<ReturnType<typeof photoRemovalImpact>> | null>();
   const [impactAttempt, setImpactAttempt] = useState(0);
   const [inspecting, setInspecting] = useState<string | null>(initialPhoto ?? null);
@@ -100,15 +111,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [showFilters, setShowFilters] = useState(Boolean(initialFilter));
   const [width, setWidth] = useState(280);
   const [notice, setNotice] = useState("");
+  const [reusePhoto, setReusePhoto] = useState<string>();
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<{ id: string; count: number; removed_at: string }[] | null>(null);
-  const [undo, setUndo] = useState<{ op: "undoAttachment" | "undoBookRemoval"; project: string; change: string }
+  const [undo, setUndo] = useState<{ op: "undoAttachment" | "undoBookRemoval" | "undoPhotoOmission"; project: string; change: string }
     | { op: "undoCorrection" | "undoTrash"; change: string } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const photoButtons = useRef(new Map<string, HTMLButtonElement>());
   const rangeOrigin = useRef<string>(null);
+  const omissionRequest = useRef<{ key: string; request: string } | undefined>(undefined);
   const lightboxOpener = useRef<HTMLButtonElement | null>(null);
   const actionOpener = useRef<HTMLButtonElement | null>(null);
   const actionPanel = useRef<HTMLDivElement>(null);
@@ -119,7 +132,16 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const countUpdate = useProjectPhotoCount()?.update;
   const fetchSeq = useRef(0);
   const previousPhotos = useRef(new Set(initial.photos.map(({ id }) => id)));
-  const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}), ...(placeScope ? { place: placeScope } : {}) }), [project, reuse, placeScope]);
+  const query = useMemo(() => new URLSearchParams({ ...(project ? { project } : {}), ...(reuse ? { reuse: "1" } : {}), ...(placeScope ? { place: placeScope } : {}), ...(batchScope ? { batch: batchScope.id } : {}) }), [project, reuse, placeScope, batchScope?.id]);
+  const [proofReturn, setProofReturn] = useState(project ? `/projects/${project}?view=book` : "/");
+  useEffect(() => {
+    if (!project) return;
+    const path = `/projects/${project}?view=book`;
+    try {
+      const saved = sessionStorage.getItem(`7book-proof-tab:${project}`);
+      if (saved?.startsWith(path)) setProofReturn(saved);
+    } catch {}
+  }, [project]);
 
   useLayoutEffect(() => {
     if (!historyEnabled) return;
@@ -224,6 +246,24 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const selecting = selectionCount > 0 || selectionMode;
   const selectionBar = useRef<HTMLDivElement>(null);
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
+  const [selectionTop, setSelectionTop] = useState(68);
+  const previousGrid = useRef<{ selected: boolean; top: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!browseCards) return;
+    const header = document.querySelector<HTMLElement>(".horizontal-header");
+    if (!header) return;
+    const measure = () => setSelectionTop(header.getBoundingClientRect().height + 8);
+    const observer = new ResizeObserver(measure);
+    measure(); observer.observe(header);
+    return () => observer.disconnect();
+  }, [browseCards]);
+  useLayoutEffect(() => {
+    if (!browseCards || !scroll.current) return;
+    const top = scroll.current.getBoundingClientRect().top + window.scrollY;
+    const previous = previousGrid.current;
+    if (previous && previous.selected !== (selectionCount > 0)) window.scrollBy({ top: top - previous.top, behavior: "instant" });
+    previousGrid.current = { selected: selectionCount > 0, top };
+  });
   useLayoutEffect(() => {
     const bar = selectionBar.current;
     if (!bar) return;
@@ -245,16 +285,27 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [gallery.photos]);
   useEffect(() => {
     if (!action) return;
-    if (selecting && reuseDialog.current && !reuseDialog.current.open) reuseDialog.current.showModal();
+    if ((selecting || singleReuse) && reuseDialog.current && !reuseDialog.current.open) reuseDialog.current.showModal();
     if (selecting) actionPanel.current?.focus({ preventScroll: true });
-    else setAction(null);
-  }, [action, selecting]);
+    else if (!singleReuse) setAction(null);
+  }, [action, selecting, singleReuse]);
+  useEffect(() => {
+    if (project || action !== "attach" || !selectionCount && !singleReuse) return;
+    const abort = new AbortController();
+    setDestinations(undefined);
+    const selected = singleReuse ? { assets: [singleReuse] } : snapshot ? { token: snapshot.token, except: snapshot.except } : { assets: [...allSelected] };
+    void fetch("/api/library", { method: "POST", signal: abort.signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ op: "reuseDestinations", ...selected }) })
+      .then(async response => { if (!response.ok) throw new Error(); const result = await response.json(); if (!abort.signal.aborted) setDestinations(result); })
+      .catch(() => { if (!abort.signal.aborted) setDestinations(null); });
+    return () => abort.abort();
+  }, [project, action, singleReuse, selectionCount, allSelected, snapshot, destinationAttempt]);
+  const effectiveSort = browseCards && sort === "default" ? project ? "earliest" : "latest" : sort;
   const useCompleteQuery = !matches?.visual &&
-    (filter === "selected" ? selectionCount > 0 : (gallery.truncated || matches?.gallery?.truncated) && (filter !== "all" || day || membership || sort !== "default" || visibleOnMap || similarPhotos));
+    (filter === "selected" ? selectionCount > 0 : (gallery.truncated || matches?.gallery?.truncated) && (accountBrowse || Boolean(batchScope) || filter !== "all" || day || membership || sort !== "default" || visibleOnMap || similarPhotos));
   const restricted = visibleOnMap && similarPhotos ? visibleOnMap.filter((id) => similarPhotos.includes(id)) : visibleOnMap ?? similarPhotos ?? undefined;
-  const browseInput = filter === "selected" ? { project, reuse, place: placeScope, filter: "all", day: "", membership: "", sort,
+  const browseInput = filter === "selected" ? { project, reuse, place: placeScope, batch: batchScope?.id, filter: "all", day: "", membership: "", sort: effectiveSort,
     ...(snapshot ? { selected: { token: snapshot.token, except: snapshot.except } } : { ids: [...allSelected] }) }
-    : { project, reuse, place: placeScope, filter, day, membership, sort, search: matches?.query, ids: restricted };
+    : { project, reuse, place: placeScope, batch: batchScope?.id, filter, day, membership, sort: effectiveSort, search: matches?.query, ids: restricted };
   const browseKey = useCompleteQuery ? JSON.stringify([browseInput, gallery.revision, gallery.total]) : "";
   const complete = resultView?.key === browseKey ? resultView.gallery : undefined;
   useEffect(() => {
@@ -299,13 +350,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     const found = searchPhotos.filter((photo) => filter === "selected" ? allSelected.has(photo.id) : (!ranks || ranks.has(photo.id)) &&
       galleryPhotoMatches(photo, filter, day, membership, Boolean(occurrences?.[photo.id]?.length)));
     return found.sort((a, b) => {
-      return compareGalleryPhotos(a, b, sort, Boolean(project)) || (matches?.visual && ranks ? ranks.get(a.id)! - ranks.get(b.id)! : 0);
+      if (matches?.visual && ranks && sort === "default") return ranks.get(a.id)! - ranks.get(b.id)!;
+      return compareGalleryPhotos(a, b, effectiveSort, Boolean(project)) || (matches?.visual && ranks ? ranks.get(a.id)! - ranks.get(b.id)! : 0);
     });
-  }, [searchPhotos, matches, day, membership, filter, allSelected, sort, project, occurrences, complete]);
+  }, [searchPhotos, matches, day, membership, filter, allSelected, sort, effectiveSort, project, occurrences, complete]);
   const uploadReviews = gallery.uploadReviews ?? [];
   const hasUploads = (!project || reuse) && (uploadReviews.length > 0 || gallery.photos.some((photo) => photo.upload));
   const grouping = matches?.visual ? "matches" : groupBy === "upload" && !hasUploads ? "date"
-    : groupBy ?? ("date");
+    : groupBy ?? (browseCards && project ? "all" : "date");
   const geographic = useMemo(() => {
     if (!visibleOnMap) return filtered;
     const mapped = new Set(visibleOnMap);
@@ -313,16 +365,16 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [filtered, visibleOnMap]);
   const similarityAssets = useMemo(() => geographic.map((photo) => photo.id), [geographic]);
   const mapScope = useRef<string[] | undefined>(undefined);
-  if (!visibleOnMap && !similarPhotos) mapScope.current = !placeScope && !matches && filter === "all" && !day && !membership ? undefined
+  if (!visibleOnMap && !similarPhotos) mapScope.current = !placeScope && !batchScope && !matches && filter === "all" && !day && !membership ? undefined
     : complete?.resultIds ?? (!day && !membership && filter === "all" ? matches?.ids : undefined) ?? filtered.map(({ id }) => id);
-  const similarityQuery = (gallery.truncated || matches?.gallery?.truncated) && !matches?.visual && filter !== "selected" ? { project, reuse, place: placeScope, filter, day, membership, sort, search: matches?.query, ids: visibleOnMap ?? undefined } : undefined;
+  const similarityQuery = (gallery.truncated || matches?.gallery?.truncated) && !matches?.visual && filter !== "selected" ? { project, reuse, place: placeScope, batch: batchScope?.id, filter, day, membership, sort, search: matches?.query, ids: visibleOnMap ?? undefined } : undefined;
   const visible = useMemo(() => {
     if (!similarPhotos) return geographic;
     const nearby = new Set(similarPhotos);
     return geographic.filter(({ id }) => nearby.has(id));
   }, [geographic, similarPhotos]);
-  const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project),
-    [visible, width, grouping, books, membership, project]);
+  const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project, browseCards),
+    [visible, width, grouping, books, membership, project, browseCards]);
   async function makeBatchBook(batch: string, title: string) {
     if (busy) return;
     const requestKey = batchRequests.current.get(batch) ?? crypto.randomUUID();
@@ -447,6 +499,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (busy) return;
     reuseDialog.current?.close();
     setAction(null);
+    setSingleReuse(null);
     actionOpener.current?.focus({ preventScroll: true });
   }
   function clear(restoreFocus = false) {
@@ -463,6 +516,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     paged.current = false;
     rangeOrigin.current = null;
     setAction(null);
+    setSingleReuse(null);
   }
   function closeInspector() {
     setInspecting(null);
@@ -473,7 +527,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     window.history.replaceState(historyEnabled ? null : window.history.state, "", url);
   }
 
-  async function apply(op: string, extras: Record<string, unknown>, ids = [...allSelected]) {
+  async function apply(op: string, extras: Record<string, unknown>, ids = singleReuse ? [singleReuse] : [...allSelected]) {
     if ((!ids.length && !snapshot) || busy) return;
     if (!snapshot && op !== "attach" && op !== "reassess" && ids.length > 500) { setActionError("Choose up to 500 photos for one change."); return; }
     setBusy(true);
@@ -500,7 +554,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         : op === "remove" ? "Photos removed from this book."
         : op === "reassess" ? `${Number(response.queued)} queued for a new assessment.${Number(response.skipped) ? ` ${Number(response.skipped)} unavailable or already waiting.` : ""}`
         : op === "trash" ? "Photos moved out of your library." : "Photo details saved.");
-      if (op === "remove" || op === "trash" || reuse) {
+      if (op === "attach") setReusePhoto(ids[0] ?? response.assets?.[0]);
+      if (singleReuse) {
+        const opener = actionOpener.current;
+        clear();
+        requestAnimationFrame(() => opener?.focus({ preventScroll: true }));
+      } else if (op === "remove" || op === "trash" || reuse) {
         filterButton.current?.focus({ preventScroll: true });
         clear();
       } else clear(true);
@@ -524,16 +583,44 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     } finally { setBusy(false); }
   }
 
+  async function applyOmission(excluded: boolean, asset?: string) {
+    if (!project || busy || gallery.revision == null) return;
+    setBusy(true); setError("");
+    const selected = asset ? [asset] : [...allSelected].sort();
+    const key = JSON.stringify([gallery.revision, excluded, asset || (snapshot ? [snapshot.token, snapshot.except] : selected)]);
+    if (omissionRequest.current?.key !== key) omissionRequest.current = { key, request: crypto.randomUUID() };
+    try {
+      const fields = { revision: gallery.revision, excluded, request: omissionRequest.current.request };
+      const result = await libraryMutation(!asset && snapshot ? { op: "snapshotOmission", target: project, token: snapshot.token, except: snapshot.except, ...fields }
+        : { op: "photoOmission", project, assets: selected, ...fields });
+      setNotice(result.message);
+      setUndo(result.change ? { op: "undoPhotoOmission", project, change: result.change } : null);
+      omissionRequest.current = undefined;
+      if (!asset) clear(true);
+      await refresh(); router.refresh();
+    } catch (error) { setError(error instanceof Error ? error.message : "Could not change these photos."); }
+    finally { setBusy(false); }
+  }
+
+  function clearFilters() {
+    setFilter("all"); setSort("default"); setGroupBy(null); setDay(""); setMembership(""); setMapTarget(undefined);
+    setVisibleOnMap(null); setSimilarPhotos(null); setMatches(null); setRestoreSearch({ text: "", facets: [] }); setShowFilters(false);
+  }
+
   async function selectResults(makeBook=false) {
     if (busy || matches?.visual || visibleOnMap || similarPhotos || assign) return;
     setBusy(true); setError("");
     try {
-      const result = await libraryMutation({ op: "selectResults", project, reuse, place: placeScope, filter, day, membership, search: matches?.query,
+      const result = await libraryMutation({ op: "selectResults", project, reuse, place: placeScope, batch: batchScope?.id, filter, day, membership, search: matches?.query,
         loaded: searchPhotos.slice(0, 20000).map((photo) => photo.id) });
-      const selectedSnapshot={ token: result.token, count: result.count, except: [] as string[] };
+      const selectedSnapshot={ token: result.token, count: result.count, except: [] as string[], firstAsset: (result.selected as string[])[0] };
       setSnapshot(selectedSnapshot);
       setSelection({ ...emptySelection(), base: new Set<string>(result.selected) });
-      if(makeBook&&result.count)await makeSelectedBook(selectedSnapshot);
+      if (makeBook && result.count) {
+        const returned = new Set(result.selected as string[]);
+        if (result.count !== photoCount || visible.some(photo => !returned.has(photo.id))) setNotice("These results changed. Check the selected photos before making the book.");
+        else await makeSelectedBook(selectedSnapshot);
+      }
     } catch (error) { setError(error instanceof Error ? error.message : "Could not select the results."); }
     finally { setBusy(false); }
   }
@@ -546,7 +633,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       const prior = snapshot && selectionCount > 0 ? { token: snapshot.token, except: snapshot.except } : undefined;
       const current = prior ? [] : [...allSelected];
       const currentIds = new Set(current);
-      const result = await libraryMutation({ op: "toggleGalleryDays", project, reuse, place: placeScope,
+      const result = await libraryMutation({ op: "toggleGalleryDays", project, reuse, place: placeScope, batch: batchScope?.id,
         filter: selectedOnly ? "all" : filter, day: selectedOnly ? "" : day, membership: selectedOnly ? "" : membership,
         search: selectedOnly ? undefined : matches?.query, groupDays: days, includeGroup: extend || undefined, selectedOnly, prior, current,
         currentVersions: Object.fromEntries([...selectionVersions.current].filter(([asset]) => currentIds.has(asset))),
@@ -575,17 +662,19 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     finally { setBusy(false); }
   }
 
-  async function makeSelectedBook(fresh?:{token:string;count:number;except:string[]}) {
+  async function makeSelectedBook(fresh?:{token:string;count:number;except:string[];firstAsset?:string}) {
     if (busy&&!fresh || project || !gallery.batchBooks) return;
     const currentSnapshot=fresh??snapshot;
     setBusy(true); setActionError("");
-    const key = JSON.stringify(currentSnapshot ? [currentSnapshot.token, [...currentSnapshot.except].sort()] : [...allSelected].sort());
+    const chosen = singleReuse ? [singleReuse] : [...allSelected];
+    const key = JSON.stringify(currentSnapshot ? [currentSnapshot.token, [...currentSnapshot.except].sort()] : chosen.sort());
     if (newBookRequest.current?.key !== key) newBookRequest.current = { key, request: crypto.randomUUID() };
     const { request } = newBookRequest.current;
     try {
       const result = await libraryMutation(currentSnapshot ? { op: "snapshotMakeBook", token: currentSnapshot.token, except: currentSnapshot.except, request }
-        : { op: "makeBookFromPhotos", assets: [...allSelected], request });
-      clear(); router.push(`/projects/${result.project}`);
+        : { op: "makeBookFromPhotos", assets: chosen, request });
+      const firstAsset = fresh?.firstAsset ?? chosen[0];
+      saveReturn(); clear(); router.push(`/projects/${result.project}${firstAsset ? `?view=book&photo=${firstAsset}&role=interior#book-pages` : ""}`);
     } catch (error) { (fresh?setError:setActionError)(error instanceof Error ? error.message : "Could not make the book."); }
     finally { setBusy(false); }
   }
@@ -622,12 +711,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     finally { setLoadingMore(false); }
   }
 
-  const groupSelect=(gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+  const groupSelect=(!browseCards || accountBrowse || showFilters || groupBy !== null && groupBy !== "all") && (gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
     onChange={(event)=>setGroupBy(event.target.value as GalleryGrouping)}>
     {hasUploads&&<option value="upload">Upload batch</option>}<option value="date">{"By day"}</option>
     {!reuse&&<>{!project&&<option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
   </select>;
-  const selectControl=gallery.total>0&&<button type="button" className="quiet" aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>Select</button>;
+  const selectControl=gallery.total>0&&<button type="button" className={browseCards ? browse.select : "quiet"} aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>{selecting && browseCards ? "Done" : "Select"}</button>;
   const filterControl=<button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><ListFilter size={18}/></button>;
   const viewTools=<div className="photo-view-tools">
     {!reuse&&<PhotoMap project={project} assets={mapScope.current} target={mapTarget} onVisible={setVisibleOnMap} openPhoto={(id,opener)=>{lightboxOpener.current=opener;openPhoto(id);}}/>}
@@ -636,11 +725,54 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   </div>;
   const canSelectResults=gallery.total>0&&!assign&&!visibleOnMap&&!similarPhotos&&!matches?.visual&&filter!=="selected";
   const selectResultsLabel=complete?`Select all ${complete.total.toLocaleString("en-AU")} results`:filter==="all"&&!day&&!membership?`Select all ${(matches?.ids.length??gallery.total).toLocaleString("en-AU")} results`:"Select all results";
-  const usePhotos = !project && action === "attach" && selecting;
-  const selectedForReuse = usePhotos ? searchPhotos.filter(photo => allSelected.has(photo.id)) : [];
-  const reuseMembershipKnown = selectedForReuse.length === selectionCount;
-  return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}${" photo-gallery"}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
-    style={{ "--gallery-selection-height": `${selectionBarHeight}px` } as CSSProperties}
+  const usePhotos = !project && action === "attach" && Boolean(selecting || singleReuse);
+  const reuseCount = singleReuse ? 1 : selectionCount;
+  const photoCount = complete?.total ?? matches?.gallery?.total ?? (matches || filter !== "all" || day || membership ? visible.length : gallery.total);
+  const changedGroup = groupBy && groupBy !== (accountBrowse ? "date" : "all");
+  const filterDetails = !browseCards || showFilters || Boolean(day || mapTarget || visibleOnMap || similarPhotos || changedGroup);
+  const activeFilters = Boolean(filter !== "all" || day || membership || matches || sort !== "default" || visibleOnMap || similarPhotos || changedGroup);
+  const outside = !gallery.truncated && activeFilters ? visible.filter(photo => !photo.projects.length).length : !activeFilters ? gallery.outsideCount : undefined;
+  const anyExcluded = project && searchPhotos.some(photo => allSelected.has(photo.id) && photo.excluded);
+  const currentSelectionToolbar = selectionCount > 0 && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
+      <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` ? ${hidden} hidden or outside the loaded photos`}</strong>
+      {canSelectResults && <button type="button" className="quiet" aria-label={selectResultsLabel} disabled={busy || Boolean(snapshot)} onClick={() => void selectResults()}>{snapshot ? "All results selected" : `Select all ${photoCount.toLocaleString("en-AU")}`}</button>}
+      {hidden > 0 && filter !== "selected" && <button type="button" className="quiet" onClick={() => { previousFilter.current = filter; setFilter("selected"); }}>Show selected</button>}
+      {filter === "selected" && <button type="button" className="quiet" onClick={() => setFilter(previousFilter.current)}>Back to results</button>}
+      {hidden > 0 && <button type="button" className="quiet" disabled={busy} onClick={() => void clearHiddenSelection()}>Clear hidden</button>}
+      <div className={browse.selectionCommands}>
+        {project ? <><button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(true)}>Leave out</button>
+          {anyExcluded && <button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(false)}>Restore</button>}
+          <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("place", event)}>Set place</button></>
+          : <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("attach", event)}>Use in book</button>}
+        <details className={browse.moreActions}><summary>More</summary><div>
+          {project ? <button type="button" className="quiet" disabled={busy} onClick={event => openAction("remove", event)}>Remove from book</button>
+            : <button type="button" className="quiet" disabled={busy} onClick={event => openAction("trash", event)}>Remove from library</button>}
+          {!project && <button type="button" className="quiet" disabled={busy} onClick={event => openAction("place", event)}>Set place</button>}
+          <button type="button" className="quiet" disabled={busy} onClick={event => openAction("date", event)}>Set date</button>
+          {!snapshot && <button type="button" className="quiet" disabled={busy} onClick={event => openAction("share", event)}>Share selected photos</button>}
+          <button type="button" className="quiet" disabled={busy} onClick={event => openAction("reassess", event)}>Reassess photos</button>
+        </div></details>
+        <button type="button" className="quiet" aria-label="Clear selection" disabled={busy} onClick={() => clear(true)}>{project ? "Done" : <X size={17} />}</button>
+      </div>
+    </div> : <div ref={selectionBar} className="gallery-selection-bar" role="toolbar" aria-label="Selected photo actions">
+      <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>
+      {hidden > 0 && filter !== "selected" && <button type="button" className="quiet" onClick={() => { previousFilter.current = filter; setFilter("selected"); }}>Show selected</button>}
+      {filter === "selected" && <button type="button" className="quiet" onClick={() => setFilter(previousFilter.current)}>Back to results</button>}
+      {hidden > 0 && <button type="button" className="quiet" disabled={busy} onClick={() => void clearHiddenSelection()}>Clear hidden</button>}
+      <button className="icon-button" type="button" aria-label="Clear selection" title="Clear selection" disabled={busy} onClick={() => clear(true)}><X size={18} /></button>
+      {assign ? <button className="icon-button" type="button" aria-label="Add to memory" title="Add to memory" onClick={() => void assignSelected()}><BookPlus size={20} /></button>
+        : (!project || reuse) && <button className="icon-button" type="button" aria-label="Add to book" title="Add to book" disabled={busy} onClick={(event) => openAction("attach", event)}><BookPlus size={20} /></button>}
+      {project && !reuse && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" disabled={busy} onClick={(event) => openAction("remove", event)}><Trash2 size={19} /></button>}
+      {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" disabled={busy} onClick={(event) => openAction("trash", event)}><Trash2 size={19} /></button>}
+      {!reuse && !snapshot && <button className="icon-button" type="button" aria-label="Share selected photos" title="Share selected photos" disabled={busy}
+        onClick={(event) => openAction("share", event)}><Share2 size={18} /></button>}
+      <button className="icon-button" type="button" aria-label="Set date" title="Set date" disabled={busy} onClick={(event) => openAction("date", event)}><CalendarDays size={20} /></button>
+      <button className="icon-button" type="button" aria-label="Set place" title="Set place" disabled={busy} onClick={(event) => openAction("place", event)}><MapPin size={20} /></button>
+      {!reuse && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
+      {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
+    </div>);
+  return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}${" photo-gallery"}${browseCards ? ` ${browse.cards}${filterDetails ? ` ${browse.advanced}` : ""}${accountBrowse ? ` ${browse.account}` : ""}${batchScope || placePresentation ? ` ${browse.scoped}` : ""}` : ""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
+    style={{ "--gallery-selection-height": `${selectionBarHeight}px`, "--gallery-selection-top": `${selectionTop}px` } as CSSProperties}
     onKeyDown={(event) => {
       if (inspecting || event.defaultPrevented || event.key !== "Escape" || busy) return;
       if (action) { event.stopPropagation(); closeAction(); }
@@ -648,14 +780,15 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         event.stopPropagation(); clear(Boolean((event.target as HTMLElement).closest(".gallery-selection-bar")));
       }
     }}>
-    <div className={`section-heading${!project&&!reuse?" gallery-minimal-heading":""}`}><h2 className={!project&&!reuse?"gallery-context-heading":undefined}>{reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>
+    <div className={`section-heading${!browseCards&&!project&&!reuse?" gallery-minimal-heading":""}`}>{browseCards && <Link className={browse.back} href={batchScope?.returnPath ?? placePresentation?.returnPath ?? proofReturn}><ArrowLeft size={18} />Back</Link>}{accountBrowse ? <h1 className={browse.accountTitle}>All photos</h1> : <h2 className={!project&&!reuse?"gallery-context-heading":undefined}>{browseCards ? `${photoCount.toLocaleString("en-AU")} ${photoCount === 1 ? "photo" : "photos"}` : reuse ? "Choose from your photos" : project ? "Photos in this book" : "Photo library"}</h2>}
       <div className="photo-actions">
 
-        {(project||reuse)&&<>{selectControl}{filterControl}</>}
-        {headerAction}
+        {(browseCards||project||reuse)&&<>{!(browseCards && project && selecting) && selectControl}{filterControl}</>}
+        {!accountBrowse && headerAction}
       </div>
     </div>
-    {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} details={gallery.truncated} version={gallery.revision} restore={restoreSearch} placeholder={"Find a photo, date or place"}
+    {accountBrowse && headerAction && <div className={browse.libraryActions}>{headerAction}</div>}
+    {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} batch={batchScope?.id} place={placeScope} details={gallery.truncated} version={gallery.revision} restore={restoreSearch} placeholder={browseCards && project ? "Find a photo or place" : "Find a photo, date or place"}
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {(showFilters||gallery.total>0) && <div className="photo-actions gallery-filters">
       <label><span className="gallery-filter-label">Show</span><select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
@@ -671,37 +804,40 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         setSort(event.target.value);
 
       }}>
-        <option value="default">{"Newest first"}</option>
+        <option value="default">{browseCards && project ? "Oldest first" : "Newest first"}</option>
         {<><option value="earliest">Earliest capture</option><option value="latest">Latest capture</option><option value="recent">Recently added</option></>}
         <option value="fewest-people">Fewest people</option><option value="most-people">Most people</option>
         <option value="highest-score">Highest assessment score</option><option value="lowest-score">Lowest assessment score</option>
       </select></label>
-      {(showFilters)&&<label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>}
+      {(showFilters || browseCards && day)&&<label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>}
       {!project && books.length > 0 && <label className="gallery-book-filter"><span className="gallery-filter-label">Book</span><select aria-label="Filter by book" value={membership} onChange={(event) => setMembership(event.target.value)}>
         <option value="">{"Every book"}</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}
       {groupSelect}
     </div>}
-    {gallery.total>0&&<div className="gallery-current-count">{!findingResults&&<strong>{(complete?.total??matches?.gallery?.total??(matches||filter!=="all"||day||membership?visible.length:gallery.total)).toLocaleString("en-AU")} photos</strong>}
-      {!project&&filter!=="outside-books"&&<button type="button" className="quiet" onClick={()=>setFilter("outside-books")}>Outside books</button>}
-      {canSelectResults&&<div className="gallery-result-action">
-        {!project&&!reuse&&gallery.batchBooks&&!selecting&&!findingResults&&visible.length>0?<button type="button" className="quiet" disabled={busy} onClick={()=>void selectResults(true)}>Make a book from results</button>
+    {(batchScope || placePresentation) && <div className={browse.batch}><strong>{batchScope?.title ?? placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount === 1 ? "photo" : "photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>}
+    {gallery.total>0&&(!browseCards || accountBrowse || filterDetails || activeFilters)&&<div className="gallery-current-count">{(!browseCards || accountBrowse)&&!batchScope&&!placePresentation&&!findingResults&&<strong>{photoCount.toLocaleString("en-AU")} photos</strong>}
+      {!project&&!batchScope&&!placePresentation&&filter!=="outside-books"&&!membership&&<button type="button" className="quiet" onClick={()=>setFilter("outside-books")}>{outside === undefined ? "Outside books" : `${outside.toLocaleString("en-AU")} outside books`}</button>}
+      {activeFilters && !batchScope && !placePresentation && browseCards && <button type="button" className="quiet" onClick={clearFilters}>Clear filters</button>}
+      {canSelectResults&&(!browseCards || accountBrowse&&!selecting)&&<div className="gallery-result-action">
+        {!project&&!reuse&&gallery.batchBooks&&!selecting&&!findingResults&&visible.length>0?<button type="button" className="quiet" disabled={busy} onClick={()=>void selectResults(true)}>{accountBrowse ? `Make book from ${photoCount.toLocaleString("en-AU")}` : "Make a book from results"}</button>
           :<button type="button" className="quiet" disabled={busy||Boolean(snapshot)} onClick={()=>void selectResults()}>{snapshot?"All results selected":selectResultsLabel}</button>}
       </div>}
-      <details className="gallery-extra-tools" open={mapTarget||visibleOnMap||similarPhotos?true:undefined}><summary>Map &amp; similar photos</summary>{viewTools}</details>
-      {!project&&!reuse&&<div className="gallery-count-actions">{selectControl}{filterControl}</div>}</div>}
+      {filterDetails && <details className="gallery-extra-tools" open={mapTarget||visibleOnMap||similarPhotos?true:undefined}><summary>Map &amp; similar photos</summary>{viewTools}</details>}
+      {!browseCards&&!project&&!reuse&&<div className="gallery-count-actions">{selectControl}{filterControl}</div>}</div>}
     {findingResults && <p role="status">Finding all matching photos…</p>}
     {!findingResults && (complete ? complete.truncated : matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing {searchPhotos.length.toLocaleString("en-AU")} of {(complete?.total ?? matches?.gallery?.total ?? gallery.total).toLocaleString("en-AU")} photos.
       {(complete ? complete.next : matches?.gallery?.next || !matches && gallery.next) && <button type="button" className="quiet" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Opening photos…" : "Load more photos"}</button>}</p>}
 
-    {notice && <p role="status">{notice} {undo?.op === "undoAttachment" && <Link href={`/projects/${undo.project}?view=book`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
+    {notice && <p role="status">{notice} {undo?.op === "undoAttachment" && <Link onNavigate={saveReturn} href={`/projects/${undo.project}?view=book${reusePhoto ? `&photo=${reusePhoto}&role=interior#book-pages` : ""}`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
         await libraryMutation(undo);
-        setNotice(undo.op === "undoAttachment" ? "Added photos removed from the book." : undo.op === "undoTrash" ? "Photos restored to your library." : undo.op === "undoBookRemoval" ? "Photos restored to this book."
+        setNotice(undo.op === "undoAttachment" ? "Added photos removed from the book." : undo.op === "undoTrash" ? "Photos restored to your library." : undo.op === "undoBookRemoval" ? "Photos restored to this book." : undo.op === "undoPhotoOmission" ? "Change undone."
           : "Previous photo details restored.");
         setUndo(null);
         await Promise.all([refresh(), undo.op === "undoTrash" && removed ? loadRemoved() : null]);
+        if (undo.op === "undoPhotoOmission") router.refresh();
       }
       catch (error) { setError(error instanceof Error ? error.message : "The book changed."); }
       finally { setBusy(false); }
@@ -717,6 +853,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         {batchActions(entry.id, entry.name, Boolean(entry.pending))}
         <UploadBatchProgress progress={entry.progress} pending={entry.pending} />
       </div>)}
+    {browseCards && currentSelectionToolbar}
     {visible.length ? <div ref={scroll} className="gallery-photos" aria-label="Photo grid">
       {groups.map((group) => {
         const upload = grouping === "upload" ? group.upload : null;
@@ -734,10 +871,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         const completeDate = grouping === "date" && !assign && !visibleOnMap && !similarPhotos && !matches?.visual &&
           Boolean(snapshot || gallery.truncated || matches?.gallery?.truncated || complete?.truncated);
         const groupAction = completeDate ? `Toggle all ${groupLabel} photos in these results` : (checked ? "Deselect " : "Select ") + groupLabel + " photos";
-        const reservedHeight = (upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + (10), 0);
+        const reservedHeight = (browseCards && grouping === "all" ? 0 : upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + (browseCards ? 68 : 10), 0);
         return <section key={group.key} className={grouping === "upload" ? "gallery-group gallery-upload-group" : "gallery-group"} data-gallery-group={group.key}
-          style={{ width: group.width, contentVisibility: visible.length <= 200 ? "visible" : undefined, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
-          <div className="gallery-day">
+          style={{ width: browseCards ? "100%" : group.width, contentVisibility: visible.length <= 200 ? "visible" : undefined, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
+          {(!browseCards || grouping !== "all") && <div className="gallery-day">
             <button className="check-circle group-check" type="button" role="checkbox" aria-checked={mixed ? "mixed" : checked}
               aria-label={groupAction} title={groupAction}
               onClick={(event) => {
@@ -757,9 +894,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                   setSelection((current) => toggleGroup(current, ids));
                 }
               }}>
-              {mixed ? <Minus size={16} /> : <Check size={16} />}
+              {mixed ? <Minus size={16} /> : <Check size={16} />}{browseCards && selecting && <span aria-hidden="true">{completeDate ? "Select date" : `${checked ? "Deselect" : "Select"} ${ids.length}`}</span>}
             </button>
-            {grouping !== "upload" ? <h3>{label}</h3> : <div className="gallery-upload-heading">
+            {grouping !== "upload" ? <h3>{browseCards && grouping === "date" && group.day ? fullCardDate.format(new Date(group.day + "T12:00:00Z")) : label}</h3> : <div className="gallery-upload-heading">
               <h3 title={groupLabel}>{label}</h3>
               {upload && <time dateTime={upload.at}>{uploadedAt}</time>}
               {upload?.approved &&
@@ -767,13 +904,23 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
               {upload && (receiptSurface || !uploadReview || !(uploadReview.pending || uploadReview.preparing || uploadReview.failed || uploadReview.progress?.processing?.active)) &&
                 batchActions(upload.id, label, Boolean(uploadReview?.pending || uploadReview?.preparing))}
             </div>}
-          </div>
-          {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={{ height }}>
+          </div>}
+          {group.rows.map(({ height, tiles }) => <div key={tiles[0].photo.id} className="gallery-row" style={browseCards ? undefined : { height }}>
             {tiles.map(({ photo, width }) => {
               const tile = group.key + ":" + photo.id;
               const selected = allSelected.has(photo.id);
               const status = photo.steps.find((step) => ["failed", "blocked", "running", "retrying", "pending"].includes(step.state));
+              const locations = occurrences?.[photo.id] ?? [];
+              const openTile = (review = false) => {
+                lightboxOpener.current = photoButtons.current.get(tile) ?? null;
+                openPhoto(photo.id, review);
+              };
+              const saveTileReturn = () => {
+                lightboxOpener.current = photoButtons.current.get(tile) ?? null;
+                saveReturn();
+              };
               return <div className={selected ? "wave-tile chosen" : "wave-tile"} key={photo.id} style={{ width }} data-gallery-photo={photo.id}>
+                <div className={browseCards ? browse.media : browse.legacyMedia}>
                 <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(tile, button); else photoButtons.current.delete(tile); }}
                   draggable={false} aria-label={"Photo · " + dayLabel(photo.day)}
                   aria-pressed={selecting ? selected : undefined} onClick={(event) => choose(photo, tile, event)}
@@ -822,46 +969,47 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                     title={status.label + " · " + stageText[status.state]}><CircleDashed size={16} /></span>}
                 </button>
                 <PhotoScore score={photo.score} />
-                {!selecting && project && occurrences?.[photo.id]?.length === 1 && <Link className="tile-page-link" href={occurrenceLink(project, occurrences[photo.id][0])}
+                {!browseCards && !selecting && project && occurrences?.[photo.id]?.length === 1 && <Link className="tile-page-link" href={occurrenceLink(project, occurrences[photo.id][0])}
                   onNavigate={saveReturn} aria-label={`Locate photo on ${occurrenceLabel(occurrences[photo.id][0])}`}>{occurrenceLabel(occurrences[photo.id][0])}</Link>}
                 <button className="check-circle tile-select" type="button" aria-label={selected ? "Deselect photo" : "Select photo"} aria-pressed={selected}
                   title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, tile, event.shiftKey)}><Check size={16} /></button>
-                {(photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
+                {!browseCards && (photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"
                   aria-label="Review this photo’s date or place" title="Review date or place" onClick={(event) => {
                     lightboxOpener.current = event.currentTarget; openPhoto(photo.id, true);
                   }} />}
+                </div>
+                {browseCards && <div className={browse.caption}>
+                  {accountBrowse ? <button type="button" className={browse.previewAction} onClick={() => openTile()}>{selecting ? "Preview" : photo.projects.length ? `${photo.projects.length} ${photo.projects.length === 1 ? "book" : "books"}` : "View photo"}</button> : <small>{cardDay(photo.day)}</small>}
+                  {accountBrowse ? !selecting && photo.state === "ready" && <button type="button" className={browse.previewAction} disabled={busy} onClick={event => {
+                    actionOpener.current = event.currentTarget; lightboxOpener.current = photoButtons.current.get(tile) ?? null;
+                    setSingleReuse(photo.id); setActionError(""); setAction("attach");
+                  }}><Plus size={18} />Add</button> : selecting ? <button type="button" className={browse.previewAction} onClick={() => openTile()}>Preview</button>
+                    : photo.excluded ? <button type="button" className={browse.captionAction} disabled={busy} onClick={() => void applyOmission(false, photo.id)}>Restore</button>
+                    : locations.length === 1 && project ? <Link className={browse.captionAction} href={occurrenceLink(project, locations[0])} onNavigate={saveTileReturn}
+                      aria-label={`Locate photo on ${occurrenceLabel(locations[0])}`}><BookOpen size={17} />{occurrenceLabel(locations[0])}</Link>
+                    : locations.length > 1 ? <button type="button" className={browse.captionAction} onClick={() => openTile()} aria-label={`Locate photo on ${new Set(locations.map(item => item.page)).size} pages`}><BookOpen size={17} />{new Set(locations.map(item => item.page)).size} pages</button>
+                    : photo.needsDate || photo.needsPlace || photo.conflict ? <button type="button" className={browse.captionAction} onClick={() => openTile(true)}>{photo.needsDate ? "Set date" : "Set place"}</button>
+                    : photo.member ? <Link className={browse.captionAction} href={`/projects/${project}?view=memories&memory=${photo.member}&photo=${photo.id}`} onNavigate={saveTileReturn}>Use in book</Link>
+                    : <button type="button" className={browse.captionAction} onClick={() => openTile()}>Preview</button>}
+                </div>}
               </div>;
             })}
           </div>)}
         </section>;
       })}
     </div> : <p>{gallery.photos.length ? "No photos match these filters." : reuse ? "There are no other photos to add." : "Photos appear here after you add them."}</p>}
-    {selectionCount > 0 && <div ref={selectionBar} className="gallery-selection-bar" role="toolbar" aria-label="Selected photo actions">
-      <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>
-      {hidden > 0 && filter !== "selected" && <button type="button" className="quiet" onClick={() => { previousFilter.current = filter; setFilter("selected"); }}>Show selected</button>}
-      {filter === "selected" && <button type="button" className="quiet" onClick={() => setFilter(previousFilter.current)}>Back to results</button>}
-      {hidden > 0 && <button type="button" className="quiet" disabled={busy} onClick={() => void clearHiddenSelection()}>Clear hidden</button>}
-      <button className="icon-button" type="button" aria-label="Clear selection" title="Clear selection" disabled={busy} onClick={() => clear(true)}><X size={18} /></button>
-      {assign ? <button className="icon-button" type="button" aria-label="Add to memory" title="Add to memory" onClick={() => void assignSelected()}><BookPlus size={20} /></button>
-        : (!project || reuse) && <button className="icon-button" type="button" aria-label="Add to book" title="Add to book" disabled={busy} onClick={(event) => openAction("attach", event)}><BookPlus size={20} /></button>}
-      {project && !reuse && <button className="icon-button" type="button" aria-label="Remove from book" title="Remove from book" disabled={busy} onClick={(event) => openAction("remove", event)}><Trash2 size={19} /></button>}
-      {!project && <button className="icon-button" type="button" aria-label="Remove from library" title="Remove from library" disabled={busy} onClick={(event) => openAction("trash", event)}><Trash2 size={19} /></button>}
-      {!reuse && !snapshot && <button className="icon-button" type="button" aria-label="Share selected photos" title="Share selected photos" disabled={busy}
-        onClick={(event) => openAction("share", event)}><Share2 size={18} /></button>}
-      <button className="icon-button" type="button" aria-label="Set date" title="Set date" disabled={busy} onClick={(event) => openAction("date", event)}><CalendarDays size={20} /></button>
-      <button className="icon-button" type="button" aria-label="Set place" title="Set place" disabled={busy} onClick={(event) => openAction("place", event)}><MapPin size={20} /></button>
-      {!reuse && <button className="quiet" type="button" disabled={busy} onClick={(event) => openAction("reassess", event)}>Reassess photos</button>}
-      {assign && hidden > 0 && <small>Dragging includes visible selected photos.</small>}
-    </div>}
-    {usePhotos && <dialog ref={reuseDialog} className="reuse-dialog" aria-labelledby="reuse-heading" onCancel={event=>{event.preventDefault();closeAction();}}>
-      <div className="reuse-dialog-heading"><h2 id="reuse-heading">Use {selectionCount} {selectionCount === 1 ? "photo" : "photos"}</h2><button type="button" className="icon-button" disabled={busy} aria-label="Cancel" onClick={closeAction}><X size={20}/></button></div>
+    {!browseCards && currentSelectionToolbar}
+    {usePhotos && <dialog ref={reuseDialog} className={`reuse-dialog ${browse.reuse}`} aria-labelledby="reuse-heading" onCancel={event=>{event.preventDefault();closeAction();}}>
+      <div className="reuse-dialog-heading"><h2 id="reuse-heading">Use {reuseCount} {reuseCount === 1 ? "photo" : "photos"}</h2><button type="button" className="icon-button" disabled={busy} aria-label="Cancel" onClick={closeAction}><X size={20}/></button></div>
       <p>Reusing photos needs no extra credits.</p>
       {hidden > 0 && <p>This includes {hidden} selected photos outside the current view.</p>}
-      {gallery.batchBooks && <button type="button" className="coral" disabled={busy} onClick={()=>void makeSelectedBook()}><BookPlus size={19}/>Make a new book</button>}
-      {books.length > 0 && <div className="reuse-destinations"><h3>Add to a book</h3>{books.map(book=>{
-        const count = reuseMembershipKnown ? selectedForReuse.filter(photo=>!photo.projects.includes(book.id)).length : null;
-        return <button type="button" className="quiet reuse-destination" key={book.id} disabled={busy || count === 0} onClick={()=>void apply("attach",{project:book.id})}><strong>{book.title}</strong><span>{count === 0 ? "Already added" : count === null ? "Add photos" : `Add ${count}`}</span></button>;
-      })}</div>}
+      {gallery.batchBooks && <button type="button" className="coral" disabled={busy || !destinations} onClick={()=>void makeSelectedBook()}><BookPlus size={19}/>Make a new book</button>}
+      {books.length > 0 && <div className="reuse-destinations"><h3>Add to a book</h3>
+        {destinations === undefined ? <p role="status">Checking selected photos…</p> : destinations === null ? <p role="alert">Could not check these books. <button type="button" className="quiet" onClick={()=>setDestinationAttempt(value=>value+1)}>Retry</button></p> : books.map(book=>{
+          const count = destinations.find(destination => destination.project === book.id)?.add;
+          if (count === undefined) return null;
+          return <button type="button" className="quiet reuse-destination" key={book.id} disabled={busy || count === 0} onClick={()=>void apply("attach",{project:book.id})}><strong>{book.title}</strong><span>{count === 0 ? "Already added" : `Add ${count}`}</span></button>;
+        })}</div>}
       {!gallery.batchBooks && books.length === 0 && <p><Link href="/">Make a book</Link> to add these photos.</p>}
       {actionError && <p role="alert">{actionError}</p>}
     </dialog>}

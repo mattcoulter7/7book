@@ -73,7 +73,7 @@ async function main() {
     await page.reload({ waitUntil: "load" });
     await page.getByRole("alert").filter({ hasText: "There’s an unsaved crop change." }).waitFor();
     await mutate(() => page.getByRole("button", { name: "Retry crop" }).click());
-    await page.getByText("Crop saved.", { exact: true }).waitFor();
+    await page.getByRole("button", { name:"Undo crop", exact:true }).waitFor();
     assert.notDeepEqual(await currentCrop(), retryBaseline);
     await mutate(() => page.getByRole("button", { name: "Undo crop" }).click());
     await page.getByText("Saving crop…", { exact: true }).waitFor({ state: "hidden" });
@@ -87,13 +87,13 @@ async function main() {
     await mutate(() => page.getByRole("button", { name: "Undo photo change", exact: true }).click());
     await page.locator(`[data-frame-asset="${chosen.asset}"][aria-pressed="true"]`).waitFor();
     await page.getByRole("button", { name: "Swap", exact: true }).click();
-    const alternative = page.getByRole("button", { name: "Choose photo 1", exact: true });
-    await alternative.click();
+    const alternative = page.getByRole("button", { name: "Use this photo 1", exact: true });
+    await alternative.waitFor();
     // Decode the actual candidate media before capturing the chooser evidence.
     for (const image of await page.locator(".frame-options img").all()) await image.evaluate((node: HTMLImageElement) => node.decode());
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.screenshot({ path: `${evidence}/swap-confirmation.png` });
-    await mutate(() => page.getByRole("button", { name: "Replace photo", exact: true }).click());
+    await mutate(() => alternative.click());
     const swapped = (await readMemory(owner, project, memory))!;
     assert.equal(swapped.picks.some(({ asset }) => asset === chosen.asset), false);
     assert.equal(swapped.picks.length, originalPicks.length);
@@ -105,27 +105,21 @@ async function main() {
     const restored = (await readMemory(owner, project, memory))!;
     assert.deepEqual(restored.picks.map(({ asset }) => asset).sort(), originalPicks);
     assert.deepEqual(Object.keys(bookOccurrences((await readBook(owner, project))!.scene).byMemory).sort(), Object.keys(bookOccurrences(before.scene).byMemory).sort());
-    await page.locator("#book-settings > summary").click();
-    const sizeControl = page.getByLabel("Book size", { exact: true });
+    const openSettings=async()=>{
+      await page.locator("#book-settings").click();
+      const modal=page.getByRole("dialog",{name:"Book settings"});await modal.waitFor();
+      await modal.getByText("Preview ready",{exact:true}).waitFor();return modal;
+    };
     const savedSize = (await readBook(owner, project))!.book.size;
     for (const value of ["21x21", "a4-portrait", "28x21"].filter((value) => value !== savedSize)) {
-      await page.waitForFunction((size) => {
-        const select = document.querySelector<HTMLSelectElement>("#book-settings select");
-        return !!select && !select.disabled && select.value === size;
-      }, savedSize);
-      console.log(`Changing size from ${savedSize} to ${value}`);
-      try {
-        if(await page.locator(".book-size-settings").count()){
-          await sizeControl.selectOption(value);await page.locator(`[data-size-preview="${value}"]`).waitFor();
-          assert.equal((await readBook(owner,project))!.book.size,savedSize);
-          await mutate(()=>page.getByRole("button",{name:"Apply size",exact:true}).click());
-        }else await mutate(() => sizeControl.selectOption(value));
-      } catch (error) {
-        console.log("Size control after failed action", await page.locator("#book-settings select").first().evaluate((node: HTMLSelectElement) => ({ value: node.value, disabled: node.disabled, open: node.closest("details")?.open })));
-        await page.screenshot({ path: `${evidence}/size-change-failure.png` });
-        throw error;
-      }
-      const undoSize = page.getByRole("button", { name: "Undo size change", exact: true });
+      const modal=await openSettings();
+      const revisionBefore=(await readBook(owner,project))!.book.revision;
+      await modal.getByLabel("Book size",{exact:true}).selectOption(value);
+      await modal.locator(`[data-size-preview="${value}"]`).waitFor();
+      assert.equal((await readBook(owner,project))!.book.size,savedSize);
+      assert.equal((await readBook(owner,project))!.book.revision,revisionBefore);
+      await mutate(()=>modal.getByRole("button",{name:"Apply",exact:true}).click());
+      const undoSize = page.getByRole("button", { name: "Undo book settings", exact: true });
       await undoSize.waitFor();
       const reflowed = (await readBook(owner, project))!;
       assert.equal(reflowed.book.size, value);
@@ -133,21 +127,20 @@ async function main() {
       await page.locator(`[data-frame-asset="${chosen.asset}"][aria-pressed="true"]`).waitFor();
       await mutate(() => undoSize.click());
       await undoSize.waitFor({ state: "detached" });
-      await page.waitForFunction((size) => {
-        const select = document.querySelector<HTMLSelectElement>("#book-settings select");
-        return !!select && !select.disabled && select.value === size;
-      }, savedSize);
       assert.equal((await readBook(owner, project))!.book.size, savedSize);
     }
-    const framing = page.getByLabel("Photo framing", { exact: true });
     const savedFit = (await readBook(owner, project))!.book.photo_fit;
     if (savedFit !== "fit") {
-      await mutate(() => framing.selectOption("fit"));
+      const modal=await openSettings();
+      await modal.getByLabel("Photo framing",{exact:true}).selectOption("fit");
+      await modal.getByText("Preview ready",{exact:true}).waitFor();
+      await mutate(()=>modal.getByRole("button",{name:"Apply",exact:true}).click());
       const fitted = (await readBook(owner, project))!;
       const frames = fitted.scene.pages.filter((item) => item.memory).flatMap(({ frames }) => frames);
       assert.ok(frames.every((frame) => frame.crop.w === frame.width && frame.crop.h === frame.height));
-      await page.waitForFunction(() => !(document.querySelector("#book-settings select") as HTMLSelectElement).disabled);
-      await mutate(() => framing.selectOption(savedFit));
+      const undo=page.getByRole("button",{name:"Undo book settings",exact:true});
+      await mutate(()=>undo.click());await undo.waitFor({state:"detached"});
+      assert.equal((await readBook(owner,project))!.book.photo_fit,savedFit);
     }
     await delay(500);
     await page.screenshot({ path: `${evidence}/restored.png` });

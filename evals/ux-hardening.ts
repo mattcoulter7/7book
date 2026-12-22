@@ -5,6 +5,7 @@ import { chromium, type Page, type Route } from "playwright";
 import { pool, transaction } from "../packages/db";
 import { readBook } from "../packages/domain/books";
 import { authenticate, origin, seed } from "./wave31-fixture";
+import { openBookPhotoSources } from "./book-ui";
 
 const evidence = ".local/ux-hardening/evidence";
 
@@ -44,32 +45,32 @@ async function main() {
       await page.screenshot({ path: `${evidence}/profile-keyboard.png`, animations: "disabled" });
       await page.keyboard.press("Escape");
       assert.equal(await profile.evaluate((node) => node === document.activeElement), true);
-      await profile.press("Enter");
-      await page.getByRole("button", { name: "Recent activity" }).press("Enter");
+      const activity = page.getByRole("button", { name: /^Activity/ });
+      await activity.focus();
+      await activity.press("Enter");
       await page.getByRole("complementary", { name: "Activity" }).waitFor();
       await page.keyboard.press("Escape");
-      assert.equal(await profile.evaluate((node) => node === document.activeElement), true);
+      assert.equal(await activity.evaluate((node) => node === document.activeElement), true);
     });
 
     await check("library-picker", async (page) => {
       await visit(page, path);
       const gallery = page.getByRole("region", { name: "Photos", exact: true });
       await gallery.getByRole("button", { name: "Select photo", exact: true }).first().press("Enter");
-      const add = page.getByRole("button", { name: "Add photos", exact: true });
       const library = page.getByRole("button", { name: "From library", exact: true });
       const picker = page.getByRole("region", { name: "Choose reusable photos" });
       const delayed = /\/api\/library\?.*reuse=1$/u;
       const release = Promise.withResolvers<void>();
       const interrupted = async (route: Route) => { await release.promise; await route.continue().catch(() => {}); };
       await page.route(delayed, interrupted);
-      await add.press("Enter");
+      const add = await openBookPhotoSources(page, "keyboard");
       await library.press("Enter");
       await page.getByRole("button", { name: "Opening library…" }).waitFor();
       await page.keyboard.press("Escape");
       assert.equal(await add.evaluate((node) => node === document.activeElement), true);
       release.resolve();
       await page.unroute(delayed, interrupted);
-      await add.press("Enter");
+      await openBookPhotoSources(page, "keyboard");
       await library.press("Enter");
       await picker.waitFor();
       await gallery.waitFor({ state: "hidden" });
@@ -84,6 +85,7 @@ async function main() {
       await visit(page, path);
       const check = page.getByRole("button", { name: "Select photo", exact: true }).first();
       await check.press("Enter");
+      await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').press("Enter");
       const remove = page.getByRole("button", { name: "Remove from book" });
       await remove.press("Enter");
       const confirmation = page.getByRole("dialog", { name: "Change selected photos" });

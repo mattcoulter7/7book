@@ -58,11 +58,19 @@ async function main() {
           else { await frame.focus(); await page.keyboard.press("Enter"); }
           await page.getByRole("group", { name: "Selected photo" }).waitFor();
           assert.equal(await frame.getAttribute("aria-pressed"), "true");
+          const originalAnchor=await page.evaluate(()=>scrollY);
+          const originalFrameVisible=await frame.evaluate(node=>{
+            const box=node.getBoundingClientRect();
+            return box.top>=(document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0)-1&&box.bottom<=innerHeight+1;
+          });
           await page.screenshot({ path: `${evidence}/${suffix}-frame.png`, fullPage: true });
           await page.getByRole("button", { name: "View photo", exact: true }).click();
           const viewer = page.getByRole("dialog", { name: "Photo viewer" });
           await viewer.waitFor();
           await viewer.locator("img.full-photo:not(.loading)").waitFor();
+          await page.waitForFunction(()=>window.scrollY===0,undefined,{timeout:10_000});
+          const headerBounds=await page.locator("header.site-header").boundingBox();
+          assert.ok(headerBounds&&Math.abs(headerBounds.width-viewport.width)<=1,"Embedded photo keeps the full-width app header");
           await viewer.getByRole("button", { name: visit.title, exact: true }).click();
           const places = page.getByRole("dialog", { name: "Visits to this place" });
           await places.waitFor();
@@ -82,6 +90,7 @@ async function main() {
           assert.equal(await frame.getAttribute("aria-pressed"), "true");
           await settleArtwork(page);
           await frame.evaluate((node) => { if (document.activeElement !== node) throw new Error("Frame focus was not restored"); });
+          if(originalFrameVisible)assert.ok(Math.abs(await page.evaluate(()=>scrollY)-originalAnchor)<=2,"Back restores the original visible frame scroll position");
           assert.ok(await frame.evaluate(node=>{
             const header=document.querySelector(".horizontal-header");if(!header)return true;
             const rect=node.getBoundingClientRect(),top=header.getBoundingClientRect().bottom;

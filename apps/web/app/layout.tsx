@@ -4,6 +4,7 @@ import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "@fontsource/dm-sans/800.css";
+import "@fontsource/fraunces/700.css";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { UploadManager } from "./UploadManager";

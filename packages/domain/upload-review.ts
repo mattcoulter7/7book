@@ -79,8 +79,8 @@ export async function readBatchProgress(owner: string, batches: string[]) {
   return result;
 }
 
-export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string) {
-  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
+export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string, history = false) {
+  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; canceled:boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
     SELECT b.id,b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
       (SELECT a.quote->'fileNames'->>0 FROM import_approval a WHERE a.batch=b.id ORDER BY a.approved_at LIMIT 1),'Photo upload') AS name,b.created_at,
       count(u.id) FILTER (WHERE u.state='staged')::int + (SELECT count(*)::int FROM asset a JOIN import_approval p ON p.id=a.assessment_approval
@@ -94,10 +94,10 @@ export async function readUploadReviews(owner: string, offset = 0, limit = 100, 
         + (SELECT count(*)::int FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
           WHERE d.batch=b.id AND (i.state='failed' OR d.state='failed' AND i.state='pending')
           AND NOT EXISTS (SELECT 1 FROM upload_session s WHERE s.id=i.upload AND s.photo_hashes=ARRAY[]::text[]))) AS failed,
-      EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) AS approved
+      EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) AS approved,b.canceled_at IS NOT NULL AS canceled
     FROM import_batch b LEFT JOIN upload_session u ON u.batch=b.id AND u.review_required
     LEFT JOIN book_import_intent i ON i.owner=b.owner AND i.request_key=b.book_intent
-    WHERE b.owner=$1 AND b.canceled_at IS NULL AND EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.archived_at IS NULL)
+    WHERE b.owner=$1 AND ($9 OR b.canceled_at IS NULL) AND ($9 OR EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.archived_at IS NULL))
     AND ($4::uuid IS NULL OR b.project=$4 OR i.project=$4 OR EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$4 AND s.owner=$1 AND s.batch=b.id))
     AND ($5::timestamptz IS NULL OR b.created_at>=$5) AND ($6::timestamptz IS NULL OR b.created_at<$6)
     AND ($8::uuid IS NULL OR b.book_intent=$8)
@@ -110,7 +110,8 @@ export async function readUploadReviews(owner: string, offset = 0, limit = 100, 
             WHERE t.kind IN ('vision','embedding','orientation') AND t.payload->>'asset'=a.id::text AND t.state IN ('pending','running','blocked','credit')))))
     GROUP BY b.id,i.project,i.issue
     HAVING b.book_intent IS NOT NULL OR b.expected_files>b.received_files OR count(u.id) FILTER (WHERE u.state IN ('staged','transferring') OR u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))>0 OR EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) OR EXISTS (SELECT 1 FROM google_drive_import WHERE batch=b.id)
-    ORDER BY pending DESC,preparing DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit, project ?? null, range?.first ?? null, range?.last ?? null, activeOnly, intent ?? null]);
+      OR $9 AND EXISTS (SELECT 1 FROM imported_photo_name n WHERE n.batch=b.id)
+    ORDER BY pending DESC,preparing DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit, project ?? null, range?.first ?? null, range?.last ?? null, activeOnly, intent ?? null,history]);
   const progress = await readBatchProgress(owner, rows.map(({ id }) => id));
   return rows.map((row) => ({ ...row, progress: progress.get(row.id) }));
 }

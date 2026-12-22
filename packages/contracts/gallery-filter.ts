@@ -18,7 +18,10 @@ export function compareGalleryPhotos(a: GalleryPhoto, b: GalleryPhoto, sort: str
   if (sort === "lowest-score") return (a.score ?? 101) - (b.score ?? 101) || tie;
   if (sort === "earliest" || sort === "latest" || chronological && sort === "default") {
     if (!a.day || !b.day) return Number(!a.day) - Number(!b.day) || tie;
-    return (sort === "latest" ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day)) || tie;
+    const day = sort === "latest" ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day);
+    if (day) return day;
+    if (!a.captureTime || !b.captureTime) return Number(!a.captureTime) - Number(!b.captureTime) || tie;
+    return (sort === "latest" ? b.captureTime.localeCompare(a.captureTime) : a.captureTime.localeCompare(b.captureTime)) || tie;
   }
   if (sort === "recent") return (b.upload?.at ?? "").localeCompare(a.upload?.at ?? "") || tie;
   return 0;

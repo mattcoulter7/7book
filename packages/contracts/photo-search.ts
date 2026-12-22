@@ -22,11 +22,12 @@ const searchFacet = z.object({
 export type SearchFacet = z.infer<typeof searchFacet>;
 export type PhotoPersonOption = { label: string; personKey: string; importedLabel?: string };
 export const photoSearch = z.object({
-  project: id.optional(), memory: id.optional(), reuse: z.boolean().optional(), details: z.boolean().optional(), ready: z.boolean().optional(),
+  batch:id.optional(), place:id.optional(), project: id.optional(), memory: id.optional(), reuse: z.boolean().optional(), details: z.boolean().optional(), ready: z.boolean().optional(),
   after: id.optional(),
   text: z.string().trim().max(160), visual: z.boolean().optional(),
   facets: z.array(searchFacet).max(12), area: searchArea.optional(), peopleMode: z.enum(["include", "only"]).optional(),
   me: z.boolean().optional(), sharedLibrary: z.boolean().optional(),
 }).refine((input) => (!input.memory || input.project) && (!input.reuse || input.project && !input.memory)
-  && (!input.sharedLibrary || !input.project));
+  && (!input.sharedLibrary || !input.project) && (!input.batch || !input.project && !input.memory && !input.reuse && !input.sharedLibrary && !input.place)
+  && (!input.place || !input.project && !input.memory && !input.reuse && !input.sharedLibrary && !input.batch));
 export type PhotoSearch = z.infer<typeof photoSearch>;

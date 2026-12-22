@@ -17,7 +17,7 @@ async function until<T>(read:()=>Promise<T>,accept:(value:T)=>boolean,message:st
   const end=Date.now()+180_000;while(Date.now()<end){const value=await read();if(accept(value))return value;await delay(450)}throw new Error(message);
 }
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v23_e2e");
+  assert.ok(["/seven_v23_e2e","/seven_v2_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use an isolated fixture database");
   const fixture=JSON.parse(await readFile(".local/v23-ingestion-evidence/result.json","utf8"));
   const owner=fixture.owner,foreign=randomUUID(),email=foreign+"@example.test",token=randomUUID(),foreignToken=randomUUID(),marker="V23 PRIVATE EVENT MARKER";
   const folder=".local/v23-ui-evidence/context-removal";await mkdir(folder,{recursive:true});
@@ -104,10 +104,27 @@ async function main(){
     await other.close();
     await page.goto("/place-details?return=%2Fphotos");
     const source=page.locator(".context-source-row").filter({has:page.getByRole("heading",{name:"Timeline",exact:true})});
-    await source.getByRole("button",{name:"Remove from my library",exact:true}).click();
-    await source.getByText(/may change/).waitFor();await page.screenshot({path:`${folder}/phone-removal.png`});
+    const removal=page.getByRole("dialog",{name:"Confirm place details removal"});
+    const removeSource=source.getByRole("button",{name:"Remove from my library",exact:true});
+    // Delay the actual impact response, dismiss the dialog, and release it.
+    // A canceled request must never reopen a previously dismissed dialog.
+    let impactStarted!:()=>void,releaseImpact!:()=>void;
+    const impactReceived=new Promise<void>(resolve=>impactStarted=resolve);
+    const impactGate=new Promise<void>(resolve=>releaseImpact=resolve);
+    const impactPattern=`**/api/place-details?source=${timeline}&everywhere=0`;
+    await page.route(impactPattern,async route=>{
+      const response=await route.fetch();impactStarted();await impactGate;
+      await route.fulfill({response}).catch(()=>{});
+    },{times:1});
+    await removeSource.click();await removal.waitFor();await impactReceived;
+    await page.keyboard.press("Escape");await removal.waitFor({state:"hidden"});releaseImpact();
+    await page.waitForTimeout(350);
+    assert.equal(await removal.isVisible(),false,"A delayed impact must not reopen a dismissed dialog");
+    await page.waitForFunction(()=>document.activeElement?.textContent?.includes("Remove from my library"));
+    await removeSource.click();
+    await removal.getByText(/may change/).waitFor();await page.screenshot({path:`${folder}/phone-removal.png`});
     await page.setViewportSize({width:1440,height:900});await page.screenshot({path:`${folder}/desktop-removal.png`});await page.setViewportSize({width:390,height:844});
-    await source.getByRole("button",{name:"Confirm removal",exact:true}).click();
+    await removal.getByRole("button",{name:"Confirm removal",exact:true}).click();
     await until(()=>readContextSources(owner,null),sources=>!sources.some(item=>item.id===timeline),"Timeline source not removed");
     await context.tracing.stop({path:`${folder}/trace.zip`});await context.close();
     for(const book of [fixture.coast,fixture.weekend]){

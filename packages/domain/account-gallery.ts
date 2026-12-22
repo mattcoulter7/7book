@@ -4,6 +4,7 @@ import { distanceKm } from "@7book/clustering";
 import { normalizeMetadata, parseCapture, type RawMetadata } from "@7book/clustering/metadata";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { galleryPhotoLimit } from "@7book/contracts/photos";
+import { compareGalleryPhotos } from "@7book/contracts/gallery-filter";
 import { savedPlace } from "@7book/contracts/saved-place";
 import type { PhotoTransform } from "@7book/contracts/photo-edit";
 import { pool, transaction, type Tx } from "@7book/db";
@@ -19,6 +20,7 @@ import { readUploadReviews } from "./upload-review";
 import { readPhotoProcessing } from "./processing-report";
 import { applyPlacement, placementRequest } from "./photo-placement";
 import { effectivePhotoPlacement, reliableCapture } from "./place-day";
+import { requirePhotoUploadScope } from "./upload-receipt";
 
 export async function libraryImport(owner: string) {
   const { rows: [row] } = await pool.query<{ id: string }>(`INSERT INTO project(owner,title,timezone,library_import)
@@ -39,25 +41,29 @@ export type GalleryPhoto = {
   people?: string[];
   peopleCount?: number | null;
   upload?: GalleryUpload | null;
-  id: string; day: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
-  state: "ready" | "queued" | "failed"; score: number | null; needsDate: boolean; needsPlace: boolean;
+  id: string; day: string | null; captureTime?: string | null; thumbnail: boolean; member: string | null; keeper: boolean;
+  state: "ready" | "queued" | "failed"; excluded?: boolean; score: number | null; needsDate: boolean; needsPlace: boolean;
   conflict: boolean; projects: string[]; steps: { label: string; state: Status }[];
   width: number | null; height: number | null; place: string; stackSize: number; stack: string | null;
   memories?: GalleryMemory[]; placeGroup?: string; placeId?: string | null; missingPlaceName?: boolean; missingCoordinates?: boolean; placementRevision?: string | null;
 };
 type GalleryRow = Omit<GalleryPhoto, "day" | "needsDate" | "needsPlace" | "conflict" | "steps" | "place"> & {
-  total: number; revision: number | null;
+  total: number; outside_count:number; revision: number | null;
   raw: Record<string, unknown> | null; overrides: Record<string, unknown> | null;
   prepared: boolean; canceled: boolean; rating: string | null; rating_attempt: number | null; embedding: string | null; embedding_attempt: number | null;
   comparison_cached: boolean; rating_cached: boolean; previous_rating: boolean;
 };
 
-export async function readAccountGallery(owner: string, project?: string, excludeAttached = false, assets?: string[], window?: { after?: string; limit?: number; asOf?: string }, db: Pick<Tx, "query"> = pool) {
+export async function readAccountGallery(owner: string, project?: string, excludeAttached = false, assets?: string[], window?: { after?: string; limit?: number; asOf?: string; batch?: string }, db: Pick<Tx, "query"> = pool) {
   const limit = window?.limit ?? galleryPhotoLimit;
+  if(window?.batch){
+    if(project || excludeAttached) throw new BookError("UPLOAD_SCOPE","Open this upload in All photos.",409);
+    await requirePhotoUploadScope(owner,window.batch,db);
+  }
   const { rows } = await db.query<GalleryRow>(`SELECT p.revision,g.* FROM (SELECT $2::uuid AS id) scope
     LEFT JOIN project p ON p.id=scope.id AND p.owner=$1 AND p.archived_at IS NULL AND NOT p.conversion_draft
-    LEFT JOIN LATERAL (SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,ma.stack,
-    coalesce(thumb.width,a.width) AS width,coalesce(thumb.height,a.height) AS height,count(*) OVER ()::int AS total,
+    LEFT JOIN LATERAL (SELECT a.id,a.state,md.raw,pa.overrides,ma.memory AS member,ma.stack,coalesce(ma.excluded,false) AS excluded,
+    coalesce(thumb.width,a.width) AS width,coalesce(thumb.height,a.height) AS height,count(*) OVER ()::int AS total, count(*) FILTER(WHERE coalesce(cardinality(uses.projects),0)=0) OVER()::int AS outside_count,
     CASE WHEN ma.memory IS NULL THEN 0 ELSE (SELECT count(*)::int FROM memory_asset peer
       WHERE peer.memory=ma.memory AND peer.stack=ma.stack) END AS "stackSize",
     CASE WHEN $2::uuid IS NULL THEN coalesce(uses.picked,false) ELSE selection.asset IS NOT NULL END AS keeper,md.asset IS NOT NULL AS prepared,
@@ -94,13 +100,14 @@ export async function readAccountGallery(owner: string, project?: string, exclud
     LEFT JOIN LATERAL (SELECT jsonb_build_object('id',b.id,'at',b.created_at,'archiveNames',b.archive_names,
       'approved',EXISTS(SELECT 1 FROM import_approval WHERE batch=b.id)) AS upload
       FROM imported_photo_name origin JOIN import_batch b ON b.id=origin.batch AND b.owner=a.owner
-      WHERE origin.asset=a.id AND ($2::uuid IS NULL OR $3)
+      WHERE origin.asset=a.id AND ($2::uuid IS NULL OR $3) AND ($10::uuid IS NULL OR b.id=$10)
       ORDER BY b.created_at,b.id LIMIT 1) source ON true
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($7::uuid[] IS NULL OR a.id=ANY($7)) AND ($8::uuid IS NULL OR a.id>$8)
+      AND ($10::uuid IS NULL OR EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=$10 AND n.asset=a.id))
       AND ($9::timestamptz IS NULL OR a.created_at<=$9 AND ($2::uuid IS NULL OR $3 OR pa.imported_at<=$9))
       AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))
     ORDER BY a.id LIMIT $5) g ON true WHERE scope.id IS NULL OR p.id IS NOT NULL`,
-  [owner, project ?? null, excludeAttached, lock.preprocessingVersion, limit, editorialVersion, assets ?? null, window?.after ?? null, window?.asOf ?? null]);
+  [owner, project ?? null, excludeAttached, lock.preprocessingVersion, limit, editorialVersion, assets ?? null, window?.after ?? null, window?.asOf ?? null, window?.batch ?? null]);
   if (!rows.length) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
   function step(cached: boolean, state: string | null, attempt: number | null, earlier = false): Status {
     if (state === "blocked") return "blocked";
@@ -124,9 +131,11 @@ export async function readAccountGallery(owner: string, project?: string, exclud
       meta.place = placement.latitude != null && placement.longitude != null ? { latitude: placement.latitude, longitude: placement.longitude } : null;
       meta.placeConflict = false;
     }
+    const localTime = placement ? placement.local_time : meta.dateConflict ? null : meta.localDateTime;
+    const captureTime = meta.localDate && localTime?.startsWith(`${meta.localDate}T`) ? localTime : null;
     return { id: row.id, people: meta.people, peopleCount: row.peopleCount === null && !meta.people.length ? null
-      : Math.max(row.peopleCount ?? 0, meta.people.length), upload: row.upload, day: meta.localDate, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
-      state: row.state, needsDate: !meta.localDate && !meta.dateRange, needsPlace: placement ? !placement.place_id : !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
+      : Math.max(row.peopleCount ?? 0, meta.people.length), upload: row.upload, day: meta.localDate, captureTime, thumbnail: row.thumbnail, member: row.member, keeper: row.keeper, score: row.score,
+      state: row.state, excluded:row.excluded, needsDate: !meta.localDate && !meta.dateRange, needsPlace: placement ? !placement.place_id : !meta.place && !meta.label && !meta.googlePlaceId, conflict: meta.dateConflict || meta.placeConflict, projects: row.projects,
       width: row.width, height: row.height, place: meta.label || (meta.googlePlaceId ? "Saved place" : meta.place ? "Camera location available" : ""), stackSize: row.stackSize, stack: row.stack,
       memories: row.memories, placeGroup: meta.placeConflict ? undefined : meta.label || undefined, placeId: placement?.place_id,
       placementRevision: placement ? project && !excludeAttached ? placement.book_revision : placement.library_revision : undefined,
@@ -138,16 +147,19 @@ export async function readAccountGallery(owner: string, project?: string, exclud
         { label: "Finding similar shots", state: step(row.comparison_cached, row.canceled ? "canceled" : row.embedding, row.embedding_attempt) },
       ] };
   });
-  result.sort((a, b) => (b.day ?? "").localeCompare(a.day ?? "") || a.id.localeCompare(b.id));
+  result.sort((a, b) => compareGalleryPhotos(a, b, "latest"));
   const remaining = rows[0].total ?? 0;
-  const total = window?.after ? (await db.query<{ total: number }>(`SELECT count(*)::int AS total FROM asset a LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
+  const counts = window?.after ? (await db.query<{ total: number;outside_count:number }>(`SELECT count(*)::int AS total,
+      count(*) FILTER(WHERE NOT EXISTS(SELECT 1 FROM project_asset f JOIN project p ON p.id=f.project AND p.owner=a.owner
+        WHERE f.asset=a.id AND f.included AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL))::int AS outside_count FROM asset a LEFT JOIN project_asset pa ON pa.asset=a.id AND pa.project=$2 AND pa.included
     WHERE a.owner=$1 AND a.deleted_at IS NULL AND ($4::uuid[] IS NULL OR a.id=ANY($4))
+      AND ($6::uuid IS NULL OR EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=$6 AND n.asset=a.id))
       AND ($5::timestamptz IS NULL OR a.created_at<=$5 AND ($2::uuid IS NULL OR $3 OR pa.imported_at<=$5))
-      AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))`, [owner, project ?? null, excludeAttached, assets ?? null, window?.asOf ?? null])).rows[0].total : remaining;
-  return { photos: result, total, revision: rows[0].revision,
+      AND ($2::uuid IS NULL OR ($3 AND pa.asset IS NULL) OR (NOT $3 AND pa.asset IS NOT NULL))`, [owner, project ?? null, excludeAttached, assets ?? null, window?.asOf ?? null, window?.batch ?? null])).rows[0] : {total:remaining,outside_count:rows[0].outside_count??0};
+  return { photos: result, total:counts.total, outsideCount:counts.outside_count, revision: rows[0].revision,
     batchBooks: !project, truncated: remaining > result.length,
     next: remaining > result.length ? rows.filter((row) => row.id).at(-1)?.id ?? null : null,
-    uploadReviews: db === pool && !project && !assets && !window?.after ? await readUploadReviews(owner) : [] };
+    uploadReviews: db === pool && !project && !assets && !window?.after && !window?.batch ? await readUploadReviews(owner) : [] };
 }
 
 export async function inspectAsset(owner: string, asset: string, project?: string, appearances = false) {

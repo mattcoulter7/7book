@@ -62,9 +62,10 @@ async function verifyLargeReuse(page: Page, owner: string, project: string, asse
   const group = gallery.locator(`[data-gallery-group="${batch}"]`);
   await group.getByRole("checkbox").press("Space");
   await gallery.getByText(`${assets.length} selected`, { exact: true }).waitFor();
-  await gallery.getByRole("button", { name: "Add to book", exact: true }).click();
+  await gallery.getByRole("button", { name: "Use in book", exact: true }).click();
   const action = gallery.getByRole("dialog", { name: `Use ${assets.length} photos`, exact: true });
   const destination = action.getByRole("button", { name: /^Batch reuse fixture/ });
+  await destination.waitFor();
 
   async function add() {
     const result = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
@@ -188,8 +189,9 @@ async function check() {
           }, first.id);
           assert.deepEqual(violations, []);
         }
-        await page.getByRole("button", { name: "Add to book", exact: true }).click();
+        await page.getByRole("button", { name: "Use in book", exact: true }).click();
         const action = page.getByRole("dialog", { name: "Use 2 photos", exact: true });
+        await action.getByRole("button", { name: /^Empty book/ }).waitFor();
         const attaching = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
           && response.request().method() === "POST");
         await action.getByRole("button", { name: /^Empty book/ }).click();

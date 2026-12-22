@@ -15,7 +15,7 @@ async function until<T>(read:()=>Promise<T>,accept:(value:T)=>boolean,message:st
   const end=Date.now()+180_000;while(Date.now()<end){const value=await read();if(accept(value))return value;await delay(400)}throw new Error(message);
 }
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v23_e2e");
+  assert.ok(["/seven_v23_e2e","/seven_v2_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use an isolated fixture database");
   const owner=randomUUID(),token=randomUUID(),folder=".local/v23-mixed-evidence";
   await mkdir(folder,{recursive:true});
   await transaction(async tx=>{
@@ -44,7 +44,10 @@ async function main(){
     const page=await context.newPage();page.setDefaultTimeout(120_000);
     const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
     await page.goto(`/place-details?return=%2Fphotos${mixed?"&mixed=1":""}`);
-    if(mixed)assert.equal(await page.getByText("02/02/2025 · Saved",{exact:true}).count(),2,"Receipt history uses the account day in a different browser timezone");
+    if(mixed){
+      const accountDate=new Date("2025-02-01T23:30:00Z").toLocaleString("en-AU",{timeZone:"Australia/Sydney",dateStyle:"medium",timeStyle:"short"});
+      assert.equal(await page.getByText(`${accountDate} · Saved`,{exact:true}).count(),2,"Receipt history uses the account day in a different browser timezone");
+    }
     await page.getByLabel("Choose place details",{exact:true}).setInputFiles(path);
     await page.getByRole("button",{name:button,exact:true}).waitFor();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));

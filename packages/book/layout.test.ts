@@ -15,6 +15,100 @@ const memory: Story = {
   dates: "16 January 2025", location: "São Paulo", accent: 2, hero: "1", coordinates: null, photos,
 };
 
+test("warm paper settings are actual printable layout, caption, colour and page choices", () => {
+  const visit = { ...memory, photos: Array.from({ length: 3 }, (_, index) => ({
+    ...photos[index], width: 4000, height: 3000, score: 70,
+  })) };
+  const options = { cover: true, closing: false, size: "21x21" as const, paperStyle: "warm" as const,
+    coverColor: "plum" as const, pageLayout: "auto" as const, captions: true };
+  const scene = layoutBook("Warm book", 1, [visit], false, true, visit.photos[0], undefined, options);
+  assert.equal(scene.pages[0].background, "#272238");
+  const interior = scene.pages.filter(page => page.memory);
+  assert.ok(interior.every(page => page.background === "#fffcf5"));
+  assert.ok(interior.some(page => page.frames.length > 1));
+  assert.ok(interior[0].text.some(line => line.text.includes(visit.location) && line.y > scene.height * .8));
+  assert.ok(interior[0].text.some(line => line.text === String(interior[0].number)));
+  const single = layoutBook("Warm book", 2, [visit], false, true, visit.photos[0], undefined,
+    { ...options, pageLayout: "single", captions: false, coverColor: "butter" });
+  assert.equal(single.pages[0].background, "#f7d66b");
+  assert.equal(single.pages.filter(page => page.memory).length, 3);
+  assert.ok(single.pages.filter(page => page.memory).every(page => page.frames.length === 1 && !page.text.some(line => line.text.includes(visit.location))));
+});
+
+test("warm dates use readable local calendar days and retain the year where the cover cannot disambiguate it", () => {
+  const first = { ...memory, dates: "2025-02-01", photos: photos.slice(0, 1) };
+  const options = { cover: true, closing: false, paperStyle: "warm" as const };
+  const one = layoutBook("Weekend", 1, [first], false, false, photos[0], undefined, options);
+  assert.ok(one.pages[0].text.some(line => /1 Feb 2025/u.test(line.text)));
+  assert.ok(one.pages[1].text.some(line => /Sat,? 1 Feb$/u.test(line.text)));
+  const further = layoutBook("Returns", 1, [first, { ...first, id: "later", dates: "2026-02-01" }], false, false, photos[0], undefined, options);
+  assert.ok(further.pages[1].text.some(line => /1 Feb 2025/u.test(line.text)));
+  assert.ok(further.pages[2].text.some(line => /1 Feb 2026/u.test(line.text)));
+  const noCover = layoutBook("Weekend", 1, [first], false, false, undefined, undefined, { ...options, cover: false });
+  assert.ok(noCover.pages[0].text.some(line => /1 Feb 2025/u.test(line.text)));
+});
+
+test("warm place, date and page number form one measured, readable caption group with safe long-label bounds", () => {
+  for (const place of ["Brighton Beach", "Royal Botanic Gardens Victoria Melbourne Gardens beside the valley ".repeat(8)]) {
+    const story = { ...memory, location: place, dates: "2026-02-14", photos: photos.slice(0, 3) };
+    const scene = layoutBook("Weekend", 1, [story], false, false, photos[0], undefined,
+      { size: "21x21", cover: true, closing: false, paperStyle: "warm" });
+    const page = scene.pages.find(page => page.memory)!;
+    const label = page.text.find(line => line.font === "story")!;
+    const date = page.text.find(line => /14 Feb/u.test(line.text))!;
+    const number = page.text.find(line => line.text === String(page.number))!;
+    assert.ok(label.bounds && date.bounds && number.bounds);
+    const gap = scene.width * .065;
+    assert.ok(date.x >= label.x + label.bounds.w && date.x <= label.x + label.bounds.w + gap, "Place and date must read as a group");
+    assert.ok(number.x >= date.x + date.bounds.w && number.x <= date.x + date.bounds.w + gap, "Date and page number must read as a group");
+    assert.ok(number.x + number.bounds.w <= scene.width && date.size >= 8);
+  }
+});
+
+test("warm three-photo collages can use balanced leading and stacked columns when crops are compatible", () => {
+  const compatible = photos.slice(0, 3).map(photo => ({ ...photo, width: 3600, height: 3600, score: 75 }));
+  const scene = layoutBook("A visit", 1, [{ ...memory, photos: compatible }], false, true, undefined, undefined,
+    { size: "21x21", cover: true, closing: false, paperStyle: "warm" });
+  const page = scene.pages.find(page => page.memory)!;
+  assert.equal(page.frames.length, 3);
+  const [lead, upper, lower] = page.frames;
+  const ratio = lead.w / (upper.x + upper.w - lead.x);
+  assert.ok(ratio >= .45 && ratio <= .57, `Balanced leading column, got ${ratio}`);
+  assert.ok(lead.x < upper.x && upper.x === lower.x && upper.y < lower.y);
+  assert.equal(lead.y, upper.y);
+  assert.ok(Math.abs(lead.y + lead.h - lower.y - lower.h) < 1e-8);
+  for (const frame of page.frames) {
+    assert.ok(frame.crop.w * frame.crop.h / (frame.width * frame.height) >= .48);
+    assert.equal(frame.ppi, Math.floor(72 * Math.min(frame.crop.w / frame.w, frame.crop.h / frame.h)));
+  }
+});
+
+test("warm paper reflows one to seven photos with actual crop, attribution, notes and page bounds at every format", () => {
+  for (const [size, format] of Object.entries(bookFormats)) {
+    for (const count of [1, 3, 7]) for (const fit of ["fill", "fit"] as const) {
+      const visit = { ...memory, photoFit: fit, note: "A meaningful printable note from the visit.",
+        placeAttribution: "© OpenStreetMap contributors", photos: photos.slice(0, count).map((photo, index) => ({ ...photo, cropZoom: index === 0 ? 1.8 : 1 })) };
+      const scene = layoutBook("Our weekend", 1, [visit], false, true, photos[0], undefined,
+        { cover: true, closing: false, size: size as BookSize, paperStyle: "warm", coverColor: "paper", captions: false });
+      assert.deepEqual([scene.width, scene.height], [format.width, format.height]);
+      const interior = scene.pages.filter(page => page.memory);
+      assert.deepEqual([...new Set(interior.flatMap(page => page.frames.map(frame => frame.asset)))], visit.photos.map(photo => photo.id));
+      assert.ok(interior[0].text.some(line => line.text.includes("OpenStreetMap")));
+      assert.ok(interior[0].text.some(line => line.text.includes("A meaningful printable note")));
+      for (const page of scene.pages) {
+        for (const box of [...page.frames, ...page.overlays ?? [], ...page.text.flatMap(line => line.bounds ? [line.bounds] : [])]) {
+          assert.ok(box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0 && box.x + box.w <= scene.width + .0001 && box.y + box.h <= scene.height + .0001, `${size} ${page.number}: ${JSON.stringify(box)}`);
+        }
+        for (const frame of page.frames) {
+          assert.ok(frame.crop.x >= 0 && frame.crop.y >= 0 && frame.crop.x + frame.crop.w <= frame.width + 1e-8 && frame.crop.y + frame.crop.h <= frame.height + 1e-8);
+          assert.equal(frame.ppi, Math.floor(72 * Math.min(frame.crop.w / frame.w, frame.crop.h / frame.h)));
+        }
+      }
+      if (fit === "fit") assert.ok(interior.every(page => page.frames.every(frame => frame.crop.w === frame.width && frame.crop.h === frame.height && !frame.cropIntent)));
+    }
+  }
+});
+
 test("photo counts paginate in order with compact place captions and bounded crops", () => {
   for (let count = 1; count <= 7; count++) {
     const spread = layoutMemory({ ...memory, photos: photos.slice(0, count) }, 2, true);

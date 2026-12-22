@@ -10,7 +10,7 @@ type Rect={x:number;y:number;width:number;height:number};
 function intersects(a:Rect,b:Rect){return Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x)>1&&Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y)>1}
 async function geometry(page:Page){
   return page.evaluate(()=>{
-    return {headers:[...document.querySelectorAll(".gallery-day")].map(element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x,y:y+scrollY,width,height}}),tiles:[...document.querySelectorAll("[data-gallery-photo]")].map(item=>{const {x,y,width,height}=item.getBoundingClientRect();return {id:item.getAttribute("data-gallery-photo"),x,y:y+scrollY,width,height}}),overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
+    return {headers:[...document.querySelectorAll(".gallery-day")].map(element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x,y:y+scrollY,width,height}}),tiles:[...document.querySelectorAll("[data-gallery-photo]")].map(item=>{const {x,y,width,height}=item.getBoundingClientRect();return {id:item.getAttribute("data-gallery-photo"),x,y:y+scrollY,width,height}}),scroll:scrollY,overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
   });
 }
 async function settle(page:Page){await page.evaluate(async()=>{await document.fonts.ready;await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));});}
@@ -29,19 +29,23 @@ async function main(){
       const page=await context.newPage();page.setDefaultTimeout(60_000);
       await Promise.all([page.waitForResponse(response=>response.url().includes("/api/activity?snapshot=1")&&response.ok()),page.goto(`/projects/${project}?view=photos`,{waitUntil:"domcontentloaded"})]);
       await page.locator("[data-gallery-photo]").first().waitFor();
+      await page.getByRole("button",{name:"Filter photos",exact:true}).click();
+      await page.getByLabel("Group photos by").selectOption("date");
       for(const viewport of engine===chromium?viewports:[viewports[1]]){
         await page.setViewportSize(viewport);await settle(page);
+        const first=page.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true});
+        await first.scrollIntoViewIfNeeded();await settle(page);
         const before=await geometry(page);assert.ok(before.headers.length&&before.tiles.length);
         assert.ok(before.overflow<=1,`${engine.name()} ${viewport.width} document overflow`);
         for(const head of before.headers)for(const tile of before.tiles)assert.equal(intersects(head,tile),false,"Date header intersects tile");
         for(const [index,tile] of before.tiles.entries())for(const other of before.tiles.slice(index+1))assert.equal(intersects(tile,other),false,"Photo tiles overlap");
-        const first=page.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true});
         if(viewport.width<=390)await first.tap();else {await first.focus();await page.keyboard.press("Space");}
         const toolbar=page.getByRole("toolbar",{name:"Selected photo actions"});
         try{await toolbar.waitFor();}catch(error){await page.screenshot({path:`${folder}/${engine.name()}-${viewport.width}-selection-failure.png`});throw error;}
         await settle(page);
         const selected=await geometry(page);
-        assert.deepEqual(selected.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y),Math.round(width),Math.round(height)]),before.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y),Math.round(width),Math.round(height)]),"Selection moved the gallery tiles");
+        assert.deepEqual(selected.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-selected.tiles[0].y),Math.round(width),Math.round(height)]),before.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-before.tiles[0].y),Math.round(width),Math.round(height)]),"Selection changed relative gallery geometry");
+        assert.ok(Math.abs(selected.tiles[0].y-selected.scroll-(before.tiles[0].y-before.scroll))<=2,"Selection must preserve the selected tile's viewport anchor when the inline toolbar enters");
         const bar=(await toolbar.boundingBox())!;assert.ok(bar.x>=0&&bar.x+bar.width<=viewport.width+1&&bar.y>=0&&bar.y+bar.height<=viewport.height+1);
         const design=await page.evaluate(()=>{
           const check=document.querySelector<HTMLElement>("[data-gallery-photo] .tile-select[aria-pressed=true]")!;

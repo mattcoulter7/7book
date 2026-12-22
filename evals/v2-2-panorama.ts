@@ -64,24 +64,36 @@ async function main() {
     const crop = page.getByRole("button", { name: /Position photo in book/ });
     await crop.focus();
     await page.keyboard.press("ArrowUp");
+    const zoom = page.getByRole("slider", { name: "Zoom" });
+    await zoom.focus();
+    await zoom.press("Home");
+    for (let step = 0; step < 12; step++) await zoom.press("ArrowRight");
+    assert.equal(await zoom.inputValue(), "1.6");
     await page.screenshot({ path: `${evidence}/panorama-crop.png` });
     const mutate = async (action: () => Promise<unknown>) => {
       const [response] = await Promise.all([page.waitForResponse((response) => response.url().includes("/workspace") && response.request().method() === "POST"), action()]);
       assert.ok(response.ok(), await response.text());
     };
     await mutate(() => page.getByRole("button", { name: "Done", exact: true }).click());
-    const edited = interior((await readBook(owner, project))!).map(({ crop }) => crop);
+    const editedBook = (await readBook(owner, project))!;
+    const editedFrames = interior(editedBook);
+    const edited = editedFrames.map(({ crop }) => crop);
     assert.notDeepEqual(edited, original);
     assert.equal(edited[0].x + edited[0].w, edited[1].x);
     assert.equal(edited[0].y, edited[1].y);
+    assert.ok(editedFrames.every(frame => frame.cropIntent?.zoom === 1.6));
+    assert.ok(edited[0].w < original[0].w && edited[0].h < original[0].h);
+    assert.ok(editedFrames[0].ppi < interior(before)[0].ppi);
     const undo = page.getByRole("button", { name: "Undo crop", exact: true });
     await undo.waitFor();
     await mutate(() => undo.click());
     assert.deepEqual(interior((await readBook(owner, project))!).map(({ crop }) => crop), original);
     await page.reload();
     await page.locator(`[data-frame-page="${occurrences[1].page}"][aria-pressed="true"]`).waitFor();
-    assert.deepEqual(interior((await readBook(owner, project))!).map(({ crop }) => crop), original);
-    console.log(JSON.stringify({ project, asset, continuousCrop: true, editedFromRight: true, undoAndReload: true }));
+    const restored = interior((await readBook(owner, project))!);
+    assert.deepEqual(restored.map(({ crop }) => crop), original);
+    assert.ok(restored.every(frame => frame.cropIntent?.zoom === 1));
+    console.log(JSON.stringify({ project, asset, continuousCrop: true, editedFromRight: true, magnification: true, undoAndReload: true }));
   } finally { await browser.close(); }
 }
 

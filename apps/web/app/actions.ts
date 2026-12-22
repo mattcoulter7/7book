@@ -6,18 +6,22 @@ import { z, ZodError } from "zod";
 import { BookError, id, ids, revision } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
 import { archiveProject, archiveProjects, createProject, saveProfile } from "@7book/domain/projects";
+import { serviceReturn } from "./service-return";
 
 export async function completeProfile(form: FormData) {
   const user = await account(await headers());
   if (!user) redirect("/?signin=expired");
   const settings = form.get("settings") === "profile";
+  const suppliedReturn = form.get("return");
+  const returnPath = serviceReturn(typeof suppliedReturn === "string" ? suppliedReturn : undefined);
+  const profilePath = (status: "invalid" | "saved") => `/profile?${new URLSearchParams({ profile: status, return: returnPath })}`;
   try {
     await saveProfile(user.id, { displayName: form.get("displayName") });
   } catch (error) {
-    if (error instanceof ZodError) redirect(settings ? "/profile?profile=invalid" : "/?profile=invalid");
+    if (error instanceof ZodError) redirect(settings ? profilePath("invalid") : "/?profile=invalid");
     throw error;
   }
-  redirect(settings ? "/profile?profile=saved" : "/");
+  redirect(settings ? profilePath("saved") : "/");
 }
 
 export async function makeBook(form: FormData) {

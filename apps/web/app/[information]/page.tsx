@@ -4,6 +4,10 @@ import { pool } from "@7book/db";
 import { hosted, originalPhotoLimit } from "@7book/domain/credits";
 import { PublicFooter } from "../PublicFooter";
 import { HowItWorks } from "../HowItWorks";
+import { ServicePage, ServiceSection } from "../ServicePage";
+import { serviceReturn } from "../service-return";
+import styles from "../ServicePage.module.css";
+import appPackage from "../../../../package.json";
 
 async function ServiceStatus() {
   let available = false;
@@ -15,8 +19,10 @@ async function ServiceStatus() {
 
 export const dynamic = "force-dynamic";
 
-export default async function Information({ params }: { params: Promise<{ information: string }> }) {
+export default async function Information({ params, searchParams }: { params: Promise<{ information: string }>; searchParams: Promise<{ return?: string | string[]; topic?: string | string[] }> }) {
   const { information } = await params;
+  const query = await searchParams;
+  const returnPath = serviceReturn(query.return);
   const support = process.env.HOSTED_SUPPORT_EMAIL;
   const operator = process.env.HOSTED_OPERATOR_NAME;
   const abn = process.env.HOSTED_OPERATOR_ABN;
@@ -28,15 +34,6 @@ export default async function Information({ params }: { params: Promise<{ inform
       <Link className="button" href="/billing">Billing &amp; credits</Link>
     </> },
     "how-it-works": { title: "How it works", body: <HowItWorks /> },
-    help: { title: "Help", body: <>
-      <h2>Adding photos</h2><p>Choose individual photos, a folder or a ZIP from your book. If a transfer is interrupted, reselect the original files in the same browser to resume.</p>
-      {<><h2>Google Takeout and place details</h2><p>From All photos, choose Google Takeout for a ZIP with photos or Add place details for exported Calendar, Timeline, reservations and saved places. Choose which details 7book may use. You can allow them across your library, including photos you add later, or keep a grant within an eligible book.</p>
-        <p>Place details use 0 credits. New photos have their usual processing estimate. See changes and receipts in Reports. Add a newer export, or remove a grant in <Link href="/place-details?return=%2Fprivacy">Your place details</Link>. Your explicit place choices and previous print files stay saved.</p></>}
-      <h2>Apple Photos and iCloud</h2><p>On iPhone or iPad, select Photo Library in the device picker. On Mac, export selected originals from Photos and choose that folder.
-        On Windows, choose downloaded originals from iCloud Photos.</p>
-      <h2>Credits and payments</h2><p>See your balance, top up and review your credit history in <Link href="/billing">Billing &amp; credits</Link>.</p>
-      <p><Link href="/contact">Contact support</Link></p>
-    </> },
     contact: { title: "Contact", body: <>
       {operator && <p>{operator}{abn ? ` · ABN ${abn}` : ""}</p>}
       {support ? <p>Email <a href={`mailto:${support}`}>{support}</a> for help with your books, billing or refunds.</p> : <p>Contact the operator of this 7book installation for support.</p>}
@@ -44,8 +41,52 @@ export default async function Information({ params }: { params: Promise<{ inform
     </> },
     status: { title: "Service status", body: <ServiceStatus /> },
   };
+  if (information === "help") {
+    const helpReturn = (topic: string) => `/help?${new URLSearchParams({ topic, return: returnPath })}#help-${topic}`;
+    const places = `/place-details?${new URLSearchParams({ return: helpReturn("places") })}`;
+    const reports = `/reports?${new URLSearchParams({ return: helpReturn("receipts") })}`;
+    const contact = `/contact?${new URLSearchParams({ return: helpReturn("support") })}`;
+    return <ServicePage title="Help" returnPath={returnPath}>
+      <ServiceSection title="What would you like to do?">
+        <div className={styles.quickLinks}>
+          <Link className="quiet button" href="/photos?add=1#add-photos">Resume or add photos</Link>
+          <Link className="quiet button" href={places}>Add place details</Link>
+          <Link className="quiet button" href={reports}>Find a receipt</Link>
+          <Link className="quiet button" href={contact}>Contact support</Link>
+        </div>
+      </ServiceSection>
+      <ServiceSection title="Common questions">
+        <details className={styles.topic} id="help-upload" open={query.topic === "upload"}>
+          <summary>Adding and resuming photos</summary>
+          <p>Choose individual photos, a folder or a ZIP from your book. If a transfer is interrupted, reselect the original files in the same browser to resume.</p>
+          <p>Open <Link href="/">My books</Link> to resume a paused new book, or <Link href="/photos?add=1#add-photos">choose files in All photos</Link>.</p>
+        </details>
+        <details className={styles.topic} id="help-places" open={query.topic === "places"}>
+          <summary>Google Takeout and place details</summary>
+          <p>From All photos, choose Google Takeout for a ZIP with photos or Add place details for exported Calendar, Timeline, reservations and saved places. Choose which details 7book may use. You can allow them across your library, including photos you add later, or keep a grant within an eligible book.</p>
+          <p>Place details use 0 credits. New photos have their usual processing estimate. Add a newer export or remove a grant in <Link href={places}>Your place details</Link>. Your explicit place choices and previous print files stay saved.</p>
+        </details>
+        <details className={styles.topic} id="help-apple" open={query.topic === "apple"}>
+          <summary>Apple Photos and iCloud</summary>
+          <p>On iPhone or iPad, select Photo Library in the device picker. On Mac, export selected originals from Photos and choose that folder. On Windows, choose downloaded originals from iCloud Photos.</p>
+        </details>
+        <details className={styles.topic} id="help-receipts" open={query.topic === "receipts"}>
+          <summary>Receipts and downloads</summary>
+          <p>See upload and place-details receipts, processing costs and previous downloads in <Link href={reports}>Reports</Link>.</p>
+        </details>
+        <details className={styles.topic} id="help-payment" open={query.topic === "payment"}>
+          <summary>Credits and payments</summary>
+          {hosted ? <p>See your balance, top up and review your credit history in <Link href="/billing">Billing &amp; credits</Link>.</p> : <p>This installation is self-hosted. See processing estimates and receipts in <Link href={reports}>Reports</Link> or contact the operator for help.</p>}
+        </details>
+        <details className={styles.topic} id="help-support" open={query.topic === "support"}>
+          <summary>Get more help</summary><p><Link href={contact}>Contact support</Link> for help with your books or account.</p>
+        </details>
+      </ServiceSection>
+      <p className={styles.version}>7book v{appPackage.version}</p>
+      <PublicFooter />
+    </ServicePage>;
+  }
   if (!Object.hasOwn(pages, information)) notFound();
   const page = pages[information as keyof typeof pages];
-  return <><section className="panel dashboard service-page public-service-page"><Link className="wordmark" href="/">7book</Link>
-    <h1>{page.title}</h1>{page.body}</section><PublicFooter /></>;
+  return <ServicePage title={page.title} returnPath={returnPath}><ServiceSection title={information === "how-it-works" ? "Your first book" : undefined}>{page.body}</ServiceSection><PublicFooter /></ServicePage>;
 }

@@ -3,6 +3,7 @@ import { mkdir,readFile,writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium,firefox,webkit,type Page } from "playwright";
 import { authenticate,origin } from "./wave31-fixture";
+import { openBookPhotoSources } from "./book-ui";
 import { pool } from "@7book/db";
 import { readContextReceipt } from "@7book/domain/account-context-import";
 import { readContextSources } from "@7book/domain/context-source";
@@ -80,16 +81,16 @@ async function main(){
           page.setDefaultTimeout(75_000);
           await Promise.all([page.waitForResponse(response=>response.url().includes("/api/activity?snapshot=1")&&response.ok(),{timeout:60_000}),
             page.goto(bookPath,{waitUntil:"domcontentloaded"})]);
-          const trigger=page.getByRole("button",{name:"Add photos"});
-          await trigger.click();
+          const trigger=await openBookPhotoSources(page);
           const menu=page.locator("#photo-sources");
           const contextEntry=menu.getByRole("link",{name:"Add place details",exact:true});
           await contextEntry.waitFor();
           await assertLayout(page);
           await page.screenshot({path:evidence+"/open-"+label+".png"});
           await page.keyboard.press("Escape");
-          assert.equal(await trigger.getAttribute("aria-expanded"),"false");
-          await trigger.click();
+          await menu.waitFor({state:"hidden"});
+          assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);
+          await openBookPhotoSources(page);
           await contextEntry.click();
           await page.getByRole("heading",{name:"Add place details",exact:true}).waitFor();
           assert.equal(new URL(page.url()).searchParams.get("book"),fixture.project);
@@ -176,7 +177,7 @@ async function main(){
             await settle(page);
             await page.screenshot({path:evidence+"/library-scope.png",fullPage:true});
             await source.getByRole("button",{name:"Remove",exact:true}).click();
-            const impact=page.getByRole("group",{name:"Confirm place details removal"});
+            const impact=page.getByRole("dialog",{name:"Confirm place details removal"});
             await impact.getByText(/may change/).waitFor();
             await page.screenshot({path:evidence+"/removal-confirm.png",fullPage:true});
             await impact.getByRole("button",{name:"Keep details",exact:true}).click();
@@ -196,7 +197,7 @@ async function main(){
             assert.equal((await page.request.get("/api/calendar/google/connection")).status(),404);
             await page.screenshot({path:evidence+"/calendar-import.png",fullPage:true});
             await page.goto(bookPath);
-            await page.getByRole("button",{name:"Add photos",exact:true}).click();
+            await openBookPhotoSources(page);
             await page.locator("#photo-sources").getByRole("button",{name:"Google Photos",exact:true}).click();
             const openPhotos=page.getByRole("button",{name:"Open Google Photos",exact:true});
             if(await openPhotos.count()){

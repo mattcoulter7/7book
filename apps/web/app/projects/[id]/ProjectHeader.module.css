@@ -1,0 +1,224 @@
+/* One shell for the proof, galleries and inline detail layers. The outer
+ * wrapper also holds the proof's existing revision-bound export button. */
+:global(.book-workspace) :global(.proof-workspace-header):has(> .header) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 18px;
+}
+
+:global(.book-workspace) :global(.proof-workspace-header):has(> .header):not(:has(> :global(.proof-primary))) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:global(.book-workspace) :global(.workspace-content):has(> :global(.proof-workspace-header) > .header),
+:global(.book-workspace) :global(.workspace-content):has(> :global(.workspace-content) > :global(.proof-main) > :global(.proof-workspace-header) > .header) {
+  margin-top: 0;
+  gap: 16px;
+}
+
+:global(.book-workspace) :global(.proof-workspace-header) > .header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 0;
+  border: 0;
+}
+
+:global(.book-workspace) :global(.proof-workspace-header) > .header:has(> .primary) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+:global(.book-workspace) :global(.proof-workspace-header) > .header > .identity {
+  display: block;
+  min-width: 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.titleRow > :global(.inline-book-title) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:global(.book-workspace) .header .titleRow h1,
+:global(.book-workspace) .header .titleRow > :global(.inline-book-title) > input {
+  margin: 0;
+  font-size: clamp(26px, 2.5vw, 34px);
+  letter-spacing: -.05em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+:global(.book-workspace) .header :global(.edit-in-place) {
+  line-height: inherit;
+  letter-spacing: inherit;
+  max-width: 100%;
+  min-height: 44px;
+}
+
+.header :global(.edit-in-place) svg {
+  opacity: 1;
+  width: 14px;
+  color: var(--muted);
+}
+
+.header .role,
+.header .bookSummary {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.actions {
+  position: relative;
+  flex: none;
+}
+
+:global(.book-workspace) .header .actions > summary {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 44px;
+  padding: 0;
+  list-style: none;
+  text-decoration: none;
+  border-radius: 8px;
+}
+
+.actions > summary::-webkit-details-marker { display: none; }
+.actions > summary::marker { content: ""; }
+.actions > summary:hover, .actions[open] > summary { background: var(--lilac); }
+
+.menu {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 4px);
+  left: 0;
+  width: min(20rem, calc(100vw - 32px));
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--cream);
+  border: 1px solid var(--ink);
+  border-radius: 12px;
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.menu > a,
+.menu :global(.project-share) > button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
+  font-size: 14px;
+}
+
+.menu :global(.project-share-panel) {
+  position: static;
+  width: 100%;
+  margin-top: 8px;
+}
+
+:global(.book-workspace) .header .tabs {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  width: fit-content;
+  gap: 3px;
+  padding: 3px;
+  background: var(--cream);
+  border: 1px solid var(--ink);
+  border-radius: 16px;
+}
+
+:global(.book-workspace) .header .tabs a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 7px 15px;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tabs a svg { flex: none; }
+
+.primary {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+:global(.book-workspace) :global(.proof-workspace-header):has(> .header) :global(.proof-primary) > * {
+  min-height: 44px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  :global(.book-workspace) :global(.proof-workspace-header):has(> .header),
+  :global(.book-workspace) :global(.proof-workspace-header) > .header,
+  :global(.book-workspace) :global(.proof-workspace-header) > .header:has(> .primary) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :global(.book-workspace) :global(.proof-workspace-header):has(> .header) {
+    gap: 10px;
+    padding-bottom: 14px;
+  }
+
+  :global(.book-workspace) .header .tabs {
+    grid-column: 1;
+    grid-row: 2;
+    width: 100%;
+  }
+
+  :global(.book-workspace) .header .tabs a {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 6px;
+    font-size: 14px;
+  }
+
+  .primary {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  :global(.book-workspace) :global(.proof-workspace-header):has(> .header) :global(.proof-primary) > * {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .titleRow { justify-content: space-between; width: 100%; }
+  .menu { left: auto; right: 0; }
+  .header .bookSummary { display: none; }
+}
+
+@media (max-width: 580px) {
+  :global(.book-workspace) .header .titleRow h1,
+  :global(.book-workspace) .header .titleRow > :global(.inline-book-title) > input {
+    font-size: 25px;
+  }
+
+  :global(.book-workspace) .header .tabs a { gap: 5px; }
+  .tabs a svg { width: 17px; height: 17px; }
+}
+
+@media (max-width: 374px) {
+  :global(.book-workspace) .header .titleRow h1,
+  :global(.book-workspace) .header .titleRow > :global(.inline-book-title) > input {
+    font-size: 22px;
+  }
+
+  :global(.book-workspace) .header .tabs a { font-size: 13px; padding-inline: 4px; gap: 4px; }
+  .tabs a svg { width: 15px; height: 15px; }
+}

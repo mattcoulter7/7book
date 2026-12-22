@@ -31,13 +31,16 @@ async function main() {
     const page = await context.newPage();
     await Promise.all([page.waitForResponse((response) => response.url().includes("/api/activity?snapshot=1") && response.ok()), page.goto(`/projects/${project}?view=photos`)]);
     assert.equal(await page.locator("[data-gallery-photo]").count(), 600);
+    await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+    await page.getByLabel("Group photos by").selectOption("date");
     const group = page.getByRole("checkbox", { name: "Toggle all Date unknown photos in these results" });
     const toolbar = page.getByRole("toolbar", { name: "Selected photo actions" });
     await group.click(); await toolbar.getByText("601 selected · 1 hidden or outside the loaded photos", { exact: true }).waitFor();
     const attachment = await editLibrary(owner, project, { op: "attach", assets: [newcomer] });
     assert.ok(attachment && typeof attachment === "object" && attachment.change);
     try {
-      await page.getByText(/Photos · 602/).waitFor();
+      await page.getByRole("navigation", { name: "Book workspace" }).locator('[data-project-photo-count="602"]').waitFor();
+      await page.getByRole("heading", { name: "602 photos", exact: true }).waitFor();
       const lateTile = page.locator(`[data-gallery-photo="${newcomer}"]`);
       await lateTile.waitFor();
       await toolbar.getByText("601 selected · 2 hidden or outside the loaded photos", { exact: true }).waitFor();
@@ -54,11 +57,13 @@ async function main() {
           bar.y + bar.height + 2 <= activity.y || activity.y + activity.height + 2 <= bar.y,
           `Selection overlaps Activity at ${width}px: ${JSON.stringify({ bar, activity })}`);
       }
+      await toolbar.locator('details > summary').click();
       await toolbar.getByRole("button", { name: "Remove from book" }).click();
       const panel = page.getByRole("dialog", { name: "Change selected photos" });
       await panel.waitFor();
       const actionBounds = (await panel.boundingBox())!, barBounds = (await toolbar.boundingBox())!;
-      assert.ok(actionBounds.y >= 0 && actionBounds.y + actionBounds.height + 2 <= barBounds.y);
+      assert.ok(actionBounds.y >= 0 && actionBounds.y + actionBounds.height <= 900 &&
+        (actionBounds.y + actionBounds.height + 2 <= barBounds.y || barBounds.y + barBounds.height + 2 <= actionBounds.y));
       await page.screenshot({ path: `${evidence}/whole-unloaded-day-320.png` });
       await panel.getByRole("button", { name: "Cancel", exact: true }).click();
       await page.setViewportSize({ width: 1440, height: 900 });

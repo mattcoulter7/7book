@@ -1,0 +1,30 @@
+.intake:global(.photo-panel) { width: min(100%,610px); margin: 28px auto 42px; display: grid; gap: 18px; }
+.sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { width: 100%; box-sizing: border-box; margin: 0; padding: clamp(18px,3vw,32px); background: var(--cream); border: 1px solid var(--ink); border-radius: 22px; box-shadow: 0 5px 0 var(--ink); display: grid; gap: 12px; min-width: 0; }
+.sheet h1, .sheet h2 { margin: 0; font-size: clamp(27px,4vw,34px); letter-spacing: -.045em; line-height: 1.08; }
+.sheet p { margin: 0; }
+.sheet :global(.coral) { width: 100%; min-height: 44px; font-weight: 700; }
+.back { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; width: fit-content; min-height: 34px; }
+.chooser:global(.photo-import-heading) { align-items: start; justify-items: start; }
+.chooser > :global(.photo-actions), .chooser :global(.photo-sources) { width: 100%; }
+.chooser :global(.photo-sources) { position: static; }
+.choices:global(.source-options) { position: static; width: 100%; max-width: none; border: 0; background: transparent; box-shadow: none; padding: 0; gap: 8px; }
+.choices > :is(button,a) { width: 100%; min-height: 44px; justify-content: flex-start; gap: 10px; font-size: 15px; font-weight: 600; }
+.choices > :global(.quiet) { border-color: var(--border); }
+.choices > small { padding: 4px 0; color: var(--muted); }
+.eyebrow { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .09em; overflow-wrap: anywhere; }
+.previews { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; min-width: 0; }
+.previews img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 9px; background: var(--lilac); }
+.quote { background: var(--paper); color: var(--ink); border-radius: 14px; padding: 14px; display: grid; gap: 8px; }
+.quote p:first-child { font-weight: 700; }
+.quote strong { font-size: 17px; }
+.progressHeading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.progressHeading strong { font-size: 16px; }
+.sheet progress { width: 100%; min-height: 10px; accent-color: var(--ink); }
+.secondary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.secondary a { font-weight: 600; color: var(--ink); font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; }
+.intake > p { margin: 0; }
+@media(max-width:580px) {
+  .intake:global(.photo-panel) { margin-block: 20px 36px; }
+  .sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { padding: 18px; }
+  .previews { gap: 6px; }
+}

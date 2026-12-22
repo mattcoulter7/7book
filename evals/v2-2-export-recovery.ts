@@ -80,6 +80,7 @@ async function main() {
     const unavailable = await context.request.get(`/api/projects/${project}/exports/${recovery.job}/book.pdf`);
     assert.equal(unavailable.status(), 404);
     await unavailable.dispose();
+    await page.getByRole("button",{name:"Export status",exact:true}).click();
     const retryButton = page.getByRole("button", { name: "Retry export", exact: true });
     await retryButton.waitFor();
     await retryButton.scrollIntoViewIfNeeded();
@@ -97,6 +98,7 @@ async function main() {
     await download.saveAs(`${evidence}/recovered.pdf`);
     assert.ok((await readFile(`${evidence}/recovered.pdf`)).subarray(0, 5).equals(Buffer.from("%PDF-")));
     await page.goto(`/projects/${project}?view=book`);
+    await page.getByRole("button",{name:"Print options",exact:true}).click();
     await page.getByText("Download options", { exact: true }).click();
     const limit = page.getByLabel("Maximum PDF size (MB)", { exact: true });
     await limit.fill("1");

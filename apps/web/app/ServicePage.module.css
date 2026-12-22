@@ -1,0 +1,99 @@
+.page {
+  width: min(100%, 680px);
+  margin: 0 auto 32px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.heading h1 {
+  margin: 0;
+  min-width: 0;
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  font-weight: 700;
+  font-size: 14px;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.section {
+  display: grid;
+  gap: 12px;
+  padding: clamp(16px, 2.4vw, 24px);
+  border: 1px solid var(--border);
+  background: var(--cream);
+  border-radius: 16px;
+  min-width: 0;
+}
+
+.section h2,
+.section p,
+.page > p {
+  margin: 0;
+}
+
+.section > :is(a, button),
+.section form > button {
+  justify-self: start;
+  min-height: 44px;
+}
+
+.section form {
+  display: grid;
+  gap: 12px;
+}
+
+.section form label { display: grid; gap: 6px; }
+.section form label:has(input[type=checkbox]) { display: flex; align-items: flex-start; gap: 8px; }
+.section :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+.section summary { min-height: 44px; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; }
+.section summary::before { content: "›"; font-size: 22px; line-height: 1; }
+.section details[open] > summary::before { transform: rotate(90deg); }
+.section details[open] > summary { margin-bottom: 10px; }
+.section details > p { margin-bottom: 10px; }
+.section :global(.service-list) { margin: 0; }
+.section > :global(.workflow-guide) { display: grid; gap: 14px; }
+
+.actions {
+  display: grid;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.actions > a { text-align: left; white-space: normal; min-height: 44px; }
+.access { margin-top: 4px; }
+.access > summary { font-size: 18px; }
+.topic {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  scroll-margin-top: 115px;
+}
+.topic:first-of-type { border-top: 0; padding-top: 0; }
+.topic[open] { padding-bottom: 10px; }
+.topic summary { font-size: 17px; }
+.topic :is(p, ul) { margin: 0 0 12px; }
+.quickLinks { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.quickLinks a { min-height: 44px; align-content: center; }
+.version { color: var(--muted); font-size: 13px; }
+
+@media (max-width: 580px) {
+  .heading { gap: 10px; padding-bottom: 8px; }
+  .section > :is(.button, button), .section .actions > a { width: 100%; }
+  .page { gap: 12px; }
+}

@@ -10,6 +10,8 @@ import { readAccountGallery } from "./account-gallery";
 import { readReceivedPhotos } from "./photo-access";
 import { effectivePhotoPlacement, type EffectivePlacement } from "./place-day";
 import { galleryPageSize } from "@7book/contracts/photos";
+import { requirePhotoUploadScope } from "./upload-receipt";
+import { readPlaceDirectory } from "./personal-places";
 
 type SearchRow = {
   id: string | null; owner_access: boolean; name: string; note: string; width: number | null; height: number | null;
@@ -104,8 +106,15 @@ async function similarToWords(owner: string | null, ids: string[], text: string,
 }
 
 export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal: AbortSignal, db: Pick<Tx, "query"> = pool) {
-  const { project, memory, reuse, text, visual, facets, area, details, ready, me, sharedLibrary } = input;
-  const args = [viewer, project ?? null, memory ?? null, Boolean(reuse), Boolean(ready), Boolean(sharedLibrary)];
+  const { project, memory, reuse, text, visual, facets, area, details, ready, me, sharedLibrary,batch,place: placeScope } = input;
+  if(batch){
+    if(project||memory||reuse||sharedLibrary||placeScope)throw new BookError("UPLOAD_SCOPE","Open this upload in All photos.",409);
+    await requirePhotoUploadScope(viewer,batch,db);
+  }
+  if (placeScope && (project || memory || reuse || sharedLibrary || batch)) throw new BookError("PHOTO_SEARCH_SCOPE", "Open this place in All photos.", 409);
+  const place = placeScope ? (await readPlaceDirectory(viewer, db)).find(entry => entry.id === placeScope || entry.aliasIds.includes(placeScope)) : null;
+  if (placeScope && !place) throw new BookError("PHOTO_SEARCH_SCOPE", "This place is unavailable.", 404);
+  const args = [viewer, project ?? null, memory ?? null, Boolean(reuse), Boolean(ready), Boolean(sharedLibrary),batch??null];
   const access = `WITH scope AS (SELECT $1::uuid AS owner,true AS owner_access WHERE $2::uuid IS NULL UNION ALL
       SELECT DISTINCT g.owner,false AS owner_access FROM received_photo_access g
       JOIN app_profile author ON author.id=g.owner AND author.enabled
@@ -131,7 +140,9 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
       WHERE a.owner=scope.owner AND a.deleted_at IS NULL AND (scope.owner_access AND NOT $5 AND NOT $6 OR a.state='ready')
         AND (NOT $6 OR EXISTS(SELECT 1 FROM received_photo_access g WHERE g.viewer=$1 AND g.owner=a.owner AND g.asset=a.id))
         AND ($2::uuid IS NULL OR $4=(pa.asset IS NULL)) AND ($3::uuid IS NULL OR ma.memory=$3)
-    ) g ON true`, args);
+        AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=$7 AND n.asset=a.id))
+        AND ($8::uuid[] IS NULL OR a.id=ANY($8::uuid[]))
+    ) g ON true`, [...args, place?.assets ?? null]);
   if (!rows.length) throw new BookError("PHOTO_SEARCH_SCOPE", "These photos are unavailable.", 404);
   const scope = rows.find((row) => row.owner_access);
   const effective = new Map(scope ? (await effectivePhotoPlacement(db, scope.scope_owner,
@@ -188,7 +199,7 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
   }
   const ownerAccess = rows[0].owner_access;
   let ids = visual ? await similarToWords(sharedLibrary ? null : rows[0].scope_owner, matching, text, signal)
-    : needle || facets.length || area || me || sharedLibrary ? matching : [];
+    : needle || facets.length || area || me || sharedLibrary || batch || placeScope ? matching : [];
   if (visual && (project || sharedLibrary)) {
     const checkPeople = Boolean(me || selectedPeople.size);
     const { rows: permitted } = await db.query<{ id: string | null; people_count: number; profiles: SearchRow["profiles"] }>(`${access}
@@ -199,9 +210,10 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
             WHERE b.owner=a.owner AND b.person_key=ANY(md.people_keys)),'[]') AS profiles
         FROM asset a LEFT JOIN project_asset pa ON pa.project=$2 AND pa.asset=a.id AND pa.owner=scope.owner AND pa.included
         LEFT JOIN memory_asset ma ON ma.project=$2 AND ma.asset=a.id
-        LEFT JOIN asset_metadata md ON md.asset=a.id AND $8
-        WHERE a.owner=scope.owner AND a.id=ANY($7::uuid[]) AND a.deleted_at IS NULL
+        LEFT JOIN asset_metadata md ON md.asset=a.id AND $9
+        WHERE a.owner=scope.owner AND a.id=ANY($8::uuid[]) AND a.deleted_at IS NULL
           AND ($2::uuid IS NULL OR $4=(pa.asset IS NULL)) AND ($3::uuid IS NULL OR ma.memory=$3)
+          AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM imported_photo_name n WHERE n.batch=$7 AND n.asset=a.id))
           AND (scope.owner_access AND NOT $5 AND NOT $6 OR a.state='ready')
           AND (NOT $6 OR EXISTS(SELECT 1 FROM received_photo_access g WHERE g.viewer=$1 AND g.owner=a.owner AND g.asset=a.id))
       ) authorized ON true`, [...args, ids, checkPeople]);
@@ -216,11 +228,16 @@ export async function readPhotoSearch(viewer: string, input: PhotoSearch, signal
     }));
     ids = ids.filter((id) => allowed.has(id));
   }
+  if (visual && placeScope) {
+    const current = (await readPlaceDirectory(viewer, db)).find(entry => entry.id === placeScope || entry.aliasIds.includes(placeScope));
+    const permitted = new Set(current?.assets ?? []);
+    ids = ids.filter(asset => permitted.has(asset));
+  }
   const byKind = Map.groupBy([...suggestions.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)), (item) => item.kind);
   const recommended = (["person", "tag", "place", "date"] as const).flatMap((kind) => (byKind.get(kind) ?? []).slice(0, needle ? 4 : 2));
   const limited = Boolean(visual && ids.length > 120);
   if (limited) ids = ids.slice(0, 120);
-  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids, { after: input.after, limit: galleryPageSize }, db) : undefined;
+  const gallery = details && ownerAccess && !sharedLibrary ? await readAccountGallery(viewer, project, reuse, ids, { after: input.after, limit: galleryPageSize,batch }, db) : undefined;
   const received = details && sharedLibrary ? await readReceivedPhotos(viewer, undefined, ids) : undefined;
   const omitVisualIdentities = visual && (sharedLibrary || !ownerAccess);
   const personOptions = [...knownPeople.values()].sort((a, b) => a.label.localeCompare(b.label));

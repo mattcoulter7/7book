@@ -103,14 +103,14 @@ export async function effectivePhotoPlacement(tx: Pick<Tx, "query">, owner: stri
 
 export async function rememberEditorialIntent(tx: Tx, project: string, memories: string[]) {
   if (!memories.length) return;
-  await tx.query(`INSERT INTO photo_editorial_intent(project,asset,excluded,focal_x,focal_y,stack_preferred_at,pinned,reviewed,was_hero,pick_position)
-    SELECT ma.project,ma.asset,ma.excluded,ma.focal_x,ma.focal_y,ma.stack_preferred_at,coalesce(s.pinned,false),
+  await tx.query(`INSERT INTO photo_editorial_intent(project,asset,excluded,focal_x,focal_y,crop_zoom,stack_preferred_at,pinned,reviewed,was_hero,pick_position)
+    SELECT ma.project,ma.asset,ma.excluded,ma.focal_x,ma.focal_y,ma.crop_zoom,ma.stack_preferred_at,coalesce(s.pinned,false),
       NOT m.automatic_picks AND s.asset IS NOT NULL,m.hero IS NOT DISTINCT FROM ma.asset,s.position
     FROM memory_asset ma JOIN memory m ON m.id=ma.memory LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
     WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[]) AND m.place_pick_conflict IS NULL
-    ON CONFLICT (project,asset) DO UPDATE SET excluded=excluded.excluded,focal_x=excluded.focal_x,focal_y=excluded.focal_y,
+    ON CONFLICT (project,asset) DO UPDATE SET excluded=excluded.excluded,focal_x=excluded.focal_x,focal_y=excluded.focal_y,crop_zoom=excluded.crop_zoom,
       stack_preferred_at=excluded.stack_preferred_at,pinned=excluded.pinned,reviewed=excluded.reviewed,was_hero=excluded.was_hero,pick_position=excluded.pick_position`, [project, memories]);
-  await tx.query(`UPDATE photo_editorial_intent i SET excluded=ma.excluded,focal_x=ma.focal_x,focal_y=ma.focal_y,stack_preferred_at=ma.stack_preferred_at
+  await tx.query(`UPDATE photo_editorial_intent i SET excluded=ma.excluded,focal_x=ma.focal_x,focal_y=ma.focal_y,crop_zoom=ma.crop_zoom,stack_preferred_at=ma.stack_preferred_at
     FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[])
     AND m.place_pick_conflict IS NOT NULL AND i.project=ma.project AND i.asset=ma.asset`, [project, memories]);
   await tx.query(`DELETE FROM photo_pair_intent i USING memory_asset a,memory_asset b
@@ -163,8 +163,8 @@ export async function syncPlaceDayMemories(tx: Tx, project: string, assets?: rea
     const target = key && destinations.get(key);
     return target ? [{ memory: target, asset: row.asset, provenance: row.mode === "manual" ? "confirmed" : "place-day" }] : [];
   });
-  if (membership.length) await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack,excluded,focal_x,focal_y,stack_preferred_at)
-      SELECT x.memory,$1,x.asset,x.provenance,x.asset,coalesce(i.excluded,false),coalesce(i.focal_x,.5),coalesce(i.focal_y,.5),i.stack_preferred_at
+  if (membership.length) await tx.query(`INSERT INTO memory_asset(memory,project,asset,provenance,stack,excluded,focal_x,focal_y,crop_zoom,stack_preferred_at)
+      SELECT x.memory,$1,x.asset,x.provenance,x.asset,coalesce(i.excluded,false),coalesce(i.focal_x,.5),coalesce(i.focal_y,.5),coalesce(i.crop_zoom,1),i.stack_preferred_at
       FROM jsonb_to_recordset($2::jsonb) x(memory uuid,asset uuid,provenance text)
       LEFT JOIN photo_editorial_intent i ON i.project=$1 AND i.asset=x.asset`, [project, JSON.stringify(membership)]);
   for (const memory of affected) {

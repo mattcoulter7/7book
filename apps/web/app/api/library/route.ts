@@ -10,7 +10,10 @@ import { changePhotoPlacement, placementAction, requirePlacementVersion } from "
 import { createProject, addBatchToBook, createBookFromPhotos } from "@7book/domain/projects";
 import { approveUploadReview, finishPartialUpload } from "@7book/domain/upload-review";
 import { pool } from "@7book/db";
-import { applyGallerySelection, browseGalleryResults, createGallerySelection, galleryBrowseInput, gallerySnapshotAction, gallerySnapshotInput, gallerySelectionMembership, galleryDayInput, toggleGalleryDays, galleryNarrowInput, narrowGallerySelection } from "@7book/domain/gallery-selection";
+import { requirePhotoUploadScope,photoInUpload } from "@7book/domain/upload-receipt";
+import { editPhotoOmission,photoOmissionInput,undoPhotoOmission } from "@7book/domain/photo-omission";
+import { readReuseDestinations } from "@7book/domain/photo-reuse";
+import { applyGallerySelection, browseGalleryResults, createGallerySelection, galleryBrowseInput, gallerySnapshotAction, gallerySnapshotInput, gallerySelectionMembership, galleryDayInput, toggleGalleryDays, galleryNarrowInput, narrowGallerySelection,resolveGallerySelection } from "@7book/domain/gallery-selection";
 
 const updateLimit = 220_000;
 // Each selected UUID takes 39 bytes in a compact JSON array.
@@ -29,6 +32,12 @@ export async function GET(request: Request) {
     const asset = id.optional().parse(query.get("asset") ?? undefined);
     const project = id.optional().parse(query.get("project") ?? undefined);
     const after = id.optional().parse(query.get("after") ?? undefined);
+    const batch=id.optional().parse(query.get("batch")??undefined);
+    if(batch){
+      if(project||query.get("reuse")==="1"||query.get("removed")==="1"||query.has("directory")||query.has("place"))throw new BookError("UPLOAD_SCOPE","Open this upload in All photos.",409);
+      await requirePhotoUploadScope(user.id,batch);
+      if(asset&&!await photoInUpload(user.id,batch,asset))throw new BookError("PHOTO_NOT_FOUND","Photo not found in this upload.",404);
+    }
     const place = z.union([id, z.string().regex(/^[a-f0-9]{64}$/u)]).optional().parse(query.get("place") ?? undefined);
     if (query.has("directory")) {
       const text = (query.get("q") ?? "").trim().toLocaleLowerCase();
@@ -37,7 +46,7 @@ export async function GET(request: Request) {
     }
     const placeAssets = place ? (await readPlaceDirectory(user.id)).find((item) => item.id === place)?.assets ?? [] : undefined;
     const result = query.get("removed") === "1" ? await listLibraryRemovals(user.id)
-      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, { after, limit: galleryPageSize });
+      : asset ? await inspectAsset(user.id, asset, project, !project) : await readAccountGallery(user.id, project, query.get("reuse") === "1", placeAssets, { after, limit: galleryPageSize,batch });
     const selection = id.optional().parse(query.get("selection") ?? undefined);
     if (selection && "photos" in result && Array.isArray(result.photos)) return Response.json({ ...result, selected: await gallerySelectionMembership(user.id, selection, project,
       query.get("reuse") === "1", result.photos.map(({ id }) => id)) }, { headers: { "cache-control": "private, no-store" } });
@@ -62,6 +71,16 @@ export async function POST(request: Request) {
       body += decoder.decode(chunk.value, { stream: true });
     }
     const input = JSON.parse(body + decoder.decode());
+    if(input?.op==="photoOmission")return Response.json(await editPhotoOmission(user.id,photoOmissionInput.parse(input)));
+    if(input?.op==="undoPhotoOmission"){
+      const data=z.object({project:id,change:id}).parse(input);
+      return Response.json(await undoPhotoOmission(user.id,data.project,data.change));
+    }
+    if(input?.op==="reuseDestinations"){
+      const data=z.object({assets:z.array(id).max(galleryPhotoLimit).optional(),token:id.optional(),except:z.array(id).max(5000).default([])}).refine(value=>Boolean(value.token)!==Boolean(value.assets?.length)).parse(input);
+      const assets=data.token?(await resolveGallerySelection(user.id,{token:data.token,except:data.except})).assets:data.assets!;
+      return Response.json(await readReuseDestinations(user.id,assets));
+    }
     if (input?.op === "browseResults") return Response.json(await browseGalleryResults(user.id, galleryBrowseInput.parse(input), request.signal));
     if (input?.op === "selectResults") return Response.json(await createGallerySelection(user.id, gallerySnapshotInput.parse(input), request.signal));
     if (input?.op === "toggleGalleryDays") return Response.json(await toggleGalleryDays(user.id, galleryDayInput.parse(input), request.signal));

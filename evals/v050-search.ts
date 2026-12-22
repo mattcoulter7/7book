@@ -156,6 +156,7 @@ async function main() {
 
     await page.getByRole("button", { name: "Clear photo search" }).click();
     await input.fill("steaming cup on a table");
+    await page.getByRole("button", { name: "Filter photos", exact: true }).click();
     await page.getByLabel("Photo search filters", { exact: true }).click();
     await page.getByLabel("Search by", { exact: true }).selectOption("visual");
     await page.getByRole("heading", { name: "Visual matches", exact: true }).waitFor();
@@ -180,6 +181,7 @@ async function main() {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/projects/${project}?view=memories`);
+    await page.getByRole("button", { name: "Organise", exact: true }).click();
     await page.getByRole("combobox", { name: "Search photos", exact: true }).fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();
     assert.equal(await page.locator("[data-board-photo]").count(), 2);

@@ -176,7 +176,8 @@ export async function readContextReceipt(owner: string, receipt: string,after?:s
     FROM context_receipt_delta WHERE receipt=$1`, [receipt,record.consent?.scope==="book"?record.origin_project:null]);
   if(after&&outcomes.checking)throw new BookError("CONTEXT_CHANGED","Places are still updating. Open changes when the import finishes.",409);
   const cursor=after?.split(":");
-  const { rows: changeRows } = includeChanges?await pool.query<{ asset: string; project: string | null; title:string|null;unused:boolean;outcome: string }>(`SELECT d.asset,d.project,p.title,
+  const { rows: changeRows } = includeChanges?await pool.query<{ asset: string; project: string | null; title:string|null;unused:boolean;attached:boolean;outcome: string }>(`SELECT d.asset,d.project,p.title,
+    EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=d.project AND pa.asset=d.asset AND pa.owner=$2 AND pa.included) AS attached,
     NOT EXISTS(SELECT 1 FROM project_asset pa JOIN project b ON b.id=pa.project AND b.owner=$2 AND NOT b.library_import AND b.archived_at IS NULL
       WHERE pa.asset=d.asset AND pa.owner=$2 AND pa.included) AS unused,
     CASE WHEN d.before_place IS NULL THEN 'placed' WHEN d.after_place IS NULL THEN 'unplaced' ELSE 'moved' END AS outcome

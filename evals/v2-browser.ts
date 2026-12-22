@@ -14,7 +14,7 @@ const viewports = [{width:320,height:800}, {width:390,height:844}, {width:768,he
   {width:1440,height:900}, {width:1920,height:1080}];
 async function settle(page: Page) {
   await page.evaluate(() => document.fonts.ready);
-  const photos = page.locator("[data-gallery-photo] img, [data-board-photo] img");
+  const photos = page.locator("[data-gallery-photo] img, [data-memory-card] img, [data-board-photo] img");
   const original = await page.evaluate(() => window.scrollY);
   for (const photo of await photos.all()) {
     await photo.scrollIntoViewIfNeeded();
@@ -29,6 +29,11 @@ async function openWorkspace(page: Page, url: string) {
     page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 }),
   ]);
 }
+async function openOrganise(page: Page) {
+  const button = page.getByRole("button", { name: "Organise", exact: true });
+  if (await button.count()) await button.click();
+  await page.locator('[data-board-view="expanded"]').waitFor();
+}
 async function verifyGeometry(page: Page) {
   const issues = await page.evaluate(() => {
     const errors: string[] = [];
@@ -42,7 +47,7 @@ async function verifyGeometry(page: Page) {
       const box = card.getBoundingClientRect();
       if (box.width && (box.left < 0 || box.right > document.documentElement.clientWidth + 1)) errors.push("Memory card exceeds viewport");
       const title = card.querySelector<HTMLElement>(".board-title");
-      const name = title?.querySelector<HTMLElement>("h3 span");
+      const name = title?.querySelector<HTMLElement>("h3 span, span");
       if (innerWidth <= 760 && title && name) {
         const range = document.createRange();
         range.selectNodeContents(name);
@@ -147,6 +152,7 @@ async function main() {
           }
           if (viewport.width === 390) {
             await openWorkspace(page, `/projects/${project}?view=memories`);
+            await openOrganise(page);
             const scrubber = page.getByRole("slider", { name: "Jump to a memory" });
             await scrubber.focus();
             await scrubber.press("End");
@@ -174,6 +180,7 @@ async function main() {
             assert.equal(await check.getAttribute("aria-pressed"), "false");
             if (engine === webkit) {
               await openWorkspace(page, `/projects/${project}?view=memories`);
+              await openOrganise(page);
               const tile = page.locator(`[data-board-photo="${assets[3]}"]`);
               await tile.getByRole("button", { name: /^Select / }).tap();
               await page.getByRole("button", { name: "Move selected photos" }).tap();
@@ -183,6 +190,7 @@ async function main() {
               await page.getByRole("button", { name: "Undo", exact: true }).tap();
               await page.getByText("Change undone.", { exact: true }).waitFor();
               await page.reload({ waitUntil: "domcontentloaded" });
+              await openOrganise(page);
               await page.locator(`[data-memory-card="${sunday.id}"] [data-board-photo="${assets[3]}"]`).waitFor();
             }
           }
@@ -200,6 +208,7 @@ async function main() {
     await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
     await openWorkspace(page, `/projects/${project}?view=memories`);
+    await openOrganise(page);
     await settle(page);
     const source = page.locator(`[data-board-photo="${assets[3]}"] .board-picture`);
     const target = page.locator(`[data-memory-card="${cafe.id}"] .board-heading`);
@@ -235,6 +244,7 @@ async function main() {
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await page.getByText("Change undone.", { exact: true }).waitFor();
     await Promise.all([page.waitForResponse(response=>response.url().includes("/api/activity?snapshot=1")&&response.ok()),page.reload({waitUntil:"domcontentloaded"})]);
+    await openOrganise(page);
     await page.locator(`[data-memory-card="${sunday.id}"] [data-board-photo="${assets[3]}"]`).waitFor();
     await settle(page);
     // A failed keyboard move must leave the source placement and the rendered cards intact.
@@ -262,6 +272,7 @@ async function main() {
     await page.screenshot({ path: evidence + "/failed-keyboard-drag.png" });
     await page.unroute(`**/api/projects/${project}/workspace`);
     await page.reload();
+    await openOrganise(page);
     await page.locator(`[data-memory-card="${sunday.id}"] [data-board-photo="${assets[3]}"]`).waitFor();
     await context.tracing.stop({ path: evidence + "/cross-day-drag.zip" });
     await context.close();

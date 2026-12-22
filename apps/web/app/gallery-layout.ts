@@ -3,7 +3,7 @@ import type { GalleryPhoto } from "@7book/domain/account-gallery";
 export type GalleryGrouping = "date" | "upload" | "matches" | "book" | "memory" | "place" | "all";
 
 export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: GalleryGrouping = "date",
-  books: { id: string; title: string }[] = [], bookFilter?: string) {
+  books: { id: string; title: string }[] = [], bookFilter?: string, browseCards = false) {
   const gap = 10;
   const target = width<480?Math.round((width-gap)/2*.85):190;
   const ratio = (photo: GalleryPhoto) => photo.width && photo.height
@@ -28,6 +28,16 @@ export function layoutGallery(photos: GalleryPhoto[], width: number, grouping: G
     Number(a === "unassigned") - Number(b === "unassigned") || (labels.get(a) ?? "").localeCompare(labels.get(b) ?? ""));
 
   return groups.map(([key, items]) => {
+    if (browseCards) {
+      const columns = width >= 980 ? 5 : width >= 620 ? 3 : 2;
+      const spacing = width >= 980 ? 14 : 11;
+      const size = Math.max(1, Math.floor((width - (columns - 1) * spacing) / columns));
+      const rows = [];
+      for (let start = 0; start < items.length; start += columns) {
+        rows.push({ height: size, tiles: items.slice(start, start + columns).map(photo => ({ photo, width: size })) });
+      }
+      return { key, label: labels.get(key), day: items[0].day, upload: items[0].upload, photos: items, width, rows };
+    }
     const ideal = items.map((photo) => ({ photo, width: Math.min(width, Math.round(ratio(photo) * target)) }));
     const natural = ideal.reduce((sum, item) => sum + item.width + gap, -gap);
     const groupWidth = width;

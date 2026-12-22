@@ -100,6 +100,15 @@ async function main() {
           await page.getByRole("navigation", { name: "Book workspace" }).waitFor();
           if (view === "photos") {
             assert.equal(await page.locator("[data-gallery-photo]").count(), count);
+            const firstRow = page.locator(".gallery-row").first();
+            const expectedColumns = width === 390 ? 2 : 5;
+            await page.waitForFunction(expected => document.querySelector(".gallery-row")?.children.length === expected, expectedColumns);
+            assert.equal(await firstRow.locator("[data-gallery-photo]").count(), expectedColumns);
+            const imageBounds = (await firstRow.locator(".tile-image").first().boundingBox())!;
+            assert.ok(Math.abs(imageBounds.width - imageBounds.height) <= 1);
+            await page.screenshot({ path: `${evidence}/scale-${count}-${width}-browse-cards.png` });
+            await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+            await page.getByLabel("Group photos by").selectOption("date");
             for (const group of await page.locator("[data-gallery-group]").all()) {
               await group.locator(".gallery-day").scrollIntoViewIfNeeded();
               const heading = (await group.locator(".gallery-day").boundingBox())!;
@@ -129,6 +138,7 @@ async function main() {
       }
       if (width === 1440) {
         await page.goto(`/projects/${large}?view=photos`);
+        await page.getByRole("button", { name: "Select", exact: true }).click();
         await page.getByRole("button", { name: "Select all 523 results", exact: true }).click();
         const toolbar = page.getByRole("toolbar", { name: "Selected photo actions" });
         await toolbar.getByText("523 selected", { exact: true }).waitFor();

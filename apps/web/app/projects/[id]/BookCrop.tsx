@@ -26,12 +26,12 @@ export function BookCrop({ frame, region = frame.crop, dimensions, point, busy, 
   const changed = (a: CropPoint, b: CropPoint) => Math.abs(a.x - b.x) > .00001 || Math.abs(a.y - b.y) > .00001;
   return <button type="button" className="book-crop-frame"
     aria-label={`Position photo in book · ${frame.alt}`} title="Drag to position the photo"
-    aria-keyshortcuts={horizontal ? "ArrowLeft ArrowRight" : "ArrowUp ArrowDown"}
+    aria-keyshortcuts={[horizontal?"ArrowLeft ArrowRight":"",vertical?"ArrowUp ArrowDown":""].filter(Boolean).join(" ")}
     aria-disabled={busy}
     style={{
       left: frame.x / dimensions.width * 100 + "%", top: frame.y / dimensions.height * 100 + "%",
       width: frame.w / dimensions.width * 100 + "%", height: frame.h / dimensions.height * 100 + "%",
-      touchAction: horizontal ? "pan-y" : "none",
+      touchAction: "none",
     } as CSSProperties}
     onPointerDown={(event) => {
       if (event.button !== 0 || !event.isPrimary) return;
@@ -51,7 +51,7 @@ export function BookCrop({ frame, region = frame.crop, dimensions, point, busy, 
       if (changed(next, start.start)) save(next, start.start);
       preview();
     }}
-    onLostPointerCapture={() => { if (drag.current) { drag.current = null; preview(); } }}
+    onLostPointerCapture={() => { if (drag.current) { const original = drag.current.start; drag.current = null; preview(original); } }}
     onKeyDown={(event) => {
       if (busy || drag.current) return;
       const step = event.shiftKey ? .12 : .03;

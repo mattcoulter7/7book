@@ -81,15 +81,16 @@ export async function readBookPhotos(owner: string, project: string, after?: str
   )
   SELECT count(*)::int AS total, count(*) FILTER(WHERE status='ready')::int AS ready,
     count(*) FILTER(WHERE status='processing')::int AS queued, count(*) FILTER(WHERE status='failed')::int AS failed,
-    (SELECT count(*)::int FROM upload_session WHERE project=$1 AND owner=$2 AND state='transferring'
-      AND created_at>now()-($10::bigint * interval '1 millisecond')) AS transferring,
+    (SELECT count(*)::int FROM upload_session u WHERE project=$1 AND owner=$2 AND state='transferring'
+      AND created_at>now()-($10::bigint * interval '1 millisecond') AND ($12::uuid IS NULL OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=u.batch AND b.owner=$2 AND b.book_intent=$12))) AS transferring,
     coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.imported_at DESC,w.id DESC) FROM windowed w),'[]') AS photos
   FROM gallery`,
-  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs, readableEditorialVersions]);
+  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs, readableEditorialVersions, intent ?? null]);
   const { rows: transfers } = await pool.query<BookPhotos["transfers"][number]>(`SELECT s.id,s.name,t.state='failed' AS failed
     FROM upload_session s JOIN processing_task t ON t.kind='complete' AND t.input_key=s.id::text
     WHERE s.project=$1 AND s.owner=$2 AND s.state='transferring' AND s.created_at>now()-interval '7 days'
-    ORDER BY t.state='failed' DESC,s.created_at DESC LIMIT 12`, [project, owner]);
+      AND ($3::uuid IS NULL OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=s.batch AND b.owner=$2 AND b.book_intent=$3))
+    ORDER BY t.state='failed' DESC,s.created_at DESC LIMIT 12`, [project, owner, intent ?? null]);
   const [context, receipts, credits] = await Promise.all([
     import("./context-source").then(({ readContextOverview }) => readContextOverview(owner, project)),
     import("./upload-review").then(({ readProjectUploadReceipts }) => readProjectUploadReceipts(owner, project, intent)),

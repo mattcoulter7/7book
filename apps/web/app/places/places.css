@@ -19,14 +19,50 @@
 .place-directory-scope button[aria-pressed=true] { background:var(--ink); color:var(--cream); }
 .place-directory-cards .personal-place-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:22px; }
 .place-directory-cards .personal-place-card { border:0; border-radius:0; background:transparent; }
+.place-directory-cards .personal-place-card { position:relative;overflow:visible; }
 .place-directory-cards .personal-place-link img,.place-directory-cards .personal-place-empty { aspect-ratio:8/5; border-radius:12px; }
 .place-directory-cards .personal-place-link strong,.place-directory-cards .personal-place-link small { margin-inline:0; }
 .place-directory-cards .personal-place-link strong { font-size:18px; margin-top:6px; }
 .place-directory-cards .personal-place-map { margin-inline:0; min-height:44px; }
+.place-directory-title { display:flex;align-items:center;gap:14px;min-width:0; }
+.place-directory-title h1 { margin:0;overflow-wrap:anywhere; }
+.place-directory-title .back-link { display:inline-flex;align-items:center;gap:5px;font-weight:700;text-decoration:none;white-space:nowrap;min-height:44px; }
+.place-directory-heading > .photo-actions { align-items:center;gap:8px; }
+.place-directory-cards .place-directory-tools > select { min-height:44px;width:auto; }
+.personal-place-card .place-favorite { position:absolute;top:8px;right:8px; }
+.place-favorite { display:inline-grid;place-items:center;width:44px;height:44px;min-width:44px;padding:0;border:1px solid var(--ink);border-radius:12px;background:var(--cream);color:var(--ink);box-shadow:0 2px 0 var(--ink); }
+.place-favorite[aria-pressed=true] { background:var(--butter); }
+.place-preference-notice { display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--mint);border-radius:11px;padding:5px 14px;min-height:44px; }
+.place-preference-notice button { border:0;background:transparent;box-shadow:none;min-height:38px; }
+.save-directory-place { width:min(92%,560px);max-height:90dvh;padding:clamp(15px,3vw,22px);border:2px solid var(--ink);border-radius:20px;background:var(--paper);color:var(--ink);box-shadow:0 5px 0 var(--ink);overflow:auto; }
+.save-directory-place::backdrop { background:#21142c66;backdrop-filter:blur(4px); }
+.save-directory-place > .section-heading { margin:0; }
+.save-directory-place form { display:grid;gap:10px; }
+.place-directory-detail { max-width:970px;margin:0 auto;gap:14px; }
+.place-directory-detail > p { margin:0; }
+.place-detail-heading .place-favorite { flex:none; }
+.place-original-name { color:var(--muted); }
+.place-day-card { background:var(--cream);border:1px solid var(--border);border-radius:16px;padding:clamp(12px,2vw,18px);display:grid;gap:14px;scroll-margin-top:115px; }
+.place-day-card .section-heading { margin:0; }
+.place-day-card h3 { margin:0; }
+.place-day-thumbnails { display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px; }
+.place-day-thumbnails > a { display:block;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--lilac); }
+.place-day-thumbnails :is(img,.personal-place-empty) { width:100%;height:100%;aspect-ratio:1;object-fit:cover;display:grid;place-items:center; }
+.place-day-books { list-style:none;display:grid;gap:10px;padding:0;margin:0; }
+.place-day-books li { display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border); }
+.place-day-books .photo-actions { margin:0;gap:6px; }
+.place-page-link { display:inline-flex;align-items:center;justify-content:center;background:var(--mint);border-radius:10px;min-height:44px;padding:6px 12px;font-weight:700;text-decoration:none;color:var(--ink); }
 .book-visit .personal-place-empty { width:82px; flex:none; border-radius:10px; }
 @media(max-width:760px){
   .place-directory-cards .place-directory-tools { gap:8px; }
   .place-directory-cards .personal-place-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  .place-directory-cards .personal-place-link img,.place-directory-cards .personal-place-empty { aspect-ratio:1.15; }
   .place-directory-cards .place-directory-tools .photo-search { flex-basis:100%; }
   .place-directory-cards .personal-place-link strong { font-size:16px; }
+  .place-directory-title { gap:10px; }
+  .place-directory-heading { align-items:stretch; }
+  .place-directory-heading > .photo-actions { margin:0; }
+  .place-directory-heading .photo-actions > :is(a,button) { flex:1;justify-content:center; }
+  .place-day-thumbnails { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
+@media(max-width:350px){ .place-directory-cards .personal-place-grid { grid-template-columns:minmax(0,1fr); } .place-directory-heading > .photo-actions { flex-wrap:wrap; } }

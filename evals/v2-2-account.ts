@@ -48,6 +48,7 @@ async function main() {
       if (request.method() === "POST" && request.postDataJSON()?.op === "removalImpact") return route.abort("failed");
       return route.continue();
     });
+    await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').click();
     await page.getByRole("button", { name: "Remove from library", exact: true }).click();
     const confirmation = page.getByRole("dialog", { name: "Change selected photos" });
     await confirmation.getByText("Couldn’t check affected books.", { exact: true }).waitFor();
@@ -58,7 +59,7 @@ async function main() {
     await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>(".gallery-action button")].some((button) => button.textContent === "Remove selected photos" && !button.disabled));
     assert.ok(await confirmation.getByText(proof.book.title, { exact: true }).isVisible());
     await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: "Add to book", exact: true }).click();
+    await page.getByRole("button", { name: "Use in book", exact: true }).click();
     const createBook=page.getByRole("button", { name: /^(Make a book with 1 photo|Make a new book)$/ });
     const [creation] = await Promise.all([page.waitForResponse(response=>response.url().endsWith("/api/library")&&response.request().method()==="POST"),
       createBook.click()]);
@@ -90,14 +91,14 @@ async function main() {
     await page.goto("/places");
     await page.getByRole("textbox", { name: "Search your places" }).fill(place.name);
     await page.locator(`a[href*="place=${place.id}"]`).click();
-    await page.getByText("Visits in your books", { exact: true }).waitFor();
+    await page.getByText("Visits and photos", { exact: true }).waitFor();
     const links = page.getByRole("link", { name: /Page \d+ in/ });
     assert.ok(await links.count() >= 2);
     await page.screenshot({ path: `${evidence}/place-visits.png`, fullPage: true });
     await page.locator(`a[href^="/projects/${second}?view=book"]`).first().click();
     await page.locator(`[data-frame-asset="${printed}"][aria-pressed="true"]`).waitFor();
-    await page.goBack(); await page.getByText("Visits in your books").waitFor();
-    await page.getByRole("link", { name: "Your places", exact: false }).last().click();
+    await page.goBack(); await page.getByText("Visits and photos", { exact: true }).waitFor();
+    await page.locator('.place-directory-title').getByRole("link", { name: "Back", exact: true }).click();
     assert.equal(await page.getByRole("textbox", { name: "Search your places" }).inputValue(), place.name);
     const library = await libraryImport(owner);
     const savedPath = `${evidence}/saved-fixture.json`, aliasesPath = `${evidence}/aliases-fixture.json`;
@@ -111,13 +112,17 @@ async function main() {
       { ...saved, path: "Saved.json", fingerprint: contextHash(saved) }, { ...alias, path: "Labels.json", fingerprint: contextHash(alias) },
     ]));
     const savedPlaces = await readPlaceDirectory(owner);
-    assert.ok(savedPlaces.some((item) => item.name === "Saved garden" && item.saved && !item.visits?.length));
-    assert.ok(savedPlaces.some((item) => item.name === "Private label" && item.saved && !item.visits?.length));
+    assert.ok(savedPlaces.some((item) => item.name === "Saved garden" && item.origin === "imported" && !item.saved && !item.visits.length));
+    assert.ok(savedPlaces.some((item) => item.name === "Private label" && item.origin === "imported" && !item.saved && !item.visits.length));
     await page.goto("/places");
     const externalRequests: string[] = [];
     page.on("request", (request) => { if (request.url().startsWith("http") && new URL(request.url()).origin !== origin) externalRequests.push(request.url()); });
     await page.getByRole("textbox", { name: "Search your places" }).fill("Private label");
     await page.getByRole("link", { name: /Private label/ }).click();
+    await page.getByText("No photos or visits yet.", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Save place: Private label" }).click();
+    await page.getByRole("button", { name: "Remove from saved places: Private label" }).waitFor();
+    await page.reload();
     await page.getByText("Saved place · No book visits yet.", { exact: true }).waitFor();
     assert.deepEqual(externalRequests, []);
     await page.goto("/reports?period=all");
@@ -184,6 +189,7 @@ async function main() {
       await page.getByRole("region", { name: "Upload receipt" }).getByText("0 of 2 selected files received.", { exact: true }).waitFor();
       assert.match(await page.getByRole("navigation", { name: "Book workspace" }).locator('[aria-current="page"]').innerText(), /Photos/);
       await page.getByRole("link", { name: "Book", exact: true }).click();
+      await page.getByRole("button",{name:"Downloads",exact:true}).click();
       await page.getByRole("link", { name: "Download PDF", exact: true }).waitFor();
     } finally { await cancelActivity(owner, { project, batch: pendingBatch }); }
     await page.goto(`/projects/${project}`);

@@ -27,6 +27,7 @@ async function main() {
       try {
         const page=await context.newPage();
         await page.goto(`/projects/${fixture.project}?view=memories`);
+        await page.getByRole("button", { name: "Organise", exact: true }).click();
         const card=page.locator("[data-memory-card]").first();
         await card.waitFor();
         await page.evaluate(()=>document.fonts.ready);

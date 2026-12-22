@@ -18,20 +18,30 @@ async function main(){
   });
   const ids=Array.from({length:contextHistoryPageSize+2},()=>randomUUID());
   for(const request of ids)await beginContextReceipt(owner,{request,files:1}); // actual recoverable, unconfirmed imports
+  await pool.query("UPDATE context_import_receipt SET created_at='2025-02-02T02:00:00Z' WHERE owner=$1",[owner]);
   const first=await listContextReceipts(owner,undefined,0,contextHistoryPageSize),older=await listContextReceipts(owner,undefined,contextHistoryPageSize,contextHistoryPageSize);
   assert.equal(first.length,contextHistoryPageSize);assert.equal(older.length,2);assert.deepEqual(new Set([...first,...older].map(item=>item.id)),new Set(ids));
   const browser=await chromium.launch();
   try{
-    const context=await browser.newContext({baseURL:origin,viewport:{width:390,height:844},hasTouch:true});await authenticate(context,token);await context.tracing.start({screenshots:true,snapshots:true,sources:false});
-    const page=await context.newPage();await page.goto("/reports?period=all");
+    for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
+    const evidence=`${folder}/${viewport.width}`;await mkdir(evidence,{recursive:true});
+    const context=await browser.newContext({baseURL:origin,viewport,hasTouch:viewport.width===390});await authenticate(context,token);await context.tracing.start({screenshots:true,snapshots:true,sources:false});
+    const page=await context.newPage();await page.goto("/reports?period=custom&from=2025-02-01&through=2025-02-03&uploads=2&downloads=2");
     const reportPages=page.getByRole("navigation",{name:"Place detail report pages"});await reportPages.getByRole("link",{name:"Older imports"}).click();
-    const link=page.locator(`a[href*="receipt=${older[0].id}"]`);await link.waitFor();await page.screenshot({path:`${folder}/older-reports.png`,fullPage:true});
+    const link=page.locator(`a[href*="receipt=${older[0].id}"]`);await link.waitFor();await page.screenshot({path:`${evidence}/older-reports.png`});await page.screenshot({path:`${evidence}/older-reports-full.png`,fullPage:true});
     await link.click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
-    await page.getByRole("link",{name:"Back to Reports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&url.searchParams.get("period")==="all");await link.waitFor();
+    await page.reload();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
+    await page.getByRole("link",{name:"Back to Reports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&url.searchParams.get("period")==="custom");await link.waitFor();
+    const returned=new URL(page.url()).searchParams;assert.equal(returned.get("from"),"2025-02-01");assert.equal(returned.get("through"),"2025-02-03");assert.equal(returned.get("uploads"),"2");assert.equal(returned.get("downloads"),"2");
+    await reportPages.getByRole("link",{name:"Newer imports"}).click();await page.locator(`a[href*="receipt=${first[0].id}"]`).waitFor();
     await page.goto("/place-details");await page.getByRole("navigation",{name:"Place detail import pages"}).getByRole("link",{name:"Older imports"}).click();
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();
-    await page.screenshot({path:`${folder}/older-management.png`,fullPage:true});
-    await context.tracing.stop({path:`${folder}/trace.zip`});await context.close();
+    await page.screenshot({path:`${evidence}/older-management.png`});await page.screenshot({path:`${evidence}/older-management-full.png`,fullPage:true});
+    await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
+    await page.getByRole("link",{name:"Back to imports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&!url.searchParams.has("receipt"));
+    await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();
+    await context.tracing.stop({path:`${evidence}/trace.zip`});await context.close();
+    }
   }finally{await browser.close();}
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM project WHERE owner=$1",[owner])).rows[0].n,0);
   console.log(JSON.stringify({owner,receipts:ids.length,older:older.length,reportReturn:true,managementHistory:true}));

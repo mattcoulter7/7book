@@ -6,7 +6,7 @@ import {pool} from "@7book/db";
 import {authenticate,origin} from "./wave31-fixture";
 
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v23_e2e");
+  assert.ok(["/seven_v23_e2e","/seven_v2_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use an isolated fixture database");
   const fixture=JSON.parse(await readFile(".local/v23-ingestion-evidence/result.json","utf8"));
   const token=randomUUID(),folder=".local/v23-ui-evidence/report-links";
   await pool.query('INSERT INTO session(id,token,"userId","expiresAt","createdAt","updatedAt") VALUES($1,$2,$3,now()+interval \'2 hours\',now(),now())',[randomUUID(),token,fixture.owner]);

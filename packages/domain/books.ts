@@ -9,25 +9,36 @@ import { transaction, type Tx } from "@7book/db";
 import { layoutBook, resolutionWarnings } from "../../packages/book/layout";
 import { estimateBookPdf, pdfMegabyte } from "../../packages/book/pdf-size";
 import { bookFormats, bookSize, isBookSize, type BookSize } from "../../packages/book/formats";
-import { fontHashes } from "../../packages/book/fonts";
+import { sceneFontHashes } from "../../packages/book/fonts";
 import { mapRegions } from "../../packages/book/map-source";
 import type { AssetGeometry, Story, Scene } from "../../packages/book/types";
-import { bookOccurrences } from "../../packages/book/occurrences";
-import { lockProject, setBookPickTarget, touchBook, refreshPlaceDayPicks } from "./memories";
+import { bookOccurrences, resolveOccurrence } from "../../packages/book/occurrences";
+import { lockProject, planBookPickTarget, applyBookPickTarget, touchBook, refreshPlaceDayPicks } from "./memories";
+import { captureBoardChange, saveBoardChange, type BoardBefore } from "./board-history";
 import { hosted, takeHostedUsage } from "./credits";
 import { memoryEvidence, orderMemories, type MemoryOrder, type MemoryPosition } from "./memory-order";
 import { addBookMapArtwork } from "./book-map-artwork";
 import { audienceCoverPhotos, bookAudienceOptions } from "./book-audience";
-import { effectivePhotoPlacement, placeDayKey, auditPlaceDayMemories } from "./place-day";
+import { effectivePhotoPlacement, placeDayKey, auditPlaceDayMemories, rememberEditorialIntent } from "./place-day";
 import { contextPublicationPending } from "./context-backfill";
-import { lockOwnerContext } from "./context-epoch";
+import { contextEpoch, lockOwnerContext } from "./context-epoch";
+import { editableProjectOwner } from "./sharing";
 
-type Book = { id: string; owner: string; title: string; revision: number; conversion_draft: boolean; map: boolean; include_cover: boolean; include_closing: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
-  photo_fit: "fill" | "fit"; pick_count: number; size: BookSize;
+export const bookSettingsSchema = z.object({ size: z.custom<BookSize>(isBookSize), photo_fit: z.enum(["fill", "fit"]),
+  pick_count: z.number().int().min(1).max(7), map: z.boolean(), include_cover: z.boolean(), include_closing: z.boolean(),
+  page_layout: z.enum(["auto", "single"]), cover_color: z.enum(["paper", "plum", "butter", "coral"]),
+  captions: z.boolean(), paper_style: z.enum(["warm", "tinted"]), audience: z.array(z.string().min(1).max(160)).max(20).optional() });
+export type BookSettings = z.infer<typeof bookSettingsSchema>;
+type Book = Omit<BookSettings, "audience"> & { id: string; owner: string; title: string; revision: number; conversion_draft: boolean; memory_order: MemoryOrder; pdf_limit_mb: number | null;
   cover_asset: string | null; cover_focal_x: number; cover_focal_y: number; audience: string[] };
 type Selection = AssetGeometry & { memory: string; score: number | null; embedding: boolean; ratingKind: string | null; uncertainty: string | null; pinned: boolean };
 const focal = z.number().min(0).max(1);
+const sha = z.string().regex(/^[a-f0-9]{64}$/u);
+export const bookSettingsPreviewSchema = z.object({ revision, settings: bookSettingsSchema, asset: id.optional(), page: z.number().int().positive().optional(),
+  side: z.enum(["left", "right"]).optional(), role: z.enum(["cover", "interior"]).optional() });
 export const bookAction = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("settingsApply"), revision, request: id, settings: bookSettingsSchema, proposalHash: sha }),
+  z.object({ op: z.literal("settingsUndo"), revision, change: id }),
   z.object({ op: z.literal("size"), revision, size: z.custom<BookSize>(isBookSize) }),
   z.object({ op: z.literal("pdfLimit"), revision, megabytes: z.number().int().min(1).max(10000).nullable() }),
   z.object({ op: z.literal("photo_fit"), revision, fit: z.enum(["fill", "fit"]) }),
@@ -52,8 +63,13 @@ export function suggestCover<T extends AssetGeometry & { score: number | null; r
   return rated[0] ?? photos.find((photo) => photo.id === heroes.find(Boolean)) ?? photos[0];
 }
 
-async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null) {
-  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,conversion_draft,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb
+function currentBookSettings(book: Book): BookSettings {
+  const { size, photo_fit, pick_count, map, include_cover, include_closing, page_layout, cover_color, captions, paper_style, audience } = book;
+  return { size, photo_fit, pick_count, map, include_cover, include_closing, page_layout, cover_color, captions, paper_style, audience };
+}
+
+async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" | "edit" | null = null, includeSequence = true) {
+  const { rows: [book] } = await tx.query<Book>(`SELECT id,owner,title,revision,conversion_draft,map,include_cover,include_closing,cover_asset,cover_focal_x,cover_focal_y,memory_order,photo_fit,pick_count,size,audience,pdf_limit_mb,page_layout,cover_color,captions,paper_style
     FROM project p WHERE id=$1 AND NOT historical_archive AND NOT conversion_draft AND ($3::text IS NULL AND owner=$2 OR $3 IS NOT NULL AND NOT p.library_import AND NOT p.conversion_draft AND p.archived_at IS NULL
       AND EXISTS(SELECT 1 FROM project_share s WHERE s.project=p.id AND s.viewer=$2 AND ($3='view' OR s.role='edit'))
       AND EXISTS(SELECT 1 FROM app_profile a WHERE a.id=p.owner AND a.enabled))`, [project, viewer, shared]);
@@ -67,21 +83,7 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
     FROM memory m LEFT JOIN place canonical ON canonical.id=m.place_id WHERE m.project=$1
     AND EXISTS (SELECT 1 FROM visible_memory_asset ma WHERE ma.memory=m.id)`, [project]);
   const ordered = orderMemories(memories, await memoryEvidence(tx, project), book.memory_order);
-  const { rows: selected } = await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,s.memory,s.pinned,
-    CASE WHEN a.note_printable THEN a.context_note END AS note,
-    ma.focal_x AS "focalX",ma.focal_y AS "focalY",(aa.result->>'score')::int AS score,
-    aa.kind AS "ratingKind",aa.result->>'uncertainty' AS uncertainty,
-    EXISTS (SELECT 1 FROM asset_embedding ae WHERE ae.asset=a.id AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum AND ae.space=$6) AS embedding
-    FROM selection_item s JOIN memory m ON m.id=s.memory AND m.project=$1 AND m.included AND m.selection_accepted
-    JOIN memory_asset ma ON ma.memory=s.memory AND ma.asset=s.asset AND NOT ma.excluded
-    JOIN project_asset pa ON pa.project=m.project AND pa.asset=s.asset AND pa.included
-    JOIN asset a ON a.id=s.asset AND a.owner=$2 AND a.state='ready' AND a.deleted_at IS NULL
-    LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
-    LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
-      AND ((r.kind=$3 AND r.version=ANY($9::text[])) OR (r.kind=$7 AND r.version=$8))
-      ORDER BY (r.version=$4) DESC,(r.kind=$3) DESC,array_position($9::text[],r.version),r.created_at DESC LIMIT 1) aa ON true
-    ORDER BY s.memory,s.position`, [project, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
-      embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions]);
+  const selected = await selectionGeometry(tx, book);
   const grouped = Map.groupBy(selected, (photo) => photo.memory);
   const published = ordered.filter(({ memory }) => memory.included);
   const stories = published.map(({ memory, day, end, location, place, places, destinations, googlePlaceId }) => ({
@@ -112,25 +114,132 @@ async function loadBook(tx: Tx, viewer: string, project: string, shared: "view" 
   const memoryRevisions = Object.fromEntries(published.map(({ memory }) => [memory.id, memory.revision]));
   const visits = ordered.map(({ memory, day, location }) => ({ id: memory.id, placeId: memory.place_id ?? null,
     title: location || rememberedName(memory.title) || day || "Undated memory", day, included: memory.included, photoCount:memory.photo_count }));
-  return { book, stories, photos, cover, coverPhotos, memoryRevisions, visits, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
+  const { rows: sequence } = shared === "view" || !includeSequence ? { rows: [] as { asset: string; memory: string }[] } : await tx.query<{ asset: string; memory: string }>(`SELECT ma.asset,ma.memory
+    FROM visible_memory_asset ma JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset
+    JOIN asset a ON a.id=ma.asset AND a.owner=$2 AND NOT a.original_missing
+    WHERE ma.project=$1 ORDER BY ma.memory,pa.board_position NULLS LAST,pa.imported_at,ma.asset`, [project, book.owner]);
+  const byVisit = Map.groupBy(sequence, item => item.memory);
+  const photoSequence = ordered.flatMap(({ memory }) => byVisit.get(memory.id) ?? []);
+  return { book, stories, photos, cover, coverPhotos, memoryRevisions, visits, photoSequence, invalidCover: Boolean(book.include_cover && book.cover_asset && !override) };
+}
+
+async function selectionGeometry(tx: Tx, book: Book, alternatives = false) {
+  return (await tx.query<Selection>(`SELECT a.id,a.width,a.height,a.name AS alt,m.id AS memory,coalesce(s.pinned,false) AS pinned,
+    CASE WHEN a.note_printable THEN a.context_note END AS note,
+    ma.focal_x AS "focalX",ma.focal_y AS "focalY",ma.crop_zoom AS "cropZoom",(aa.result->>'score')::int AS score,
+    aa.kind AS "ratingKind",aa.result->>'uncertainty' AS uncertainty,
+    EXISTS (SELECT 1 FROM asset_embedding ae WHERE ae.asset=a.id AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum AND ae.space=$6) AS embedding
+    FROM memory m JOIN memory_asset ma ON ma.memory=m.id AND NOT ma.excluded
+    JOIN project_asset pa ON pa.project=m.project AND pa.asset=ma.asset AND pa.included
+    JOIN asset a ON a.id=ma.asset AND a.owner=$2 AND a.state='ready' AND a.deleted_at IS NULL
+    LEFT JOIN selection_item s ON s.memory=m.id AND s.asset=a.id
+    LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
+    LEFT JOIN LATERAL (SELECT result,kind FROM asset_analysis r WHERE r.asset=a.id AND r.input_checksum=d.checksum
+      AND ((r.kind=$3 AND r.version=ANY($9::text[])) OR (r.kind=$7 AND r.version=$8))
+      ORDER BY (r.version=$4) DESC,(r.kind=$3) DESC,array_position($9::text[],r.version),r.created_at DESC LIMIT 1) aa ON true
+    WHERE m.project=$1 AND m.included AND ($10 OR (m.selection_accepted AND s.asset IS NOT NULL))
+    ORDER BY m.id,s.position NULLS LAST,a.id`, [book.id, book.owner, rubric, editorialVersion, lock.preprocessingVersion,
+      embeddingSpace, legacyRubric, legacyEditorialVersion, readableEditorialVersions, alternatives])).rows;
 }
 
 async function sceneForBook({ book, stories, cover }: NonNullable<Awaited<ReturnType<typeof loadBook>>>, strict: boolean) {
   return layoutBook(book.title, book.revision, stories, book.map, strict, cover, book.map ? await mapRegions() : undefined,
-    { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit, size: book.size });
+    { cover: book.include_cover, closing: book.include_closing, photoFit: book.photo_fit, size: book.size,
+      pageLayout: book.page_layout, paperStyle: book.paper_style, coverColor: book.cover_color, captions: book.captions });
+}
+
+type LoadedBook = NonNullable<Awaited<ReturnType<typeof loadBook>>>;
+
+async function planBookSettings(tx: Tx, actor: string, data: LoadedBook, proposed: BookSettings) {
+  if (actor !== data.book.owner && proposed.audience !== undefined) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+  const audience = proposed.audience === undefined ? data.book.audience : [...new Set(proposed.audience)];
+  if (proposed.audience !== undefined) {
+    const previous = new Set(data.book.audience);
+    const options = new Set((await bookAudienceOptions(tx, data.book.owner, data.book.id)).map(({ key }) => key));
+    if (audience.some(key => !previous.has(key) && !options.has(key))) throw new BookError("AUDIENCE_CHANGED", "Someone in this list is no longer available.", 409);
+  }
+  const settings = { ...proposed, audience };
+  const book = { ...data.book, ...settings };
+  const target: Awaited<ReturnType<typeof planBookPickTarget>> = book.pick_count === data.book.pick_count ? { changes: [], conflicts: [] }
+    : await planBookPickTarget(tx, book.id, book.pick_count, book.cover_asset);
+  const byMemory = new Map(target.changes.map(change => [change.memory.id, change]));
+  const geometry = target.changes.some(change => change.selectionChanged) ? await selectionGeometry(tx, book, true) : [];
+  const alternatives = Map.groupBy(geometry, photo => photo.memory);
+  const stories = data.stories.map(story => {
+    const change = byMemory.get(story.id);
+    if (!change?.selectionChanged) return { ...story, photoFit: book.photo_fit };
+    const available = new Map((alternatives.get(story.id) ?? []).map(photo => [photo.id, photo]));
+    const photos = change.picks.flatMap(pick => {
+      const photo = available.get(pick.asset);
+      return photo ? [{ ...photo, pinned: pick.pinned }] : [];
+    });
+    if (photos.length !== change.picks.length) target.conflicts.push(`“${story.title}” has a photo that is no longer available.`);
+    return { ...story, photos, hero: change.hero, photoFit: book.photo_fit };
+  });
+  const photos = stories.flatMap(story => story.photos);
+  const coverPhotos = audience.length ? await audienceCoverPhotos(tx, book.owner, book.id, audience) : [...photos].sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  const override = coverPhotos.find(photo => photo.id === book.cover_asset);
+  const invalidCover = Boolean(book.include_cover && book.cover_asset && !override);
+  if (invalidCover && !data.invalidCover) target.conflicts.push("This change would remove your saved cover photo. Choose another cover first.");
+  const cover = book.include_cover ? override ? { ...override, focalX: book.cover_focal_x, focalY: book.cover_focal_y }
+    : suggestCover(coverPhotos, stories.map(story => story.hero), book.size) : undefined;
+  const planned = { ...data, book, stories, photos, coverPhotos, cover, invalidCover };
+  const preflight = await checkBook(tx, planned);
+  try { await sceneForBook(planned, true); }
+  catch (error) {
+    if (!(error instanceof BookError)) throw error;
+    target.conflicts.push(error.message);
+  }
+  const proposalHash = createHash("sha256").update(JSON.stringify({ project: book.id, actor, revision: book.revision,
+    epoch: await contextEpoch(tx, book.owner), settings, memoryRevisions: data.memoryRevisions,
+    picked: target.changes.map(change => [change.memory.id, change.memory.revision, change.count, change.picks, change.hero]),
+    scene: printScene(preflight.scene), conflicts: target.conflicts })).digest("hex");
+  const before = new Set(data.photos.map(photo => photo.id));
+  const after = new Set(photos.map(photo => photo.id));
+  return { planned, settings, target, preflight, proposalHash,
+    removedPhotos: [...before].filter(asset => !after.has(asset)).length,
+    addedPhotos: [...after].filter(asset => !before.has(asset)).length };
+}
+
+/** All staged choices use the same real, read-only composition. The actor and
+ * actual inputs are bound to the proposal hash, including consent revisions. */
+export async function readBookSettingsPreview(actor: string, project: string, input: z.infer<typeof bookSettingsPreviewSchema>) {
+  return transaction(async tx => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const data = await loadBook(tx, actor, project) ?? (await editableProjectOwner(tx, actor, project) ? await loadBook(tx, actor, project, "edit") : null);
+    if (!data || !(await tx.query("SELECT 1 FROM project WHERE id=$1 AND archived_at IS NULL AND NOT library_import", [project])).rowCount)
+      throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+    if (data.book.revision !== input.revision) throw new BookError("PREVIEW_CHANGED", "This book changed. Refresh the preview.", 409);
+    const proposal = await planBookSettings(tx, actor, data, bookSettingsSchema.parse(input.settings));
+    const { scene, issues, warnings, blocked } = proposal.preflight;
+    const selected = input.asset ? resolveOccurrence(bookOccurrences(scene), { asset: input.asset, page: input.page, side: input.side, role: input.role }) : undefined;
+    const previous = input.asset ? resolveOccurrence(bookOccurrences(await sceneForBook(data, false)), { asset: input.asset, page: input.page, side: input.side, role: input.role }) : undefined;
+    const page = scene.pages.find(page => page.number === selected?.page) ?? scene.pages.find(page => page.memory && page.memory === previous?.memory)
+      ?? scene.pages.find(page => page.memory && page.frames.length) ?? scene.pages[0];
+    const spread = page ? scene.pages.filter(item => item.number === page.number || (page.side === "left" && item.side === "right" && item.number === page.number + 1)
+      || (page.side === "right" && item.side === "left" && item.number === page.number - 1)) : [];
+    const settings: BookSettings = { ...proposal.settings };
+    if (actor !== data.book.owner) delete settings.audience;
+    return { revision: data.book.revision, proposalHash: proposal.proposalHash, settings, width: scene.width, height: scene.height, page, spread,
+      pages: scene.pages.length, insidePages: scene.pages.length - Number(proposal.settings.include_cover), collages: scene.pages.filter(page => page.memory && page.frames.length > 1).length,
+      selected, removedPhotos: proposal.removedPhotos, addedPhotos: proposal.addedPhotos,
+      issues: [...new Set([...proposal.target.conflicts, ...issues])], warnings, blocked: blocked || Boolean(proposal.target.conflicts.length) };
+  });
 }
 
 /** Read-only, revision-bound size preview using the same print layout as the saved book. */
 export async function readBookSizePreview(viewer:string,project:string,size:BookSize,expectedRevision:number,asset?:string,editor=false){
   return transaction(async tx=>{
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    if (editor && !await editableProjectOwner(tx, viewer, project)) throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
     const data=await loadBook(tx,viewer,project,editor?"edit":null);
     if(!data||data.book.conversion_draft)throw new BookError("BOOK_NOT_FOUND","Book not found.",404);
     if(data.book.revision!==expectedRevision)throw new BookError("PREVIEW_CHANGED","The book changed. Open the current size preview.",409);
-    const cover=data.book.cover_asset&&!data.invalidCover?data.cover:data.book.include_cover?suggestCover(data.coverPhotos,data.stories.map(story=>story.hero),size):undefined;
-    const scene=await sceneForBook({...data,book:{...data.book,size},cover},false);
+    const settings = { ...currentBookSettings(data.book), size };
+    if (editor) delete settings.audience;
+    const { preflight: { scene } } = await planBookSettings(tx, viewer, data, settings);
     const page=scene.pages.find(page=>page.memory&&page.frames.some(frame=>frame.asset===asset))??scene.pages.find(page=>page.memory&&page.frames.length)??scene.pages[0];
-    return {revision:data.book.revision,size,width:scene.width,height:scene.height,page,pages:scene.pages.length,collages:scene.pages.filter(page=>page.frames.length>1).length};
+    return {revision:data.book.revision,size,width:scene.width,height:scene.height,page,pages:scene.pages.length,collages:scene.pages.filter(page=>page.memory&&page.frames.length>1).length};
   });
 }
 
@@ -150,13 +259,26 @@ export async function requireFrameOccurrence(tx: Tx, owner: string, project: str
   const data = await loadBook(tx, owner, project);
   const scene = data && await sceneForBook(data, false);
   const sheet = scene?.pages.find((item) => item.number === page && item.memory === memory);
-  if (!sheet?.frames.some((frame) => frame.asset === asset) || other && !sheet.frames.some((frame) => frame.asset === other))
+  const frame = sheet?.frames.find((item) => item.asset === asset);
+  if (!frame || other && !sheet?.frames.some((item) => item.asset === other))
     throw new BookError("PREVIEW_CHANGED", "These photos moved to different pages. Open the current preview.", 409);
+  return frame;
+}
+
+/** Editing metadata is not printed. Keep an untouched older proof's identity
+ * stable across the introduction of editable crop transforms. The actual pixel
+ * region and PPI remain in the scene, including all applied zoom changes. */
+function printScene(scene: Scene): Scene {
+  return { ...scene, pages: scene.pages.map(page => ({ ...page, frames: page.frames.map(({ cropIntent: _intent, ...frame }) => frame) })) };
+}
+
+function sceneHash(scene: Scene) {
+  return createHash("sha256").update(JSON.stringify(printScene(scene))).digest("hex");
 }
 
 export type ExportRecord = { id: string; state: string; issue: string | null; created_at: Date; expires_at: Date; pdfBytes: number | null; pdfLimitMb: number | null;
   pages: number | null; size: BookSize | null; pageImages: boolean | null; previewHash: string | null; revision: number };
-export async function readSharedBook(viewer: string, project: string) {
+export async function readSharedBook(viewer: string, project: string, includeMapArtwork = true) {
   const result = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const {rows:[historical]}=await tx.query<{title:string;revision:number;size:BookSize;prior_scene:Scene|null}>(`SELECT p.title,p.revision,p.size,h.prior_scene
@@ -179,7 +301,21 @@ export async function readSharedBook(viewer: string, project: string) {
     const printed = new Set(scene.pages.filter((page) => page.memory && page.frames.length).map((page) => page.memory));
     return { scene, visits: data.visits.filter((visit) => printed.has(visit.id)), migrationReviewRequired:false };
   });
-  return result && !result.migrationReviewRequired ? { ...result, scene: await addBookMapArtwork(project, result.scene) } : result;
+  return result && !result.migrationReviewRequired && includeMapArtwork ? { ...result, scene: await addBookMapArtwork(project, result.scene) } : result;
+}
+
+/** Full print dimensions and page count for the shelf, without refreshing picks or map artwork. */
+export async function readBookShelfCard(owner: string, project: string) {
+  return transaction(async tx => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const data = await loadBook(tx, owner, project, null, false);
+    if (!data) return null;
+    const scene = await sceneForBook(data, false);
+    const available = await tx.query("SELECT 1 FROM export_job WHERE owner=$1 AND project=$2 AND state='done' AND expires_at>now() LIMIT 1", [owner, project]);
+    const page = scene.pages.find(page => page.label === "Title") ?? scene.pages.find(page => page.memory && page.frames.length);
+    return { cover: page && { page, dimensions: { width: scene.width, height: scene.height } }, pages: scene.pages.length,
+      size: data.book.size, places: [...new Set(data.visits.map(visit => visit.title))], hasDownloads: Boolean(available.rowCount) };
+  });
 }
 
 export async function readBook(owner: string, project: string, coverOnly = false, editor = false) {
@@ -201,7 +337,7 @@ export async function readBook(owner: string, project: string, coverOnly = false
   });
   const result = await transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const data = await loadBook(tx, owner, project, editor ? "edit" : null);
+    const data = await loadBook(tx, owner, project, editor ? "edit" : null, !coverOnly);
     if (!data) return null;
     if (editor) return { ...data, book: { ...data.book, audience: [] },
       scene: await sceneForBook(data, false), issues: [], warnings: [], manual: false, blocked: false, exports: [], previewHash: undefined };
@@ -222,7 +358,7 @@ export async function readBook(owner: string, project: string, coverOnly = false
   const scene = await addBookMapArtwork(project, result.scene, !result.book.conversion_draft);
   if (scene === result.scene) return result;
   return { ...result, scene, pdfEstimate: estimateBookPdf(scene),
-    previewHash: result.previewHash ? createHash("sha256").update(JSON.stringify(scene)).digest("hex") : undefined };
+    previewHash: result.previewHash ? sceneHash(scene) : undefined };
 }
 
 export async function readReviewWarnings(owner: string, project: string) {
@@ -301,15 +437,107 @@ async function checkBook(tx: Tx, data: NonNullable<Awaited<ReturnType<typeof loa
       coverageBlocked = true;
     }
   }
-  return { scene, previewHash: createHash("sha256").update(JSON.stringify(scene)).digest("hex"), issues, warnings: resolutionWarnings(scene),
+  return { scene, previewHash: sceneHash(scene), issues, warnings: resolutionWarnings(scene),
     omissions: pending.unresolved, blocked: scene.pages.length === 0 || coverageBlocked,
     manual: photos.some((photo) => !photo.embedding || photo.score === null) };
 }
 
-export async function editBook(owner: string, project: string, data: z.infer<typeof bookAction>) {
+type BookSettingsReceipt = { revision: number; change: string | null; proposalHash?: string };
+
+async function writeBookSettings(tx: Tx, project: string, settings: BookSettings) {
+  const { rowCount } = await tx.query(`UPDATE project SET size=$2,photo_fit=$3,pick_count=$4,map=$5,include_cover=$6,include_closing=$7,
+    page_layout=$8,cover_color=$9,captions=$10,paper_style=$11,audience=coalesce($12::text[],audience)
+    WHERE id=$1 AND NOT library_import`, [project, settings.size, settings.photo_fit, settings.pick_count, settings.map, settings.include_cover,
+    settings.include_closing, settings.page_layout, settings.cover_color, settings.captions, settings.paper_style, settings.audience ?? null]);
+  if (!rowCount) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
+}
+
+async function publishBookSettings(tx: Tx, actor: string, data: LoadedBook, settings: BookSettings, expected?: string): Promise<BookSettingsReceipt> {
+  const proposal = await planBookSettings(tx, actor, data, settings);
+  if (expected && expected !== proposal.proposalHash) throw new BookError("PREVIEW_CHANGED", "This book changed. Refresh the preview.", 409);
+  if (proposal.target.conflicts.length || expected && proposal.preflight.blocked)
+    throw new BookError("SETTINGS_CONFLICT", proposal.target.conflicts[0] ?? proposal.preflight.issues[0] ?? "The preview is not ready.", 409);
+  const previous = currentBookSettings(data.book);
+  if (JSON.stringify(previous) === JSON.stringify(proposal.settings) && !proposal.target.changes.length)
+    return { revision: data.book.revision, change: null, proposalHash: proposal.proposalHash };
+  const project = data.book.id;
+  const before = await captureBoardChange(tx, project, proposal.target.changes.map(change => change.memory.id), []);
+  before.bookSettings = previous;
+  await writeBookSettings(tx, project, proposal.settings);
+  await applyBookPickTarget(tx, project, proposal.target.changes);
+  const saved = (await loadBook(tx, data.book.owner, project))!;
+  const scene = await sceneForBook(saved, false);
+  if (sceneHash(scene) !== sceneHash(proposal.preflight.scene))
+    throw new BookError("PREVIEW_CHANGED", "The saved pages changed. Refresh the preview and try again.", 409);
+  await touchBook(tx, project);
+  const change = randomUUID();
+  const receipt = { revision: data.book.revision + 1, change, proposalHash: proposal.proposalHash };
+  await saveBoardChange(tx, actor, project, before, { ...receipt, memory: null, message: "Book settings updated." });
+  return receipt;
+}
+
+async function undoBookSettings(tx: Tx, actor: string, project: string, current: { revision: number; owner: string }, change: string): Promise<BookSettingsReceipt> {
+  const { rows: [record] } = await tx.query<{ before_state: BoardBefore }>(`SELECT before_state FROM board_change WHERE id=$1 AND project=$2 AND owner=$3
+    AND NOT undone AND after_revision=$4 AND before_state ? 'bookSettings' FOR UPDATE`, [change, project, actor, current.revision]);
+  if (!record?.before_state.bookSettings || await contextPublicationPending(tx, current.owner, project))
+    throw new BookError("UNDO_STALE", "This book changed. The earlier settings cannot be restored safely.", 409);
+  const before = record.before_state;
+  const memories = before.memories.map(memory => memory.id);
+  const { rows: [valid] } = await tx.query<{ safe: boolean }>(`SELECT NOT EXISTS(
+    (SELECT memory,asset FROM memory_asset WHERE project=$1 AND memory=ANY($2::uuid[]) EXCEPT SELECT memory,asset FROM jsonb_populate_recordset(NULL::memory_asset,$3::jsonb))
+    UNION ALL (SELECT memory,asset FROM jsonb_populate_recordset(NULL::memory_asset,$3::jsonb) EXCEPT SELECT memory,asset FROM memory_asset WHERE project=$1 AND memory=ANY($2::uuid[]))
+  ) AND NOT EXISTS (SELECT 1 FROM jsonb_populate_recordset(NULL::selection_item,$4::jsonb) saved
+    WHERE NOT EXISTS (SELECT 1 FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner AND a.state='ready' AND a.deleted_at IS NULL AND NOT a.original_missing
+      WHERE pa.project=$1 AND pa.asset=saved.asset AND pa.included)) AS safe`, [project, memories, JSON.stringify(before.items), JSON.stringify(before.picks)]);
+  if (!valid.safe) throw new BookError("UNDO_STALE", "Some photos in this book changed. The earlier settings cannot be restored safely.", 409);
+  await writeBookSettings(tx, project, bookSettingsSchema.parse(before.bookSettings));
+  if (memories.length) {
+    await tx.query("UPDATE memory SET hero=NULL WHERE project=$1 AND id=ANY($2::uuid[])", [project, memories]);
+    await tx.query("DELETE FROM selection_item WHERE memory=ANY($1::uuid[])", [memories]);
+    await tx.query(`UPDATE memory_asset ma SET stack=old.stack FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb) old
+      WHERE ma.project=$1 AND ma.memory=old.memory AND ma.asset=old.asset`, [project, JSON.stringify(before.items)]);
+    await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(before.picks)]);
+    for (const memory of before.memories) {
+      await tx.query(`UPDATE memory SET hero=$2,selection_accepted=$3,automatic_picks=$4,protected=$5,frame_order=$6,pick_count=$7,
+        refresh_picks_at=$8,revision=revision+1,stack_revision=stack_revision+1,selection_revision=selection_revision+1 WHERE project=$9 AND id=$1`,
+      [memory.id, memory.hero, memory.selection_accepted, memory.automatic_picks, memory.protected, memory.frame_order ?? [], memory.pick_count, memory.refresh_picks_at ?? null, project]);
+    }
+    await tx.query(`INSERT INTO selection_history(memory,revision,membership_revision,stack_revision,snapshot)
+      SELECT m.id,m.selection_revision,m.membership_revision,m.stack_revision,jsonb_build_object('picks',coalesce((SELECT jsonb_agg(jsonb_build_object('asset',s.asset,'pinned',s.pinned) ORDER BY s.position) FROM selection_item s WHERE s.memory=m.id),'[]'::jsonb),'hero',m.hero,'source','book settings undo','rubric',$3::text)
+      FROM memory m WHERE m.project=$1 AND m.id=ANY($2::uuid[])`, [project, memories, editorialVersion]);
+    await rememberEditorialIntent(tx, project, memories);
+  }
+  await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [change]);
+  await touchBook(tx, project);
+  return { revision: current.revision + 1, change: null };
+}
+
+type BookEdit = z.infer<typeof bookAction>;
+export function editBook(owner: string, project: string, data: Extract<BookEdit, { op: "settingsApply" | "settingsUndo" }>): Promise<BookSettingsReceipt>;
+export function editBook(owner: string, project: string, data: Extract<BookEdit, { op: "export" }>): Promise<string>;
+export function editBook(owner: string, project: string, data: BookEdit): Promise<string | BookSettingsReceipt | undefined>;
+export async function editBook(owner: string, project: string, data: BookEdit) {
   return transaction(async (tx) => {
     if (data.op === "export") await lockOwnerContext(tx,owner);
+    else if (["settingsApply", "settingsUndo", "size", "photo_fit", "pick_count", "map", "include_cover", "include_closing", "audience"].includes(data.op))
+      await lockOwnerContext(tx, await editableProjectOwner(tx, owner, project) ?? owner);
     const current = await lockProject(tx, owner, project, data.op !== "export" && data.op !== "retryExport");
+    if (data.op === "settingsApply") {
+      const scope = `book:settings:${project}`;
+      const { rows: [previous] } = await tx.query<{ result: BookSettingsReceipt & { requested: BookSettings } }>(
+        "SELECT result FROM idempotency WHERE owner=$1 AND scope=$2 AND key=$3", [owner, scope, data.request]);
+      if (previous) {
+        if (previous.result.proposalHash !== data.proposalHash || JSON.stringify(bookSettingsSchema.parse(previous.result.requested)) !== JSON.stringify(bookSettingsSchema.parse(data.settings)))
+          throw new BookError("PREVIEW_CHANGED", "This request belongs to an earlier proposal.", 409);
+        const { requested: _settings, ...receipt } = previous.result;
+        return receipt;
+      }
+      if (current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "The book changed. Refresh the preview.", 409);
+      const content = (await loadBook(tx, current.owner, project))!;
+      const receipt = await publishBookSettings(tx, owner, content, bookSettingsSchema.parse(data.settings), data.proposalHash);
+      await tx.query("INSERT INTO idempotency(owner,scope,key,result) VALUES($1,$2,$3,$4)", [owner, scope, data.request, { ...receipt, requested: data.settings }]);
+      return receipt;
+    }
     if (data.op === "export") {
       const scope = `book:export:${project}`;
       const { rows: [alias] } = await tx.query<{ result: { job: string; revision: number; previewHash: string } }>(
@@ -330,9 +558,17 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       }
     }
     if ("revision" in data && current.revision !== data.revision) throw new BookError("REVISION_CONFLICT", "The book changed. Reload the preview and try again.", 409);
-    if (data.op === "size") {
-      await tx.query("UPDATE project SET size=$2 WHERE id=$1", [project, data.size]);
-      await touchBook(tx, project);
+    if (data.op === "settingsUndo") return undoBookSettings(tx, owner, project, current, data.change);
+    if (data.op === "size" || data.op === "photo_fit" || data.op === "pick_count" || data.op === "map" || data.op === "include_cover" || data.op === "include_closing" || data.op === "audience") {
+      const content = (await loadBook(tx, current.owner, project))!;
+      const settings = currentBookSettings(content.book);
+      if (current.owner !== owner) delete settings.audience;
+      if (data.op === "size") settings.size = data.size;
+      else if (data.op === "photo_fit") settings.photo_fit = data.fit;
+      else if (data.op === "pick_count") settings.pick_count = data.count;
+      else if (data.op === "audience") settings.audience = data.audience;
+      else settings[data.op] = data.enabled;
+      await publishBookSettings(tx, owner, content, settings);
       return;
     }
     if (data.op === "pdfLimit") {
@@ -341,39 +577,11 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
       await touchBook(tx, project);
       return;
     }
-    if (data.op === "photo_fit") {
-      await tx.query("UPDATE project SET photo_fit=$2 WHERE id=$1", [project, data.fit]);
-      await touchBook(tx, project);
-      return;
-    }
-    if (data.op === "pick_count") {
-      await setBookPickTarget(tx, project, data.count);
-      await touchBook(tx, project);
-      return;
-    }
-    if (data.op === "map" || data.op === "include_cover" || data.op === "include_closing") {
-      await tx.query(`UPDATE project SET ${data.op}=$2 WHERE id=$1`, [project, data.enabled]);
-      await touchBook(tx, project);
-      return;
-    }
     if (data.op === "retryExport") {
       if (hosted) await takeHostedUsage(tx, owner, "export", 20);
       const { rowCount } = await tx.query(`UPDATE export_job SET state='pending',issue=NULL,attempt=0,lease_until=NULL WHERE id=$1 AND owner=$2 AND project=$3
         AND state='failed' AND expires_at>now() AND coalesce(issue,'') NOT LIKE '%size limit%'`, [data.job, owner, project]);
       if (!rowCount) throw new BookError("EXPORT_UNAVAILABLE", "This export cannot be retried.", 409);
-      return;
-    }
-    if (data.op === "audience") {
-      if (current.owner !== owner) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-      const audience = [...new Set(data.audience)];
-      const options = new Set((await bookAudienceOptions(tx, owner, project)).map(({ key }) => key));
-      const { rows: [previous] } = await tx.query<Pick<Book, "audience">>("SELECT audience FROM project WHERE id=$1 AND NOT library_import", [project]);
-      if (!previous) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-      if (audience.some((key) => !options.has(key) && !previous.audience.includes(key))) {
-        throw new BookError("AUDIENCE_CHANGED", "Someone in this list is no longer available.", 409);
-      }
-      await tx.query("UPDATE project SET audience=$2 WHERE id=$1", [project, audience]);
-      await touchBook(tx, project);
       return;
     }
     const content = (await loadBook(tx, current.owner, project))!;
@@ -398,7 +606,7 @@ export async function editBook(owner: string, project: string, data: z.infer<typ
     const { rows: transforms } = await tx.query<{ id: string; visual_transform: PhotoTransform }>(
       "SELECT id,visual_transform FROM asset WHERE id=ANY($1::uuid[]) AND owner=$2 AND visual_transform IS NOT NULL",
       [sceneAssets, owner]);
-    const frozen = { ...scene, fontHashes, preprocessVersion: lock.preprocessingVersion, pdfLimitMb: content.book.pdf_limit_mb,
+    const frozen = { ...printScene(scene), fontHashes: sceneFontHashes(scene), preprocessVersion: lock.preprocessingVersion, pdfLimitMb: content.book.pdf_limit_mb,
       pdfLimitBytes: content.book.pdf_limit_mb ? content.book.pdf_limit_mb * pdfMegabyte : null,
       photoTransforms: Object.fromEntries(transforms.map(({ id, visual_transform }) => [id, visual_transform])) };
     const hash = createHash("sha256").update(JSON.stringify(frozen)).digest("hex");

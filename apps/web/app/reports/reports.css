@@ -47,3 +47,17 @@
   .report-cards > :is(.report-upload-card,.report-processing-card) { grid-column: 1; }
   .report-balance { padding: 20px; }
 }
+
+
+.upload-receipt-dialog { width:min(560px,90vw); }
+.upload-receipt-dialog .receipt-identity { display:flex; align-items:center; gap:14px; margin:0 0 18px; }
+.upload-receipt-dialog .receipt-identity img { width:84px;height:84px;object-fit:cover;border-radius:12px; }
+.upload-receipt-dialog .receipt-identity :is(strong,time) { display:block; }
+.upload-receipt-dialog .receipt-identity time { color:var(--muted);font-size:14px; }
+.upload-receipt-dialog .receipt-totals { background:var(--cream);border:1px solid var(--border);border-radius:12px;padding:12px;margin:0 0 16px; }
+.upload-receipt-dialog .receipt-totals > div { display:flex;justify-content:space-between;align-items:flex-start;gap:12px; }
+.upload-receipt-dialog .receipt-totals > div+div { border-top:1px solid var(--border);padding-top:8px;margin-top:8px; }
+.upload-receipt-dialog .receipt-totals dd { margin:0;font-weight:700;text-align:right; }
+.upload-receipt-dialog > .button { width:100%;justify-content:center;margin-block:6px; }
+.upload-receipt-dialog > details { margin-block:12px; }
+.receipt-books { display:grid;gap:8px; }

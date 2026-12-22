@@ -15,8 +15,10 @@ import { trashLibraryPhotos } from "./asset-lifecycle";
 import { reassessPhotos } from "./photo-analysis";
 import { applyPlacement, placementAction } from "./photo-placement";
 import { createBookFromPhotos } from "./projects";
+import { editPhotoOmission } from "./photo-omission";
+import { requirePhotoUploadScope } from "./upload-receipt";
 
-export const gallerySnapshotInput = z.object({ project: id.optional(), reuse: z.boolean().optional(), place: z.string().max(64).optional(),
+export const gallerySnapshotInput = z.object({ batch:id.optional(), project: id.optional(), reuse: z.boolean().optional(), place: z.string().max(64).optional(),
   filter: z.enum(["all", "unpicked", "review", "missing-date", "missing-place", "on-page", "not-on-page", "unplaced", "missing-coordinates", "assessed", "unassessed", "picked", "in-book", "outside-books", "processing", "standouts", "unpicked-standouts"]),
   day: z.union([z.literal(""), z.iso.date()]), membership: z.union([z.literal(""), id]), search: photoSearch.optional(), loaded: z.array(id).max(50000).optional(), only: z.array(id).max(galleryPhotoLimit).optional() });
 const selection = z.object({ token: id, except: z.array(id).max(5000).default([]) });
@@ -26,8 +28,8 @@ export const galleryDayInput = gallerySnapshotInput.extend({
   includeGroup: z.boolean().optional(), selectedOnly: z.boolean().optional(),
 });
 export const galleryNarrowInput = selection.extend({ project: id.optional(), reuse: z.boolean().optional(), keep: z.array(id).min(1).max(galleryPhotoLimit) });
-export const gallerySnapshotAction = selection.extend({ op: z.enum(["snapshotImpact", "snapshotAttach", "snapshotRemove", "snapshotTrash", "snapshotReassess", "snapshotPlacement", "snapshotMakeBook"]),
-  target: id.optional(), request: id.optional(), impactKey: z.string().regex(/^[a-f0-9]{64}$/u).optional(), placement: z.unknown().optional() });
+export const gallerySnapshotAction = selection.extend({ op: z.enum(["snapshotImpact", "snapshotAttach", "snapshotRemove", "snapshotTrash", "snapshotReassess", "snapshotPlacement", "snapshotMakeBook","snapshotOmission"]),
+  target: id.optional(), request: id.optional(), impactKey: z.string().regex(/^[a-f0-9]{64}$/u).optional(), placement: z.unknown().optional(),excluded:z.boolean().optional(),revision:z.number().int().positive().optional() });
 
 export const galleryBrowseInput = gallerySnapshotInput.omit({ loaded: true }).extend({
   sort: z.enum(["default", "earliest", "latest", "recent", "fewest-people", "most-people", "highest-score", "lowest-score"]),
@@ -35,10 +37,11 @@ export const galleryBrowseInput = gallerySnapshotInput.omit({ loaded: true }).ex
 });
 
 async function scanGallery(tx: Tx, owner: string, input: z.infer<typeof gallerySnapshotInput>, signal: AbortSignal, restricted?: string[]) {
-  const { project, reuse, search, place, filter, day, membership } = input;
+  const { project, reuse, search, place, filter, day, membership,batch } = input;
+  if(batch&&place)throw new BookError("SELECTION_SCOPE","Choose one photo scope.",409);
   const asOf = (await tx.query<{ now: string }>("SELECT transaction_timestamp()::text AS now")).rows[0].now;
   if (search?.visual || search?.sharedLibrary) throw new BookError("SELECTION_SCOPE", "Choose photos in your own library or book.", 409);
-  let assets = search ? (await readPhotoSearch(owner, { ...search, project, reuse, details: false, memory: undefined, sharedLibrary: false }, signal, tx)).ids : restricted;
+  let assets = search ? (await readPhotoSearch(owner, { ...search, project, reuse,batch, details: false, memory: undefined, sharedLibrary: false }, signal, tx)).ids : restricted;
   if (restricted && search) { const allowed = new Set(restricted); assets = assets?.filter((asset) => allowed.has(asset)); }
   if (place) {
     const allowed = new Set((await readPlaceDirectory(owner, tx)).find((entry) => entry.id === place)?.assets ?? []);
@@ -49,7 +52,7 @@ async function scanGallery(tx: Tx, owner: string, input: z.infer<typeof galleryS
   let after: string | undefined;
   let gallery: Awaited<ReturnType<typeof readAccountGallery>>;
   do {
-    gallery = await readAccountGallery(owner, project, reuse, assets, { after, limit: 5000, asOf }, tx);
+    gallery = await readAccountGallery(owner, project, reuse, assets, { after, limit: 5000, asOf,batch }, tx);
     photos.push(...gallery.photos.filter((photo) => galleryPhotoMatches(photo, filter, day, membership, Boolean(pages?.byAsset[photo.id]?.length))));
     if (photos.length > 50_000) throw new BookError("SELECTION_LIMIT", "Filter to fewer than 50,000 matching photos.", 409);
     after = gallery.next ?? undefined;
@@ -84,12 +87,22 @@ export async function toggleGalleryDays(owner: string, input: z.infer<typeof gal
     const prior = input.prior ? await resolveGallerySelection(owner, input.prior, tx) : null;
     if (prior && (prior.project !== (input.project ?? null) || prior.reuse !== Boolean(input.reuse)))
       throw new BookError("SELECTION_SCOPE", "Select photos in this view.", 409);
-    const current = !prior && input.current.length ? await scanGallery(tx, owner, { ...input, place: undefined,
+    const current = !prior && input.current.length ? await scanGallery(tx, owner, { ...input,
       filter: "all", day: "", membership: "", search: undefined }, signal, input.current) : null;
     if (current && current.photos.length !== new Set(input.current).size) throw new BookError("SELECTION_CHANGED", "Some selected photos changed.", 409);
     if (current?.photos.some((photo) => !input.currentVersions || !Object.hasOwn(input.currentVersions, photo.id) ||
       input.currentVersions[photo.id] !== (photo.placementRevision ?? null)))
       throw new BookError("PLACEMENT_CHANGED", "Some selected photos have newer changes. Select the updated photos again.", 409);
+    if(prior&&input.batch){
+      await requirePhotoUploadScope(owner,input.batch,tx);
+      const matching=await tx.query(`SELECT count(DISTINCT n.asset)::int AS total FROM imported_photo_name n
+        JOIN import_batch b ON b.id=n.batch AND b.owner=$1 WHERE b.id=$2 AND n.asset=ANY($3::uuid[])`,[owner,input.batch,prior.assets]);
+      if(matching.rows[0].total!==prior.assets.length)throw new BookError("SELECTION_SCOPE","Select photos in this upload.",409);
+    }
+    if(prior&&input.place){
+      const allowed=new Set((await readPlaceDirectory(owner,tx)).find(entry=>entry.id===input.place)?.assets??[]);
+      if(prior.assets.some(asset=>!allowed.has(asset)))throw new BookError("SELECTION_SCOPE","Select photos in this place.",409);
+    }
     const selected = new Map<string, string | null>(prior ? prior.assets.map((asset) => [asset, prior.versions[asset] ?? null])
       : (current?.photos ?? []).map((photo) => [photo.id, photo.placementRevision ?? null]));
     let restricted = input.only;
@@ -147,7 +160,7 @@ export async function gallerySelectionMembership(owner: string, token: string, p
   return record.selected;
 }
 
-async function resolveGallerySelection(owner: string, input: z.infer<typeof selection>, db: Pick<Tx, "query"> = pool) {
+export async function resolveGallerySelection(owner: string, input: z.infer<typeof selection>, db: Pick<Tx, "query"> = pool) {
   const { rows: [record] } = await db.query<{ project: string | null; reuse: boolean; revision: number | null; assets: string[]; versions: Record<string, string | null> }>(
     "SELECT project,reuse,revision,assets,versions FROM gallery_selection_snapshot WHERE id=$1 AND owner=$2 AND expires_at>now()", [input.token, owner]);
   if (!record) throw new BookError("SELECTION_CHANGED", "Your selection expired. Select the current results again.", 409);
@@ -171,6 +184,8 @@ export async function applyGallerySelection(owner: string, input: z.infer<typeof
   if (input.op === "snapshotAttach" && input.target) return editLibrary(owner, input.target, { op: "attach", assets });
   if (input.op === "snapshotMakeBook" && !record.project && input.request) return { project: await createBookFromPhotos(owner, assets, input.request) };
   if (input.op === "snapshotTrash" && !record.project && !record.reuse) return trashLibraryPhotos(owner, assets, input.impactKey);
+  if(input.op==="snapshotOmission"&&scope&&input.target===scope&&input.excluded!==undefined&&input.revision!==undefined&&input.request)
+    return editPhotoOmission(owner,{project:scope,assets,revision:input.revision,excluded:input.excluded,request:input.request});
   if (input.op === "snapshotRemove" && scope && input.target === scope) return editLibrary(owner, scope, { op: "remove", assets, impactKey: input.impactKey });
   if (input.op === "snapshotReassess") return reassessPhotos(owner, assets, scope);
   if (input.op === "snapshotPlacement" && !record.reuse && input.placement && typeof input.placement === "object") {
