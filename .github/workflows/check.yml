@@ -398,6 +398,7 @@ jobs:
           node --import tsx evals/v2-2-ingestion.ts
           node --import tsx evals/refinement-two-upload-report.ts
           node --import tsx evals/v2-2-downloads.ts
+          node --import tsx evals/refinement-intake.ts
           # The interaction matrix uses a stable board revision; the worker
           # convergence and stale-commit cases run in the ingestion/resolver tests.
           kill "$worker_pid"
@@ -504,6 +505,12 @@ jobs:
             .local/v22-ingestion-evidence/intake/
             .local/v22-ingestion-evidence/two-upload-report/
             .local/v22-ingestion-evidence/downloads/results.json
+            .local/programme-evidence/stage1/matched-intake/1440/
+            .local/programme-evidence/stage1/matched-intake/390/
+            .local/programme-evidence/stage1/matched-intake/result.json
+            .local/programme-evidence/stage1/matched-intake/real-nine-photo-handoff.zip
+            .local/programme-evidence/stage1/matched-intake/returned-proof.zip
+            .local/programme-evidence/stage1/matched-intake/downloads/
             .local/v2-spatial-evidence/
             .local/v2-isolated-blobs/exports/
             .local/v2-*.log

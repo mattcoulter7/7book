@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { chromium } from "playwright";
 import { pool, transaction } from "@7book/db";
 import { lock, embeddingSpace } from "@7book/ai";
 import { editorialVersion, rubric } from "@7book/ai/editorial";
@@ -20,53 +18,17 @@ import { auditPlaceDayMemories } from "@7book/domain/place-day";
 import { runPlaceResolution } from "@7book/domain/resolve-places";
 import type { IngestionTask } from "@7book/domain/task-state";
 import { bookOccurrences } from "@7book/book/occurrences";
+import { readRefinementReference, referenceCaptureFacts, referenceHash, referencePhotoBytes } from "./refinement-reference";
 
-const referenceHash = "edcf3c5d6c284537fa490d083c8bb1cca3025659b0f73d33f4bbb036b56e2696";
 const evidence = resolve(process.env.REFINEMENT_EVIDENCE_ROOT ?? ".local/programme-evidence/stage1");
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-type ReferencePhoto = { name: string; large: string; width: number; height: number };
 type Derivative = { key: string; width: number; height: number; checksum: string };
 type Prepared = { original: string; digest: string; bytes: number; files: Record<string, Derivative> };
 
 function requireLocalPath(path: string) {
   const inside = relative(resolve(".local"), resolve(path));
   assert.ok(inside && !inside.startsWith("..") && !isAbsolute(inside), "Fixture data must stay within the ignored .local directory");
-}
-
-async function referencePhotos() {
-  const reference = resolve("7book-v2.2-walkthrough.html");
-  const bytes = await readFile(reference);
-  const checkoutHash = hash(bytes);
-  // Git may check out this tracked text file with CRLF on Windows. Verify its
-  // canonical bytes without rewriting the reference or any embedded image.
-  assert.equal(hash(Buffer.from(bytes.toString("utf8").replaceAll("\r\n", "\n"), "utf8")), referenceHash, "The designated visual reference must retain its exact identity");
-  const browser = await chromium.launch();
-  try {
-    const context = await browser.newContext();
-    // The reference is an offline, embedded visual fixture. It may not call
-    // Google or any external service while supplying comparison photographs.
-    await context.route("**/*", route => {
-      const protocol = new URL(route.request().url()).protocol;
-      return protocol === "http:" || protocol === "https:" ? route.abort() : route.continue();
-    });
-    const page = await context.newPage();
-    await page.goto(pathToFileURL(reference).href);
-    await page.waitForFunction("typeof samples !== 'undefined' && samples.length === 9 && typeof city !== 'undefined' && city.length === 9");
-    const photos = await page.evaluate<ReferencePhoto[]>("[...samples,...city].map(({name,large,full})=>({name,large,width:full.width,height:full.height}))");
-    assert.equal(photos.length, 18);
-    assert.equal(photos[0].name, "Striped beach huts");
-    assert.equal(photos[3].name, "Bicycle by the huts");
-    assert.equal(photos[15].name, "City tram");
-    return { photos, checkoutHash };
-  } finally { await browser.close(); }
-}
-
-function captureFacts(index: number) {
-  const place = index < 5 || index === 8 ? "Brighton Beach" : index === 5 ? "The Jetty" : index < 8 ? "Garden Café" : index < 12 ? "Queen Victoria Market" : index < 15 ? "Fitzroy Gardens" : "Swanston Street";
-  const day = index < 6 ? "2026-02-14" : index < 9 ? "2026-02-15" : index < 15 ? "2026-10-03" : "2026-10-04";
-  const time = index < 5 ? `10:${String(index * 8).padStart(2, "0")}:00` : index === 5 ? "18:30:00" : index === 6 ? "09:30:00" : index === 7 ? "09:42:00" : index === 8 ? "18:45:00" : index < 12 ? `09:${String((index - 9) * 12).padStart(2, "0")}:00` : index < 15 ? `14:${String((index - 12) * 12).padStart(2, "0")}:00` : `11:${String((index - 15) * 12).padStart(2, "0")}:00`;
-  return { place, day, time, offset: day === "2026-10-03" ? "+10:00" : "+11:00" };
 }
 
 async function configureBook(owner: string, project: string, size: "21x21" | "28x21") {
@@ -91,21 +53,18 @@ async function prepare() {
   assert.equal(process.env.PLACE_SELECTIVE_VISION, "0");
   await mkdir(evidence, { recursive: true });
 
-  const { photos: reference, checkoutHash } = await referencePhotos();
+  const { photos: reference, checkoutHash } = await readRefinementReference();
   const accounts = Object.fromEntries(["owner", "editor", "viewer", "empty"].map(role => [role, {
     id: randomUUID(), token: randomUUID(), name: role === "owner" ? "Bayside fixture" : role === "empty" ? "First book fixture" : `${role} fixture`,
   }]));
   const owner = accounts.owner.id;
-  const photos = reference.map(({ name, width, height }, index) => ({ index, name, width, height, id: randomUUID(), ...captureFacts(index) }));
+  const photos = reference.map(({ name, width, height }, index) => ({ index, name, width, height, id: randomUUID(), ...referenceCaptureFacts(index) }));
   const preparedPhotos = new Map<string, Prepared>();
   await mkdir(storagePath(`fixtures/${owner}`), { recursive: true });
   // Store only these synthetic fixture originals in isolated storage. The app
   // bundle and public assets never receive the walkthrough or its photographs.
   for (const photo of photos) {
-    const source = reference[photo.index].large;
-    assert.ok(source.startsWith("data:image/jpeg;base64,"), `Reference ${photo.name} must contain an embedded JPEG`);
-    const buffer = Buffer.from(source.split(",")[1], "base64");
-    assert.equal(buffer.subarray(0, 2).toString("hex"), "ffd8");
+    const buffer = referencePhotoBytes(reference[photo.index]);
     const original = `fixtures/${owner}/${photo.id}.jpg`;
     await writeFile(storagePath(original), buffer);
     const prefix = `derivatives/${owner}/${photo.id}/v${lock.preprocessingVersion}`;

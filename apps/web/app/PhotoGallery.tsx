@@ -756,7 +756,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const anyExcluded = project && searchPhotos.some(photo => allSelected.has(photo.id) && photo.excluded);
   const scopeLabel=(batchScope||placePresentation)&&<div className={browse.batch}><strong>{batchScope?.title??placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount===1?"photo":"photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>;
   const currentSelectionToolbar = selectionCount > 0 && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
-      <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` ? ${hidden} hidden or outside the loaded photos`}</strong>
+      <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>
       {canSelectResults && <button type="button" className="quiet" aria-label={selectResultsLabel} disabled={busy || Boolean(snapshot)} onClick={() => void selectResults()}>{snapshot ? "All results selected" : `Select all ${photoCount.toLocaleString("en-AU")}`}</button>}
       {hidden > 0 && filter !== "selected" && <button type="button" className="quiet" onClick={() => { previousFilter.current = filter; setFilter("selected"); }}>Show selected</button>}
       {filter === "selected" && <button type="button" className="quiet" onClick={() => setFilter(previousFilter.current)}>Back to results</button>}
