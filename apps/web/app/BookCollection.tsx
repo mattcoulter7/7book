@@ -107,7 +107,7 @@ export function BookCollection({ cards }: { cards: Card[] }) {
           onClick={(event) => toggle(project.id, event.shiftKey)}><Check size={16} /></button>
       </li>;
     })}</ul>
-    {chosen.length > 0 && <div className="gallery-selection-bar" role="toolbar" aria-label="Selected book actions">
+    {chosen.length > 0 && <div className={`gallery-selection-bar ${styles.shelfSelection}`} role="toolbar" aria-label="Selected book actions">
       <strong aria-live="polite">{chosen.length} selected{hidden.length > 0 && ` · ${hidden.length} hidden`}</strong>
       {hidden.length > 0 && <button type="button" className="quiet" onClick={() => setSelection({ ...emptySelection(), base: new Set(chosen.filter((id) => order.includes(id))) })}>Clear hidden selection</button>}
       <button type="button" className="quiet" disabled={busy} onClick={() => void archive()}><Archive size={18} /> Archive</button>

@@ -137,8 +137,11 @@ async function main() {
       await page.locator(`nav[aria-label="Download report pages"] a[href*="downloads=${previous}&"]`).waitFor();
     }
     assert.ok(await earlierDownload.count());
-    assert.ok(await page.getByText(`${before} completed assessments in this period.`, { exact: true }).isVisible());
+    assert.ok(await page.getByText(`${before} completed assessments`, { exact: true }).isVisible());
     await page.screenshot({ path: `${evidence}/reports.png`, fullPage: true });
+    await page.getByText("Daily figures",{exact:true}).click();
+    assert.ok(await page.getByText(`${before} completed assessments in this period.`, { exact: true }).isVisible());
+    await page.screenshot({ path: `${evidence}/reports-daily.png`, fullPage: true });
     await page.goto("/reports?period=custom&from=2024-01-01&through=2024-01-01");
     await page.getByText("No exports in this period.", { exact: true }).waitFor();
     await page.goBack();

@@ -242,7 +242,7 @@ async function main() {
         assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,priorUsage);
       });
       await runCase("34",async()=>{
-        await page.goto("/");await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await page.locator(".book-card").first().waitFor();await capture("34");
+        await page.goto("/");await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await page.locator(".book-card").first().waitFor();await page.mouse.move(0,0);await capture("34");
         const card=await readBookShelfCard(owner,bayside);assert.ok(card);assert.ok((await page.locator(`a[href="/projects/${bayside}"]`).first().innerText()).includes(`${card.pages} pages`));
         const search=page.getByRole("searchbox",{name:"Find books",exact:true});await search.fill("Brighton Beach");await page.locator(`a[href="/projects/${bayside}"]`).waitFor();await search.fill("");
         const check=page.locator(".book-card").first().getByRole("button",{name:/^Select /u});
@@ -251,7 +251,18 @@ async function main() {
         await page.waitForFunction(node=>getComputedStyle(node).opacity==="1",checkHandle);
         if(viewport.width===390)await check.tap();else await check.click();
         const selection=page.getByRole("toolbar",{name:"Selected book actions"});await selection.getByText("1 selected",{exact:true}).waitFor();assert.ok(await selection.getByRole("button",{name:"Archive",exact:true}).isEnabled());await capture("34-selecting");
-        await selection.getByRole("button",{name:"Clear book selection",exact:true}).click();await selection.waitFor({state:"hidden"});
+        const geometry=await selection.evaluate(bar=>{
+          const bounds=bar.getBoundingClientRect();
+          return {bar:{x:bounds.x,y:bounds.y,right:bounds.right,bottom:bounds.bottom},buttons:[...bar.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].map(button=>{
+            const b=button.getBoundingClientRect();const hit=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);
+            return {name:button.getAttribute("aria-label")??button.innerText,x:b.x,y:b.y,right:b.right,bottom:b.bottom,hit:Boolean(hit&&(hit===button||button.contains(hit)))};
+          })};
+        });
+        await writeFile(`${path}/34-toolbar-geometry.json`,JSON.stringify(geometry,null,2));
+        assert.ok(geometry.bar.x>=0&&geometry.bar.y>=0&&geometry.bar.right<=viewport.width&&geometry.bar.bottom<=viewport.height,"The shelf selection toolbar must stay within the viewport");
+        assert.ok(geometry.buttons.every(button=>button.x>=0&&button.y>=0&&button.right<=viewport.width&&button.bottom<=viewport.height&&button.hit),"Every visible shelf selection action must accept its actual pointer hit");
+        const clear=selection.getByRole("button",{name:"Clear book selection",exact:true});if(viewport.width===390)await clear.tap();else await clear.click();await selection.waitFor({state:"hidden"});
+        await page.waitForFunction(node=>document.activeElement===node,checkHandle);
       });
       await runCase("41",async()=>{
         const asset=fixture.photos[3].id;const before=await readBoard(owner,bayside);const beforeScene=(await readBook(owner,bayside))!.scene.pages;const sourceMemory=before.memories.find(memory=>memory.photos.some(photo=>photo.id===asset))!;const destinationMemory=before.memories.find(memory=>memory.day!==sourceMemory.day&&memory.location!==sourceMemory.location)!;assert.ok(sourceMemory&&destinationMemory);

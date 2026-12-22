@@ -93,7 +93,7 @@ jobs:
           else
             failed=1
           fi
-          for evaluation in ux-refinement-browse refinement-upload-history; do
+          for evaluation in ux-refinement-browse refinement-upload-history v2-3-receipt-history; do
             if ! node --import tsx "evals/$evaluation.ts"; then
               failed=1
             fi
@@ -112,6 +112,7 @@ jobs:
             .local/programme-evidence/stage1/archive/
             .local/programme-evidence/stage1/browse-release/
             .local/programme-evidence/stage1/upload-history/
+            .local/v23-ui-evidence/receipt-history/
             .local/refinement-*.log
           retention-days: 7
   workspace-ux:

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {mkdir} from "node:fs/promises";
+import {mkdir,writeFile} from "node:fs/promises";
 import {chromium} from "playwright";
 import {pool,transaction} from "@7book/db";
 import {beginContextReceipt,contextHistoryPageSize,listContextReceipts} from "@7book/domain/account-context-import";
 import {authenticate,checkScreenAccessibility,origin} from "./wave31-fixture";
 
 async function main(){
-  assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_e2e");
+  assert.ok(["/seven_v2_e2e","/seven_stage1_matched"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use the isolated fixture database");
   const owner=randomUUID(),token=randomUUID(),folder=".local/v23-ui-evidence/receipt-history";
   await mkdir(folder,{recursive:true});
   await transaction(async tx=>{
@@ -28,7 +28,10 @@ async function main(){
     const context=await browser.newContext({baseURL:origin,viewport,hasTouch:viewport.width===390});await authenticate(context,token);await context.tracing.start({screenshots:true,snapshots:true,sources:false});
     const page=await context.newPage();await page.goto("/reports?period=custom&from=2025-02-01&through=2025-02-03&uploads=2&downloads=2");
     const reportPages=page.getByRole("navigation",{name:"Place detail report pages"});await reportPages.getByRole("link",{name:"Older imports"}).click();
-    const link=page.locator(`a[href*="receipt=${older[0].id}"]`);await link.waitFor();await page.screenshot({path:`${evidence}/older-reports.png`});await page.screenshot({path:`${evidence}/older-reports-full.png`,fullPage:true});
+    const link=page.locator(`a[href*="receipt=${older[0].id}"]`);await link.waitFor();await link.scrollIntoViewIfNeeded();
+    await page.evaluate(async()=>{await document.fonts.ready;await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));});
+    assert.ok(await link.isVisible());assert.equal(new URL(page.url()).searchParams.get("imports"),"2");
+    await page.screenshot({path:`${evidence}/older-reports.png`});await page.screenshot({path:`${evidence}/older-reports-full.png`,fullPage:true});
     await checkScreenAccessibility(page,`${evidence}/older-reports-axe.json`);
     await link.click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
     await page.reload();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
@@ -36,12 +39,17 @@ async function main(){
     const returned=new URL(page.url()).searchParams;assert.equal(returned.get("from"),"2025-02-01");assert.equal(returned.get("through"),"2025-02-03");assert.equal(returned.get("uploads"),"2");assert.equal(returned.get("downloads"),"2");
     await reportPages.getByRole("link",{name:"Newer imports"}).click();await page.locator(`a[href*="receipt=${first[0].id}"]`).waitFor();
     await page.goto("/place-details");await page.getByRole("navigation",{name:"Place detail import pages"}).getByRole("link",{name:"Older imports"}).click();
-    await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();
+    const managementLink=page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`);await managementLink.waitFor();await managementLink.scrollIntoViewIfNeeded();
+    await page.evaluate(async()=>{await document.fonts.ready;await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));});
+    assert.equal(new URL(page.url()).searchParams.get("imports"),"2");
     await page.screenshot({path:`${evidence}/older-management.png`});await page.screenshot({path:`${evidence}/older-management-full.png`,fullPage:true});
     await checkScreenAccessibility(page,`${evidence}/older-management-axe.json`);
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
     await page.getByRole("link",{name:"Back to imports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&!url.searchParams.has("receipt"));
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();
+    await page.getByRole("navigation",{name:"Place detail import pages"}).getByRole("link",{name:"Newer imports"}).click();
+    await page.locator(`a.context-source-row[href*="receipt=${first[0].id}"]`).waitFor();
+    await writeFile(`${evidence}/result.json`,JSON.stringify({revision:process.env.GITHUB_SHA??process.env.STAGE1_COMMIT,viewport,olderReceipts:older.map(item=>item.id),reportReturn:true,managementReturn:true,reportPeriod:"custom",managementNewer:true}));
     await context.tracing.stop({path:`${evidence}/trace.zip`});await context.close();
     }
   }finally{await browser.close();}

@@ -85,7 +85,7 @@ async function capture(run, id, state, expected, extra = {}) {
   const geometry = await page.evaluate(() => {
     const box = node => { if (!node) return null; const r = node.getBoundingClientRect(),css=getComputedStyle(node); return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom,font:css.fontFamily,fontSize:css.fontSize,weight:css.fontWeight,background:css.backgroundColor }; };
     const active = document.activeElement;
-    return { route: location.pathname + location.search + location.hash,
+    return { route: location.pathname + location.search + location.hash, documentTitle:document.title,
       headings: [...document.querySelectorAll('h1,h2')].filter(node => node.getBoundingClientRect().width > 0).map(node => node.innerText),
       header: box(document.querySelector('.horizontal-header')), menu: box(document.querySelector('#profile-menu')),
       dialog: box(document.querySelector('dialog[open]')), selected: [...document.querySelectorAll('[data-frame-asset][aria-pressed="true"]')].map(node => ({ asset: node.dataset.frameAsset, page: node.dataset.framePage })),
@@ -141,6 +141,11 @@ async function visibleForwardHeading(page){
     const heading=document.querySelector('h1'),header=document.querySelector('.horizontal-header');
     return Math.abs(scrollY)<=2&&heading&&header&&heading.getBoundingClientRect().top>=header.getBoundingClientRect().bottom;
   },undefined,{timeout:5000});
+}
+function sameURL(actual,expected){
+  const left=new URL(actual,origin),right=new URL(expected,origin);
+  left.searchParams.sort();right.searchParams.sort();
+  return left.href===right.href;
 }
 async function preference(page, control) {
   const [response] = await Promise.all([page.waitForResponse(res => res.url().endsWith('/api/place-directory') && res.request().method() === 'POST'), control.click()]);
@@ -320,7 +325,12 @@ async function utilities(run) {
   await openMenu(page); await page.getByRole('button', { name: 'How it works', exact: true }).click();
   await page.getByRole('link', { name: 'Read the full guide' }).click();
   await page.waitForURL(url => url.pathname === '/how-it-works');
-  await capture(run, 50, 'full-guide', 'The full guide has a reachable safe return');
+  const titleWaitStarted=performance.now();
+  await page.getByRole('heading',{name:'How it works',exact:true,level:1}).waitFor();
+  let titleReady=true;
+  try{await page.waitForFunction(()=>document.title.trim().length>0,undefined,{timeout:5000});}
+  catch{titleReady=false;failures.push(`${run.viewport.width} full guide: document title absent after 5 seconds`);}
+  await capture(run, 50, 'full-guide', 'The full guide has a reachable safe return',{titleReady,documentTitle:await page.title(),titleWaitMs:Math.round(performance.now()-titleWaitStarted)});
   await back(page, '/reports');
   await menuLink(page, 'Help', '/help', 'Help');
   await capture(run, 51, 'help', 'Practical Help topics and direct actions');
@@ -397,7 +407,7 @@ async function reportReview(run){
     assert.equal(await older.count(),1,'The exact Bayside upload was absent from retained report history');
     const href=await older.getAttribute('href');
     await older.click();
-    await page.waitForURL(new URL(href,origin).toString());
+    await page.waitForURL(url=>sameURL(url,href));
     await uploads.first().waitFor();
   }
   await row.waitFor();
@@ -405,7 +415,9 @@ async function reportReview(run){
   assert.ok(await row.locator('img').count(),'Expected an authorised thumbnail representative');
   assert.equal(await row.locator('..').locator('progress').count(),0,'Settled uploads must not show transfer progress');
   const reportURL=page.url();
-  await row.focus(); await row.click();
+  await row.focus();
+  const reportScroll=await page.evaluate(()=>scrollY);
+  await row.click();
   const receipt=page.getByRole('dialog',{name:'Upload details'}); await receipt.waitFor();
   assert.match(await receipt.innerText(),/Photos in this upload\s*9/);
   const receiptURL=page.url();
@@ -414,23 +426,24 @@ async function reportReview(run){
   const href=await photoLink.getAttribute('href');
   const galleryURL=new URL(href,origin);
   assert.equal(galleryURL.searchParams.get('batch'),fixture.batches.bayside);
-  assert.equal(new URL(galleryURL.searchParams.get('return'),origin).toString(),receiptURL);
+  assert.ok(sameURL(galleryURL.searchParams.get('return'),receiptURL),'Gallery return must preserve the exact receipt path and every query parameter');
   assert.ok(await photoLink.evaluate(node=>node.classList.contains('coral')),'View photos must be the primary receipt action');
   assert.ok(await bookLink.evaluate(node=>node.classList.contains('quiet')),'View book must be the quiet receipt action');
   const photoBox=await photoLink.boundingBox(),bookBox=await bookLink.boundingBox();
   assert.ok(photoBox&&bookBox&&Math.abs(photoBox.y-bookBox.y)<=2,'The two receipt actions fit on one row at the required viewport');
   await capture(run,32,'receipt-linked','Whole upload row opens its exact owner receipt, with photos primary and book secondary',{persistence:'PASS',receipt:await receipt.innerText(),photoBox,bookBox});
-  await photoLink.click(); await page.waitForURL(galleryURL.toString());
+  await photoLink.click(); await page.waitForURL(url=>sameURL(url,galleryURL));
   await page.getByText('Bayside weekend · 9 photos',{exact:true}).waitFor();
   await visibleForwardHeading(page);
   await capture(run,33,'receipt-photos','Actual nine-photo upload scope, visible fresh gallery header and exact receipt Back',{persistence:'PASS',galleryURL:galleryURL.toString(),receiptURL});
   await page.getByRole('link',{name:'Back',exact:true}).click();
-  await page.waitForURL(receiptURL); await receipt.waitFor();
+  await page.waitForURL(url=>sameURL(url,receiptURL)); await receipt.waitFor();
   assert.match(await receipt.innerText(),/Photos in this upload\s*9/);
   await receipt.getByRole('button',{name:'Close upload details'}).click();
-  await page.waitForURL(reportURL);
+  await page.waitForURL(url=>sameURL(url,reportURL));
   await page.waitForFunction(batch=>document.activeElement?.getAttribute('data-upload-receipt')===batch,fixture.batches.bayside,{timeout:5000});
-  await capture(run,31,'receipt-return','Receipt close returns to exact upload row, all-time period and focus',{persistence:'PASS'});
+  await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,reportScroll,{timeout:5000});
+  await capture(run,31,'receipt-return','Receipt close returns to exact upload row, all-time period, scroll and focus',{persistence:'PASS',reportScroll});
   const downloads=page.locator('.report-download');
   assert.ok(await downloads.count()>0,'No real frozen export options were present');
   const saved=downloads.filter({has:page.locator(`a[href^="/api/projects/${fixture.bayside}/exports/"][href$="/book.pdf"]`)}).last();
