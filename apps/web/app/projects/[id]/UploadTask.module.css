@@ -1,11 +1,12 @@
 .intake:global(.photo-panel) { width: min(100%,610px); margin: 28px auto 42px; display: grid; gap: 18px; }
 :global(.book-workspace) :global(.account-gallery) .intake:global(.photo-panel) { margin: 28px auto 42px; justify-self: center; }
-.sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { width: 100%; box-sizing: border-box; margin: 0; padding: clamp(18px,3vw,32px); background: var(--cream); border: 1px solid var(--ink); border-radius: 22px; box-shadow: 0 5px 0 var(--ink); display: grid; gap: 12px; min-width: 0; }
+.sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { width: 100%; box-sizing: border-box; margin: 0; padding: clamp(18px,3vw,32px); background: var(--cream); border: 1px solid var(--ink); border-radius: 22px; box-shadow: 0 5px 0 var(--ink); display: grid; gap: 18px; min-width: 0; }
 .sheet h1, .sheet h2 { margin: 0; font-size: clamp(27px,4vw,34px); letter-spacing: -.045em; line-height: 1.08; }
+.intake .sheet:not(.chooser) h1 { font-size: clamp(30px,3.4vw,45px); line-height: 1.15; letter-spacing: -.05em; }
 .sheet p { margin: 0; }
 .sheet :global(.coral) { width: 100%; min-height: 44px; font-weight: 700; }
 .back { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; width: fit-content; min-height: 34px; }
-:global(.book-workspace) :global(.account-gallery) .intake .chooser:global(.photo-import-heading) { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; justify-items: stretch; padding: clamp(18px,3vw,32px); }
+:global(.book-workspace) :global(.account-gallery) .intake .chooser:global(.photo-import-heading) { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; justify-items: stretch; padding: clamp(18px,3vw,32px); gap: 12px; }
 :global(.book-workspace) :global(.account-gallery) .intake .chooser:global(.photo-import-heading) h1 { padding-inline-end: 0; }
 .chooser > :global(.photo-actions), .chooser :global(.photo-sources) { width: 100%; }
 .chooser :global(.photo-sources) { position: static; }
@@ -23,12 +24,14 @@
 .quote strong { font-size: 17px; }
 .progressHeading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
 .progressHeading strong { font-size: 16px; }
-.sheet progress { width: 100%; min-height: 10px; accent-color: var(--ink); }
+.intake .sheet progress { appearance: none; display: block; width: 100%; height: 13px; border: 0; border-radius: 20px; background: #e4dcd7; color: var(--ink); accent-color: var(--ink); }
+.intake .sheet progress::-webkit-progress-bar { background: #e4dcd7; border-radius: 20px; }
+.intake .sheet progress::-webkit-progress-value { background: var(--ink); border-radius: 20px; }
+.intake .sheet progress::-moz-progress-bar { background: var(--ink); border-radius: 20px; }
 .secondary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
 .secondary a { font-weight: 600; color: var(--ink); font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; }
 .intake > p { margin: 0; }
 @media(max-width:580px) {
   :global(.book-workspace) :global(.account-gallery) .intake:global(.photo-panel) { margin-block: 20px 36px; }
-  .sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { padding: 18px; }
-  .previews { gap: 6px; }
+  .sheet, :global(.book-workspace) .intake .sheet:global(.upload-receipt-card) { padding: 18px; gap: 13px; }
 }

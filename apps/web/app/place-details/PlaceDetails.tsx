@@ -12,7 +12,7 @@ import styles from "./PlaceDetails.module.css";
 
 type Receipt=Awaited<ReturnType<typeof readContextReceipt>>;
 type Sources=Awaited<ReturnType<typeof readContextSources>>;
-type Impact={key:string;photos:number;books:number;remaining:number;grants:string[]};
+type Impact={key:string;photos:number;books:number;remaining:number;grants:string[];examples:string[]};
 
 async function action(body: unknown) {
   const response=await fetch("/api/place-details",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
@@ -22,31 +22,46 @@ async function action(body: unknown) {
 }
 
 function count(value:number,word:string){return `${value} ${word}${value===1?"":"s"}`;}
+function coverage(first:string|null,last:string|null){
+  if(!first)return "";
+  const formatter=new Intl.DateTimeFormat("en-AU",{dateStyle:"medium",timeZone:"UTC"});
+  const day=(value:string)=>formatter.format(new Date(value.slice(0,10)+"T12:00:00Z"));
+  return !last||first.slice(0,10)===last.slice(0,10)?day(first):`${day(first)} – ${day(last)}`;
+}
 
-export function PlaceDetails({project,returnPath,initial,receipts:initialReceipts,sources:initialSources,mixed,intent,allowAdd,historyFocus,historyPage,historyPageSize,timezone}:{project?:{id:string;title:string};returnPath:string;initial:Receipt|null;receipts:Awaited<ReturnType<typeof listContextReceipts>>;sources:Sources;mixed?:boolean;intent?:string;allowAdd:boolean;historyFocus:boolean;historyPage:number;historyPageSize:number;timezone:string}){
+export function PlaceDetails({project,returnPath,initial,receipts:initialReceipts,sources:initialSources,mixed,intent,allowAdd,historyFocus,focusImports,focusReceipt,historyPage,historyPageSize,hasPhotos,timezone}:{project?:{id:string;title:string};returnPath:string;initial:Receipt|null;receipts:Awaited<ReturnType<typeof listContextReceipts>>;sources:Sources;mixed?:boolean;intent?:string;allowAdd:boolean;historyFocus:boolean;focusImports:boolean;focusReceipt?:string;historyPage:number;historyPageSize:number;hasPhotos:boolean;timezone:string}){
   const [receipt,setReceipt]=useState<Receipt|null>(initial);
   const [request,setRequest]=useState(initial?.id??"");
   const [showIntake,setShowIntake]=useState(!historyFocus);
   const importsHeading=useRef<HTMLHeadingElement>(null);
+  const sourcesHeading=useRef<HTMLHeadingElement>(null);
   const impactDialog=useRef<HTMLDialogElement>(null);
   const impactOpener=useRef<HTMLElement|null>(null);
   const impactRequest=useRef<AbortController|null>(null);
   const [receipts,setReceipts]=useState(initialReceipts),[sources,setSources]=useState(initialSources);
   const [selected,setSelected]=useState<ContextProduct[] | null>(null);
-  const [activity,setActivity]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [activity,setActivity]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [impact,setImpact]=useState<{source:string;everywhere:boolean;value?:Impact}|null>(null);
   const openingImpact=Boolean(impact);
   useEffect(()=>()=>impactRequest.current?.abort(),[]);
   useEffect(()=>{
     const element=impactDialog.current;
     if(!openingImpact||!element)return;
-    element.showModal();return()=>{element.close();requestAnimationFrame(()=>impactOpener.current?.focus({preventScroll:true}));};
+    element.showModal();return()=>{element.close();requestAnimationFrame(()=>{
+      const opener=impactOpener.current;
+      (opener?.isConnected?opener:sourcesHeading.current??importsHeading.current??document.querySelector<HTMLElement>(".place-details-page .back-link"))?.focus({preventScroll:true});
+    });};
   },[openingImpact]);
   useEffect(()=>{
     if(historyFocus&&!request&&!showIntake){
-      requestAnimationFrame(()=>{importsHeading.current?.focus({preventScroll:true});importsHeading.current?.scrollIntoView({block:"start",behavior:"instant"});});
+      requestAnimationFrame(()=>{
+        const row=focusReceipt?document.getElementById(`context-receipt-${focusReceipt}`):null;
+        const heading=focusImports?importsHeading.current:sourcesHeading.current??importsHeading.current;
+        const target=row??heading;
+        target?.focus({preventScroll:true});target?.scrollIntoView({block:row?"center":"start",behavior:"instant"});
+      });
     }
-  },[historyFocus,request,showIntake]);
+  },[historyFocus,focusImports,focusReceipt,request,showIntake]);
   const [extraChanges,setExtraChanges]=useState<{items:Receipt["changes"];next:string|null}|null>(null);
   const [changesOpen,setChangesOpen]=useState(false);
   const changeCursors=useRef<string[]>([]);
@@ -56,11 +71,35 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
   const forBook=useBookUploads();const transfers=useUploadStatus().files.filter(file=>file.project==="context"&&file.batch===request);
   const loading=receipt?.state==="inspecting"&&(receipt.files.length<receipt.expectedFiles||receipt.files.some(file=>file.state==="transferring"));
   const confirmed=receipt?.state==="confirmed"||receipt?.state==="active";
+  const settled=receipt?.state==="active"&&!receipt.checking;
+  const changed=Boolean(receipt?.placed||receipt?.moved||receipt?.unplaced);
+  const savedProducts=receipt?.products.filter(product=>receipt.result?.sources.some(source=>source.product===product.product&&source.sourceId))??[];
+  const savedIds=new Set(receipt?.result?.sources.flatMap(source=>source.sourceId?[source.sourceId]:[])??[]);
+  const hasDetails=savedIds.size>0;
+  const removed=Boolean(settled&&hasDetails&&receipt?.activeSources?.length===0);
+  const partiallyRemoved=Boolean(settled&&receipt?.activeSources?.length&&receipt.activeSources.length<savedIds.size);
+  const savedName=savedProducts.length===1?contextLabel[savedProducts[0].product]:"Place details";
+  const coverageStart=savedProducts.flatMap(product=>product.first?[product.first]:[]).sort()[0]??null;
+  const coverageEnd=savedProducts.flatMap(product=>product.last?[product.last]:[]).sort().at(-1)??coverageStart;
+  const scope=receipt?.scope==="book"?project?.title??"This book":"Across your library";
+  const managePath=`?${new URLSearchParams({return:returnPath,manage:"1",...(project?{book:project.id}:{})})}`;
+  const impactSource=sources.find(source=>source.id===impact?.source);
+  const removalLabel=impactSource?contextLabel[impactSource.product]:"Place details";
+  const removalScope=impact?.everywhere?"everywhere":impactSource?.scope==="book"?`from ${impactSource.book_title??"this book"}`:impactSource?.scope==="batch"?"from this upload":"from your library";
+  const removalAction=impact?.everywhere?"Remove everywhere":impactSource?.scope==="book"?"Remove from this book":impactSource?.scope==="batch"?"Remove from this upload":"Remove from library";
   const products=receipt?.products.filter(product=>product.records>0)??[];
   const picked=selected??products.filter(product=>product.product!=="maps-activity").map(product=>product.product);
   const chosen=picked.filter(product=>product!=="maps-activity"||activity);
-  const historyPath=`?${new URLSearchParams({return:returnPath,imports:String(historyPage),manage:"1",...(project?{book:project.id}:{})})}`;
+  const historyPath=`?${new URLSearchParams({return:returnPath,imports:String(historyPage),manage:"1",...(request?{focusReceipt:request}:{}),...(project?{book:project.id}:{})})}${request?`#context-receipt-${request}`:""}`;
   const returnLabel=returnPath.startsWith("/projects/")?"Back to book":returnPath.startsWith("/reports")?"Back to Reports":returnPath.startsWith("/connected-accounts")?"Back to Connected accounts":returnPath.startsWith("/privacy")?"Back to Privacy & data":returnPath.startsWith("/help")?"Back to Help":returnPath.startsWith("/places")?"Back to Your places":"Back to All photos";
+  const historyRows=receipts.slice(0,historyPageSize).map((item,index)=>({item,index,
+    title:item.products.map(product=>contextLabel[product.product]).join(", ")||item.files[0]?.name||"Place details",
+    date:new Date(item.createdAt).toLocaleString("en-AU",{timeZone:timezone,dateStyle:"medium",timeStyle:"short"}),
+    status:item.state==="active"?(item.checking?"Updating places":item.result?.sources.some(source=>source.sourceId)&&item.activeSources?.length===0?"Removed":"Saved"):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"}));
+  function rememberHistoryRow(receiptId:string){
+    const url=new URL(window.location.href);url.searchParams.set("focusReceipt",receiptId);url.hash=`context-receipt-${receiptId}`;
+    window.history.replaceState(window.history.state,"",url);
+  }
 
   useEffect(()=>{
     if(!request)return;
@@ -69,11 +108,19 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
     restoredReceipt.current="";
     setChangesOpen(new URL(window.location.href).searchParams.get("changes")==="1");
     const controller=new AbortController();
+    let issued=0,applied=0;
     const update=async()=>{
+      const sequence=++issued;
       try{
         const response=await fetch(`/api/place-details?receipt=${request}`,{signal:controller.signal,cache:"no-store"});
-        if(response.ok&&!controller.signal.aborted)setReceipt(await response.json());
-        else if(response.status===404)setError("This import is no longer available.");
+        if(response.ok){
+          const value:Receipt=await response.json();
+          if(controller.signal.aborted||sequence<applied)return;
+          applied=sequence;
+          setReceipt(previous=>previous?.id===value.id&&(previous.state!=="inspecting"&&value.state==="inspecting"||previous.state==="active"&&value.state==="confirmed")?previous:value);
+        }else if(response.status===404&&!controller.signal.aborted&&sequence>=applied){
+          applied=sequence;setError("This import is no longer available.");
+        }
       }catch{}
     };
     void update();const timer=window.setInterval(update,2000);
@@ -199,7 +246,7 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
     impactRequest.current?.abort();
     const controller=new AbortController();
     impactRequest.current=controller;
-    setImpact({source,everywhere});setError("");
+    setImpact({source,everywhere});setError("");setNotice("");
     try{
       const response=await fetch(`/api/place-details?source=${source}&everywhere=${everywhere?1:0}`,{cache:"no-store",signal:controller.signal});
       if(!response.ok)throw new Error("Could not check which photos and books use this source.");
@@ -216,11 +263,30 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
   }
   async function remove(){
     if(!impact?.value||busy)return;setBusy(true);setError("");
-    try{await action({op:"remove",source:impact.source,everywhere:impact.everywhere,impact:impact.value.key});setImpact(null);await refreshLists();}
+    const expected=impact.value;
+    const completed=()=>{
+      setSources(previous=>previous.filter(source=>!expected.grants.includes(source.id)));dismissImpact();
+      setNotice(`${removalLabel} removed ${removalScope}.`);
+      void refreshLists().catch(()=>{});
+    };
+    try{await action({op:"remove",source:impact.source,everywhere:impact.everywhere,impact:expected.key});completed();
+    }
     catch(problem){
       if(problem instanceof Error&&"status" in problem&&problem.status===409){
         await readImpact(impact.source,impact.everywhere);setError("Details changed. Check the updated removal before confirming.");
-      }else{setError(problem instanceof Error?problem.message:"Could not remove these details.");setImpact({...impact,value:undefined});}
+      }else{
+        // A lost response is ambiguous. Check the actual grant state before
+        // offering a retry, so an already committed removal cannot look failed.
+        try{
+          const response=await fetch("/api/place-details?sources=1",{cache:"no-store"});
+          if(response.ok){
+            const current:Sources=await response.json();setSources(current);
+            if(expected.grants.every(id=>!current.some(source=>source.id===id))){completed();return;}
+            if(!current.some(source=>source.id===impact.source)){dismissImpact();setError("Details changed. Review the remaining sources.");return;}
+          }
+        }catch{}
+        setError(problem instanceof Error?problem.message:"Could not remove these details.");setImpact({...impact,value:undefined});
+      }
     }finally{setBusy(false)}
   }
 
@@ -245,11 +311,11 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
           aria-label="Resume place-details files" onChange={event=>{if(event.target.files)resume(event.target.files)}}/></>}
         <button className="quiet" disabled={busy} type="button" onClick={()=>void cancel()}>Cancel</button>
       </>:receipt.state==="inspecting"?<>
-        <h1>{products.length?"Use these details to find places?":receipt.mixed&&receipt.photos?"Add your photos":"No usable place details found"}</h1>
+        <small className={styles.eyebrow}>Google Takeout</small><h1>{products.length?"Use these details to find places?":receipt.mixed&&receipt.photos?"Add your photos":"No usable place details found"}</h1>
         <p>Help place photos in your library and books you own, now and in future. People with book access may see resulting public place names. Your files stay private.</p>
         {receipt.products.map(product=><label className="context-product" key={product.product}>
           <input type="checkbox" disabled={!product.records||product.product==="maps-activity"&&!activity} checked={chosen.includes(product.product)} onChange={event=>setSelected(event.target.checked?[...new Set([...picked,product.product])]:picked.filter(value=>value!==product.product))}/>
-          <span><strong>{contextLabel[product.product]}</strong><small>{product.records?count(product.records,"record"):product.product==="timeline"?"No visits found in this file":"No supported records"}{product.first&&` · ${product.first} to ${product.last??product.first}`}{product.skipped>0&&` · ${product.skipped} skipped`}</small></span>
+          <span><strong>{contextLabel[product.product]}</strong><small>{product.records?count(product.records,"record"):product.product==="timeline"?"No visits found in this file":"No supported records"}{product.first&&` · ${coverage(product.first,product.last)}`}{product.skipped>0&&` · ${product.skipped} skipped`}</small></span>
         </label>)}
         {products.some(product=>product.product==="maps-activity")&&<label className="check-line"><input type="checkbox" checked={activity} onChange={event=>{setActivity(event.target.checked);setSelected(event.target.checked?[...new Set([...picked,"maps-activity" as const])]:picked.filter(product=>product!=="maps-activity"));}}/> Include sensitive Maps activity</label>}
         {receipt.files.some(file=>file.state!=="inspected")&&<small>Some files had no supported records or could not be opened safely. Valid details can still be added.</small>}
@@ -263,8 +329,10 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
         {project&&<button className="quiet" disabled={busy||!chosen.length} type="button" onClick={()=>void confirm("book")}>This book only · {project.title}</button>}
         <button className="quiet" disabled={busy} type="button" onClick={()=>void cancel()}>Cancel</button>
       </>:confirmed?<>
-        <h1>{receipt.state==="confirmed"||receipt.checking?"Updating places":receipt.placed||receipt.moved||receipt.unplaced?"Place details added":"Details saved"}</h1>
-        <p role="status">{receipt.state==="confirmed"||receipt.checking?"You can leave now. 7book will update your photos and affected books automatically.":receipt.placed||receipt.moved||receipt.unplaced?"Your photo library and affected books are up to date.":"No places changed yet. We’ll use these details when you add compatible photos."}</p>
+        <h1>{!settled?"Updating places":removed?`${savedName} removed`:changed?"Place details added":hasDetails?`${savedName} saved`:receipt.photoBatch?"Photos ready for review":receipt.addingPhotos?"Preparing your photos":"Import saved"}</h1>
+        {settled&&hasDetails&&<div className={styles.savedScope}><strong>{scope}</strong>{coverageStart&&<span>{coverage(coverageStart,coverageEnd)}</span>}</div>}
+        <p role="status">{!settled?"You can leave now. 7book will update your photos and affected books automatically.":removed?"These details are no longer used to find places.":changed?"Your photo library and affected books are up to date.":hasDetails?"No places changed yet. We’ll use these details when you add compatible photos.":"Review the photo processing estimate before processing."}</p>
+        {partiallyRemoved&&<p>Some details from this import have since been removed.</p>}
         <div className="context-quote">
           {receipt.placed>0&&<strong>{count(receipt.placed,"photo")} placed</strong>}{receipt.moved>0&&<strong>{count(receipt.moved,"photo")} moved</strong>}{receipt.unplaced>0&&<strong>{count(receipt.unplaced,"photo")} now unplaced</strong>}{receipt.books>0&&<strong>{count(receipt.books,"book")} updated</strong>}<strong>0 credits</strong>
         </div>
@@ -275,29 +343,34 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
         {receipt.changes.length>0&&<details open={changesOpen} onToggle={event=>toggleChanges(event.currentTarget.open)}><summary>See changes</summary>{[...groupedChanges].map(([group,changes])=><section className="receipt-changes" key={group}><h3>{group==="unused"?"Photos outside books":group==="library"?"All photos":changes[0].title??"Book"}</h3>
           <ul className="activity-list">{changes.map(change=><li key={`${change.project??"library"}:${change.asset}`}><Link data-receipt-change={`${change.project??"library"}:${change.asset}`} onClick={()=>rememberChange(`${change.project??"library"}:${change.asset}`)} href={change.project&&change.attached?`/projects/${change.project}?view=photos&photo=${change.asset}`:`/photos?photo=${change.asset}`}><img src={`/api/photos/${change.asset}/thumbnail`} alt=""/> View {change.outcome} photo{change.project&&!change.attached?" in All photos":""}</Link></li>)}</ul></section>)}
           {(extraChanges?extraChanges.next:receipt.nextChanges)&&<button className="quiet" type="button" disabled={busy} onClick={()=>void moreChanges()}>More changes</button>}</details>}
-        {allowAdd&&<button className="quiet" type="button" onClick={clear}>Add newer export</button>}
+        {settled&&!receipt.addingPhotos&&!receipt.photoBatch&&<Link className="button coral" href={!hasPhotos?"/photos?add=1#add-photos":returnPath}>{!hasPhotos?"Add photos":returnLabel.replace("Back to","Return to")}</Link>}
+        {settled&&<Link className="quiet" href={managePath}>Manage sources</Link>}
       </>:<><h1>Could not add these details</h1><p>Previously authorised details remain available.</p><button type="button" onClick={clear}>Choose again</button></>}
       {error&&<p role="alert">{error}</p>}
     </section>}
-    {!request&&!showIntake&&allowAdd&&<div className="photo-actions"><button className="coral" type="button" onClick={()=>{setShowIntake(true);requestAnimationFrame(()=>document.querySelector<HTMLElement>(".context-drop button")?.focus());}}>Add place details</button></div>}
-    {(!request||receipt?.state==="active")&&(sources.length>0||!allowAdd)&&<section className="panel form-stack"><h2>Your place details</h2>
+    {!request&&!showIntake&&<div className={styles.manageHeader}><h1>Place details</h1>{allowAdd&&<button className="coral" type="button" onClick={()=>{setShowIntake(true);requestAnimationFrame(()=>document.querySelector<HTMLElement>(".context-drop button")?.focus());}}>Add place details</button>}</div>}
+    {notice&&!request&&!impact&&<p role="status" className={styles.removalNotice}>{notice}</p>}
+    {!request&&!showIntake&&error&&!impact&&<p role="alert">{error}</p>}
+    {!request&&(sources.length>0||!allowAdd)&&<section className="panel form-stack"><h2 ref={sourcesHeading} tabIndex={-1} className={styles.historyHeading}>Active sources</h2>
       {sources.length===0?<p>No place details added yet.</p>:sources.map(source=><article className="context-source-row" key={source.id}>
-        <div><h3>{contextLabel[source.product]}</h3><small>{source.scope==="library"?"Across your library":source.scope==="book"?source.book_title??"This book":source.batch_name??"One upload"} · {count(source.records,"record")}{source.coverage_start&&` · ${source.coverage_start.slice(0,10)} to ${(source.coverage_end??source.coverage_start).slice(0,10)}`}</small></div>
+        <div><h3>{contextLabel[source.product]}</h3><small>{source.scope==="library"?"Across your library":source.scope==="book"?source.book_title??"This book":source.batch_name??"One upload"} · {count(source.records,"record")}{source.coverage_start&&` · ${coverage(source.coverage_start,source.coverage_end)}`}</small></div>
         <div className="photo-actions">{allowAdd&&source.scope!=="library"&&<button className="quiet" type="button" onClick={()=>void promote(source)}>Use across my library</button>}<button className="quiet" type="button" onClick={event=>{impactOpener.current=event.currentTarget;void readImpact(source.id,false);}}>{source.scope==="library"?"Remove from my library":"Remove"}</button></div>
 
       </article>)}
     </section>}
-    {impact&&<dialog ref={impactDialog} className="book-task-dialog context-impact" aria-label="Confirm place details removal" onCancel={event=>{event.preventDefault();if(!busy)dismissImpact();}}>
-      <header className="task-dialog-header"><h2>Remove these details?</h2><button type="button" className="quiet icon-button" aria-label="Close confirmation" disabled={busy} onClick={dismissImpact}><X size={20}/></button></header>
-      <strong>{sources.find(source=>source.id===impact.source)?contextLabel[sources.find(source=>source.id===impact.source)!.product]:"Place details"}</strong>
+    {impact&&<dialog ref={impactDialog} className={`book-task-dialog context-impact ${styles.removal}`} aria-label="Confirm place details removal" onCancel={event=>{event.preventDefault();if(!busy)dismissImpact();}}>
+      <header className="task-dialog-header"><h2>Remove {removalLabel} {removalScope}?</h2><button type="button" className="quiet icon-button" aria-label="Close confirmation" disabled={busy} onClick={dismissImpact}><X size={20}/></button></header>
+      {!!impact.value?.examples?.length&&<div className={styles.affectedPhotos}>{impact.value.examples.map(asset=><img key={asset} src={`/api/photos/${asset}/thumbnail`} alt="" onError={event=>{event.currentTarget.hidden=true;}}/>)}</div>}
+      {impact.everywhere&&<p>This also removes every restricted use of this source in your books and uploads.</p>}
       {impact.value?<p>{count(impact.value.photos,"photo")} and {count(impact.value.books,"book")} may change. Your chosen places and previous downloads stay saved.{impact.value.remaining>0&&` ${count(impact.value.remaining,"restricted use")} will remain.`}</p>:<p role="status">Checking affected photos and books…</p>}
       {error&&<p role="alert">{error}</p>}
-      {!!impact.value?.remaining&&<button className="quiet" type="button" onClick={()=>void readImpact(impact.source,true)}>Remove everywhere</button>}
-      <div className="photo-actions"><button className="quiet" type="button" disabled={busy} onClick={dismissImpact}>Keep details</button><button type="button" disabled={busy||!impact.value} onClick={()=>void remove()}>Confirm removal</button></div>
-      {!impact.value&&error&&<button type="button" className="quiet" onClick={()=>void readImpact(impact.source,impact.everywhere)}>Retry</button>}
+      {!!impact.value?.remaining&&!impact.everywhere&&<button className="quiet" type="button" disabled={busy} onClick={()=>void readImpact(impact.source,true)}>Remove everywhere instead</button>}
+      {impact.everywhere&&<button className="quiet" type="button" disabled={busy} onClick={()=>void readImpact(impact.source,false)}>Limit removal to {impactSource?.scope==="book"?"this book":impactSource?.scope==="batch"?"this upload":"your library"}</button>}
+      <div className={`photo-actions ${styles.removalActions}`}><button className="quiet" type="button" disabled={busy} onClick={dismissImpact}>Keep details</button><button className="coral" type="button" disabled={busy||!impact.value} onClick={()=>void remove()}>{removalAction}</button></div>
+      {!impact.value&&error&&<button type="button" className="quiet" disabled={busy} onClick={()=>void readImpact(impact.source,impact.everywhere)}>Retry</button>}
     </dialog>}
-    {(!request||receipt?.state==="active")&&(receipts.length>0||historyPage>1||historyFocus)&&<section className="panel form-stack"><h2 ref={importsHeading} tabIndex={-1} className={styles.historyHeading}>Imports</h2>{receipts.slice(0,historyPageSize).map(item=><Link className="context-source-row" key={item.id} href={`?${new URLSearchParams({receipt:item.id,return:returnPath,imports:String(historyPage),...(project?{book:project.id}:{})})}`}>
-      <span><strong>{item.products.map(product=>contextLabel[product.product]).join(", ")||"Place details"}</strong><small>{new Date(item.createdAt).toLocaleString("en-AU",{timeZone:timezone,dateStyle:"medium",timeStyle:"short"})} · {item.state==="active"?(item.checking?"Updating places":"Saved"):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"}</small></span><b>0 credits</b><ChevronRight size={16} aria-hidden="true"/></Link>)}
+    {!request&&(receipts.length>0||historyPage>1||historyFocus)&&<section className="panel form-stack"><h2 ref={importsHeading} tabIndex={-1} className={styles.historyHeading}>Imports</h2>{historyRows.map(({item,index,title,date,status})=><Link id={`context-receipt-${item.id}`} data-context-receipt={item.id} className={`context-source-row ${styles.historyHeading}`} key={item.id} onClick={()=>rememberHistoryRow(item.id)} href={`?${new URLSearchParams({receipt:item.id,return:returnPath,imports:String(historyPage),...(project?{book:project.id}:{})})}`}>
+      <span><strong>{title}</strong><small>{date} · {status}{historyRows.some(other=>other.index!==index&&other.title===title&&other.date===date&&other.status===status)&&` · Import ${(historyPage-1)*historyPageSize+index+1}`}</small></span><b>0 credits</b><ChevronRight size={16} aria-hidden="true"/></Link>)}
       {(historyPage>1||receipts.length>historyPageSize)&&<nav className="photo-actions" aria-label="Place detail import pages"><span>Page {historyPage}</span>{historyPage>1&&<Link href={`?${new URLSearchParams({return:returnPath,manage:"1",imports:String(historyPage-1),...(project?{book:project.id}:{})})}`}>Newer imports</Link>}{receipts.length>historyPageSize&&<Link href={`?${new URLSearchParams({return:returnPath,manage:"1",imports:String(historyPage+1),...(project?{book:project.id}:{})})}`}>Older imports</Link>}</nav>}
     </section>}
   </section>;

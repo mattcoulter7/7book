@@ -13,3 +13,19 @@
 }
 
 .historyHeading { scroll-margin-top:130px; }
+.eyebrow { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.savedScope { display: grid; gap: 3px; }
+.savedScope span { color: var(--muted); }
+.manageHeader { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.manageHeader h1 { font-size: clamp(26px, 3vw, 34px); }
+.removal:global(.book-task-dialog.context-impact) { width: min(560px, 90vw); padding: clamp(16px, 3vw, 22px); border: 2px solid var(--ink); border-radius: 20px; }
+.removal :global(.task-dialog-header) { align-items: flex-start; }
+.affectedPhotos { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px 14px; }
+.affectedPhotos img { width: 78px; height: 78px; border-radius: 10px; object-fit: cover; }
+.removalActions { justify-content: space-between; margin-top: 16px; }
+.removalActions button { min-height: 44px; font-weight: 700; }
+.removalActions button:global(.quiet) { background: transparent; border: 0; box-shadow: none; padding-inline: 8px; }
+.removalNotice { background: var(--mint); border-radius: 12px; padding: 12px 14px; margin: 0; }
+@media (max-width: 580px) {
+  .affectedPhotos img { width: 48px; height: 48px; }
+}

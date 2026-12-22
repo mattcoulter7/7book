@@ -26,8 +26,9 @@ async function main(){
       await checkScreenAccessibility(page,`${path}/reports-axe.json`);
       await receipt.click();await page.getByRole("heading",{name:"Place details added",exact:true}).waitFor();
       const back=page.getByRole("link",{name:"Back to Reports",exact:true});
-      assert.equal(await back.getAttribute("href"),"/reports?period=all");await back.click();
-      await page.waitForURL(url=>url.pathname==="/reports"&&url.searchParams.get("period")==="all");
+      const anchor=`#context-receipt-${fixture.second}`;
+      assert.equal(await back.getAttribute("href"),`/reports?period=all${anchor}`);await back.click();
+      await page.waitForURL(url=>url.pathname==="/reports"&&url.searchParams.get("period")==="all"&&url.hash===anchor);
       assert.equal(new URL(page.url()).searchParams.get("period"),"all");await receipt.waitFor();
       await context.tracing.stop({path:`${path}/trace.zip`});await context.close();
     }

@@ -145,7 +145,13 @@ async function main() {
     await page.goto("/reports?period=custom&from=2024-01-01&through=2024-01-01");
     await page.getByText("No exports in this period.", { exact: true }).waitFor();
     await page.goBack();
-    await page.locator(`a[href*="${job}/book.pdf"]`).waitFor();
+    await earlierDownload.waitFor({state:"attached"});
+    const edition=page.locator("details.report-download").filter({has:earlierDownload});
+    if(await edition.getAttribute("open")===null)await edition.locator("summary").click();
+    await earlierDownload.waitFor({state:"visible"});
+    const [previousFile]=await Promise.all([page.waitForEvent("download"),earlierDownload.click()]);
+    await previousFile.saveAs(`${evidence}/earlier-book.pdf`);
+    assert.deepEqual(await readFile(`${evidence}/earlier-book.pdf`),await readFile(`${source}/initial.pdf`));
     await editLibrary(owner, second, { op: "attach", assets: [additional] });
     const current = (await readBook(owner, second))!;
     const secondMemory = current.visits.find((visit) => visit.day === proof.visits.find((visit) => visit.id === original.memory)?.day)!;

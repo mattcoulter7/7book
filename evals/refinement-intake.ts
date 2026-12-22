@@ -53,10 +53,17 @@ async function capturePair(page: Page, name: string) {
     const geometry = await page.evaluate(() => {
       const progress = document.querySelector<HTMLProgressElement>('progress[aria-label="Upload progress"]');
       const photos = [...document.querySelectorAll<HTMLImageElement>("[aria-label='Selected photos'] img")];
+      const heading = document.querySelector<HTMLElement>("[aria-label='Photo uploads'] h1");
       return { scroll: scrollY, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        progress: progress ? { value: progress.value, max: progress.max } : null, previews: photos.map(photo => ({ width: photo.naturalWidth, height: photo.naturalHeight })) };
+        headingSize: heading ? parseFloat(getComputedStyle(heading).fontSize) : null,
+        progress: progress ? { value: progress.value, max: progress.max, height: progress.getBoundingClientRect().height } : null,
+        previews: photos.map(photo => ({ id: photo.dataset.uploadPreview, width: photo.naturalWidth, height: photo.naturalHeight })) };
     });
     assert.ok(geometry.overflow <= 1, `${name} exceeds the viewport`);
+    if (/^0[345]-(?:zero|partial|approval|safe-handoff|published-receipt)$/u.test(name)) {
+      assert.equal(geometry.headingSize,viewport.width===1440 ? 45 : 30);
+      if(geometry.progress)assert.equal(geometry.progress.height,13);
+    }
     await page.screenshot({ path: resolve(folder, `${name}.png`) });
     await page.screenshot({ path: resolve(folder, `${name}-full.png`), fullPage: true });
     await writeFile(resolve(folder, `${name}.json`), JSON.stringify({ viewport, role: "owner", route: new URL(page.url()).pathname + new URL(page.url()).search, geometry }, null, 2));
@@ -71,6 +78,31 @@ async function waitForPreviews(page: Page, maximum = 192) {
     const previews = [...document.querySelectorAll<HTMLImageElement>("[aria-label='Selected photos'] img")];
     return previews.length === 6 && previews.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0 && Math.max(image.naturalWidth, image.naturalHeight) <= limit);
   }, maximum);
+}
+
+async function previewIdentity(page: Page) {
+  return page.locator("[aria-label='Selected photos'] img").evaluateAll(images => images.map(image => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 8;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image as HTMLImageElement, 0, 0, 8, 8);
+    return { id: (image as HTMLImageElement).dataset.uploadPreview,
+      pixels: Array.from(context.getImageData(0, 0, 8, 8).data) };
+  }));
+}
+
+function assertSamePreviews(before: Awaited<ReturnType<typeof previewIdentity>>, after: Awaited<ReturnType<typeof previewIdentity>>) {
+  assert.equal(before.length, 6);
+  assert.equal(after.length, before.length);
+  for (const [index, original] of before.entries()) {
+    const restored = after[index];
+    // The staged preview and the device's bounded JPEG use different decoders.
+    // Compare their visual content as well as the actual immutable upload IDs.
+    const difference = original.pixels.reduce((total, value, channel) => total + (value - restored.pixels[channel]) ** 2, 0);
+    assert.ok(Math.sqrt(difference / original.pixels.length) < 12, `Intake thumbnail ${index + 1} changed photographs`);
+    assert.ok(original.id, "Every device preview must identify the registered upload");
+    assert.equal(restored.id, original.id, "The same upload stays in its preview position");
+  }
 }
 
 async function waitForTransfer(page: Page, received: number) {
@@ -130,6 +162,7 @@ async function run() {
   const browser = await chromium.launch();
   let intent = "";
   let approvedBeforeClose = false;
+  let selectedPreviews: Awaited<ReturnType<typeof previewIdentity>> = [];
   try {
     const context = await browser.newContext({ baseURL: origin, viewport: viewports[0], timezoneId: "Australia/Melbourne" });
     await authenticate(context, token);
@@ -152,6 +185,7 @@ async function run() {
       const picker = page.waitForEvent("filechooser");await page.locator("#photo-sources").getByRole("button", { name: "Photos", exact: true }).click();await (await picker).setFiles(photos.map(photo => photo.path));
       try {
         await page.getByRole("heading", { name: "Adding your photos", exact: true }).waitFor();await waitForPreviews(page);await waitForTransfer(page, 0);
+        selectedPreviews = await previewIdentity(page);
         await capturePair(page, "03-zero");
         releaseZero();
         await until(async () => (await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM upload_session u JOIN import_batch b ON b.id=u.batch
@@ -159,15 +193,19 @@ async function run() {
         const batch = (await pool.query<{ expected_files: number; received_files: number }>("SELECT expected_files,received_files FROM import_batch WHERE owner=$1 AND book_intent=$2", [owner,intent])).rows[0];
         assert.equal(batch.expected_files, 9);assert.equal(batch.received_files, 3);
         await waitForTransfer(page, 3);assert.equal(await page.getByRole("button", { name: "Approve processing", exact: true }).count(), 0);
+        assertSamePreviews(selectedPreviews, await previewIdentity(page));
         await capturePair(page, "03-partial");
       } finally { releaseZero();releaseRest(); }
 
       const approve = page.getByRole("button", { name: "Approve processing", exact: true });
       await approve.waitFor();const receipt = page.getByRole("region", { name: "Upload receipt" });
       assert.match(await receipt.innerText(), /9 to process/u);assert.match(await receipt.innerText(), /estimated processing cost/u);
-      const staged = (await pool.query<{ id: string }>(`SELECT u.id FROM upload_session u JOIN import_batch b ON b.id=u.batch
-        WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='staged' ORDER BY u.id`, [owner,intent])).rows.map(row => row.id);
+      const staged = (await pool.query<{ id: string; name:string; selection_order:number }>(`SELECT u.id,u.name,u.selection_order FROM upload_session u JOIN import_batch b ON b.id=u.batch
+        WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='staged' ORDER BY u.selection_order`, [owner,intent])).rows;
       assert.equal(staged.length, 9);
+      assert.deepEqual(staged.map(file=>file.selection_order),photos.map(photo=>photo.index));
+      assert.deepEqual(staged.map(file=>file.name),photos.map(photo=>`photo-0${photo.index}.jpg`));
+      assert.deepEqual(staged.slice(0,6).map(file=>file.id),selectedPreviews.map(preview=>preview.id));
       const previews = new Map<string, { mime: string; cache: string }>();
       page.on("response", response => {
         const url = new URL(response.url());
@@ -176,7 +214,8 @@ async function run() {
       });
       await page.reload();await approve.waitFor();await waitForPreviews(page);
       assert.equal(await page.locator("#photo-sources").count(), 0);
-      assert.deepEqual([...previews.keys()].sort(), staged.slice(0, 6));
+      assert.deepEqual([...previews.keys()], selectedPreviews.map(preview => preview.id));
+      assertSamePreviews(selectedPreviews, await previewIdentity(page));
       for (const response of previews.values()) { assert.match(response.mime, /^image\/jpeg/u);assert.match(response.cache, /no-store/u); }
       assert.match(await receipt.innerText(), /9 to process/u);
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM import_approval a JOIN import_batch b ON b.id=a.batch WHERE b.owner=$1 AND b.book_intent=$2", [owner,intent])).rows[0].n, 0);
@@ -189,7 +228,7 @@ async function run() {
       await page.getByText(/saved transfers/u).waitFor({ state: "hidden" });
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM upload_session u JOIN import_batch b ON b.id=u.batch WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='transferring' AND u.approval IS NULL", [owner,intent])).rows[0].n, 0);
       const handedOff=(await pool.query<{received_files:number}>("SELECT received_files FROM import_batch WHERE owner=$1 AND book_intent=$2",[owner,intent])).rows[0];assert.equal(handedOff.received_files,9);
-      await waitForPreviews(page,320);await capturePair(page, "05-safe-handoff");approvedBeforeClose = true;
+      await waitForPreviews(page,320);assertSamePreviews(selectedPreviews, await previewIdentity(page));await capturePair(page, "05-safe-handoff");approvedBeforeClose = true;
     } finally { await context.tracing.stop({ path: resolve(evidence, "real-nine-photo-handoff.zip") });await context.close(); }
   } finally { await browser.close(); }
 
@@ -237,7 +276,14 @@ async function run() {
     await context.tracing.start({screenshots:true,snapshots:true,sources:false});
     try{
     const page=await context.newPage();page.setDefaultTimeout(180_000);
-    await page.goto(`/photos?make=1&intent=${intent}#add-photos`);await page.getByRole("region",{name:"Upload receipt"}).getByRole("link",{name:"View book",exact:true}).click();
+    await page.goto(`/photos?make=1&intent=${intent}#add-photos`);await page.getByRole("region",{name:"Upload receipt"}).getByRole("link",{name:"View book",exact:true}).waitFor();
+    await waitForPreviews(page,320);assertSamePreviews(selectedPreviews,await previewIdentity(page));
+    const published=await pool.query<{id:string;asset:string}>(`SELECT u.id,u.asset FROM upload_session u JOIN import_batch b ON b.id=u.batch
+      WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='uploaded' ORDER BY u.selection_order`,[owner,intent]);
+    assert.deepEqual(published.rows.slice(0,6).map(row=>row.id),selectedPreviews.map(preview=>preview.id));
+    assert.deepEqual(published.rows.map(row=>row.asset),assets.map(asset=>asset.id));
+    await capturePair(page,"05-published-receipt");
+    await page.getByRole("region",{name:"Upload receipt"}).getByRole("link",{name:"View book",exact:true}).click();
     await page.waitForURL(url=>url.pathname===`/projects/${project}`);await page.locator("#book-pages").waitFor();await capturePair(page,"05-returned-proof");
     const current=(await readBook(owner,project))!;
     if(current.blocked) exportBlocked={issues:current.issues,warnings:current.warnings};

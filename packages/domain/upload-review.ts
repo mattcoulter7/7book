@@ -143,8 +143,8 @@ async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string, hi
   if (!entry) throw new BookError("UPLOAD_NOT_FOUND", "Upload not found.", 404);
   // Reports retain the owner's receipt after archiving its source. Archived uploads cannot generate a new approval.
   if(entry.archived)return { entry,quote:null,key:null,staged:[],paused:[] };
-  const { rows: staged } = await tx.query<{ id: string; name: string; bytes: string; photo_hashes: string[]; updated_at: Date }>(`
-    SELECT id,name,bytes,photo_hashes,updated_at FROM upload_session WHERE batch=$1 AND owner=$2 AND state='staged' ORDER BY id`, [batch, owner]);
+  const { rows: staged } = await tx.query<{ id: string; name: string; bytes: string; photo_hashes: string[]; updated_at: Date; selection_order: number | null }>(`
+    SELECT id,name,bytes,photo_hashes,updated_at,selection_order FROM upload_session WHERE batch=$1 AND owner=$2 AND state='staged' ORDER BY id`, [batch, owner]);
   const { rows: paused } = await tx.query<{ id: string; sha256: string; name: string; checksum: string }>(`
     SELECT a.id,a.sha256,a.name,d.checksum FROM asset a
     JOIN import_approval b ON b.id=a.assessment_approval
@@ -180,15 +180,38 @@ export async function readUploadReview(owner: string, batch: string,options?:{hi
     WHERE b.owner=$1 AND b.id=$2 ORDER BY a.approved_at DESC`, [owner, batch]);
   const progress = (await readBatchProgress(owner, [batch])).get(batch);
   const previewUploads = staged.filter(file => hasPhotoExtension(file.name) && file.photo_hashes.length === 1 && Number(file.bytes) <= maxPhotoBytes)
+    .sort((a,b) => (a.selection_order ?? Infinity) - (b.selection_order ?? Infinity) || a.id.localeCompare(b.id))
     .slice(0, 6).map(({ id, name }) => ({ id, name }));
   return { entry, quote, key, history, progress, previewUploads };
+}
+
+export type IntakePreview = { id: string; name: string; order: number | null; state: "waiting" | "staged" | "ready"; asset: string | null };
+
+// An intake keeps the same direct upload identities across approval. A staged
+// photograph is only available through its private preview endpoint, and a
+// published photograph through the ordinary owner-authorised thumbnail route.
+async function readIntakePreviews(owner: string, batch: string) {
+  const { rows } = await pool.query<IntakePreview>(`SELECT u.id,u.name,u.selection_order AS "order",
+    CASE WHEN a.id IS NOT NULL AND d.asset IS NOT NULL THEN 'ready'
+      WHEN u.state='staged' AND u.approval IS NULL AND cardinality(u.photo_hashes)=1 THEN 'staged' ELSE 'waiting' END AS state,
+    CASE WHEN d.asset IS NOT NULL THEN a.id ELSE NULL END AS asset
+    FROM upload_session u JOIN import_batch b ON b.id=u.batch AND b.owner=u.owner
+    JOIN project p ON p.id=b.project AND p.owner=b.owner
+    LEFT JOIN asset a ON a.id=u.asset AND a.owner=u.owner AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+    LEFT JOIN asset_derivative d ON d.asset=a.id AND a.state='ready' AND d.purpose='thumb' AND d.preprocess_version=$3
+    WHERE u.owner=$1 AND u.batch=$2 AND b.canceled_at IS NULL AND p.archived_at IS NULL AND u.review_required
+      AND u.state IN ('transferring','staged','uploaded') AND (u.asset IS NULL OR a.id IS NOT NULL)
+      AND u.bytes<=$4 AND lower(u.name) ~ '\\.(jpg|jpeg|png|webp|heic|heif)$'
+    ORDER BY u.selection_order NULLS LAST,u.relative_dir COLLATE "C",u.name COLLATE "C",u.id LIMIT 6`, [owner,batch,lock.preprocessingVersion,maxPhotoBytes]);
+  return rows;
 }
 
 export async function readProjectUploadReceipts(owner: string, project: string, intent?: string) {
   const rows = await readUploadReviews(owner, 0, intent ? 100 : 25, project, undefined, false, intent);
   return Promise.all(rows.map(async (row) => {
     const review = row.pending ? await readUploadReview(owner, row.id) : null;
-    return { ...row, quote: review?.quote ?? null, key: review?.key ?? null, previewUploads: review?.previewUploads ?? [] };
+    const intakePreviews = intent ? await readIntakePreviews(owner,row.id) : [];
+    return { ...row, quote: review?.quote ?? null, key: review?.key ?? null, previewUploads: review?.previewUploads ?? [], intakePreviews };
   }));
 }
 

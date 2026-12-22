@@ -3,7 +3,7 @@ export function safeProofReturn(value:string|null):string|undefined {
   if(!value)return;
   try {
     const url=new URL(value,"https://7book.invalid");
-    if(url.origin!=="https://7book.invalid"||!["/places","/photos"].includes(url.pathname))return;
+    if(url.origin!=="https://7book.invalid"||!["/places","/photos","/reports"].includes(url.pathname))return;
     return url.pathname+url.search+url.hash;
   } catch { return; }
 }

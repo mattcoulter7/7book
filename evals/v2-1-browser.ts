@@ -136,6 +136,12 @@ async function main(){
           const axe=await page.evaluate(async()=> (await (window as any).axe.run()).violations.map(({id,impact,nodes}:any)=>({id,impact,nodes:nodes.map(({target}:any)=>target)})));
           assert.deepEqual(axe,[]);
           if(engine===chromium&&viewport.width===1440){
+            // Reports only carries the receipt and return route. The earlier
+            // owned-book origin still determines the narrower consent option.
+            await page.goto("/reports?period=all");
+            await page.locator(`a[href*="receipt=${receipt}"]`).click();
+            await bookConsent.waitFor();assert.ok(await bookConsent.isEnabled());
+            assert.equal(await sensitive.isChecked(),false);
             await bookConsent.focus();await page.keyboard.press("Enter");
             await page.getByRole("heading",{name:/Updating places|Place details added/}).waitFor();
             const saved=await until(()=>readContextReceipt(fixture.owner,receipt),result=>result.state==="active"&&!result.checking,"Book-only Timeline did not settle");
@@ -184,7 +190,8 @@ async function main(){
             assert.ok((await sourceIds()).includes(sourceId));
             await source.getByRole("button",{name:"Remove",exact:true}).click();
             await impact.getByText(/may change/).waitFor();
-            await impact.getByRole("button",{name:"Confirm removal",exact:true}).click();
+            await impact.getByRole("heading",{name:"Remove Timeline from Market day?",exact:true}).waitFor();
+            await impact.getByRole("button",{name:"Remove from this book",exact:true}).click();
             await until(sourceIds,ids=>!ids.includes(sourceId),"Timeline source did not retract");
             await until(()=>readBoard(fixture.owner,fixture.project),value=>!value.memories.some(memory=>memory.location==="Market Bakery"),"Book did not retract the automatic placement");
             await assertNoActivation();

@@ -41,9 +41,15 @@ async function main() {
   const archive = await readFile(`${evidence}/takeout.zip`);
   const corrupt = Buffer.from("unreadable photo fixture");
   const batchKey = randomUUID();
-  async function stage(name: string, bytes: Buffer) {
+  async function stage(name: string, bytes: Buffer, selectionOrder?: number) {
     const upload = randomUUID();
-    await registerPhotoUpload({ upload, project, owner, batch: batchKey, name, bytes: bytes.length, review: true });
+    const input={ upload, project, owner, batch: batchKey, name, bytes: bytes.length, review: true,
+      device: selectionOrder!==undefined, selectionOrder };
+    await registerPhotoUpload(input);
+    if(selectionOrder!==undefined){
+      await assert.rejects(registerPhotoUpload({...input,selectionOrder:selectionOrder+10}),/already exists/u);
+      assert.equal((await pool.query("SELECT selection_order FROM upload_session WHERE id=$1",[upload])).rows[0].selection_order,selectionOrder);
+    }
     await writeFile(storagePath(`${photoStaging}/${upload}`), bytes);
     const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=$2,
       lease_until=now()+interval '2 minutes',attempt=attempt+1 WHERE kind='complete' AND input_key=$1 RETURNING *`, [upload, randomUUID()]);
@@ -53,13 +59,17 @@ async function main() {
     assert.equal(stored.state, "staged");
     return { upload, batch: stored.batch };
   }
-  const photo = await stage("portrait.jpg", direct);
+  await assert.rejects(registerPhotoUpload({upload:randomUUID(),project,owner,batch:batchKey,name:"invalid.jpg",bytes:1,device:true,selectionOrder:-1}),/smaller group/u);
+  await assert.rejects(registerPhotoUpload({upload:randomUUID(),project,owner,batch:batchKey,name:"invalid.jpg",bytes:1,device:true,selectionOrder:50000}),/smaller group/u);
+  await assert.rejects(registerPhotoUpload({upload:randomUUID(),project,owner,batch:batchKey,name:"invalid.jpg",bytes:1,selectionOrder:0}),/smaller group/u);
+  const photo = await stage("portrait.jpg", direct,1);
   const zipped = await stage("takeout.zip", archive);
-  const damaged = await stage("damaged.jpg", corrupt);
+  const damaged = await stage("damaged.jpg", corrupt,0);
   const linked = await createProject(owner, { title: "Linked draft", batches: [photo.batch] });
   const initial = await readUploadReview(owner, photo.batch);
   assert.ok(initial.quote && initial.key);
   assert.deepEqual(new Set(initial.previewUploads.map(file => file.id)), new Set([photo.upload, damaged.upload]));
+  assert.deepEqual(initial.previewUploads.map(file=>file.id),[damaged.upload,photo.upload]);
   const receipt = (await readProjectUploadReceipts(owner, project)).find(item => item.id === photo.batch)!;
   assert.deepEqual(receipt.previewUploads, initial.previewUploads);
   const secret = process.env.BETTER_AUTH_SECRET!;

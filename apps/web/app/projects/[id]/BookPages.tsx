@@ -619,7 +619,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
     {undoCrop && !waitingForCrop && <div ref={cropNotice} className="proof-undo" role="status"><strong>Crop saved</strong><button type="button" className="quiet" aria-label="Undo crop" disabled={frameBusy} onClick={()=>void undoSavedCrop()}>Undo</button></div>}
     {page && <div className="print-nav proof-pager">
       <div className="proof-navigation">{hasProofParent ? <button className="quiet proof-back" type="button" onClick={closeLayer}><ArrowLeft size={16}/> Back</button> :
-        <Link className="back-link proof-back" href={accountReturn??"/"} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
+        <Link className="back-link proof-back" href={accountReturn??"/"} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?.startsWith("/reports")?"Back to Reports":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
       {pageControls}
       <div className="proof-navigation proof-settings">{settings}
         {focusedPage && <Link ref={zoom ? undefined : enlarge} href={withProofReturn(selected ? occurrenceLink(project, selected, !zoom) : pageUrl(focusedPage.number, !zoom),accountReturn)} className="icon-button" scroll={false}

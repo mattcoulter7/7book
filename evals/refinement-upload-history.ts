@@ -82,6 +82,13 @@ async function main(){
       const photoLink=dialog.getByRole("link",{name:"View 9 photos",exact:true});
       assert.ok(await photoLink.evaluate(node=>node.classList.contains("coral")));
       assert.ok(await dialog.getByRole("link",{name:"View book",exact:true}).evaluate(node=>node.classList.contains("quiet")));
+      await dialog.getByRole("link",{name:"View book",exact:true}).click();
+      const linkedBook=(await readPhotoUploadReceipt(owner,batch)).books[0].id;
+      await page.waitForURL(url=>url.pathname===`/projects/${linkedBook}`);
+      await page.getByRole("link",{name:"Back to Reports",exact:true}).click();await dialog.waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("batch"),batch);
+      assert.equal(new URL(page.url()).searchParams.get("uploads"),"2");
+      await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,reportAnchor);
       await photoLink.click();
       await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch);
       await page.locator("[data-gallery-photo]").first().waitFor();

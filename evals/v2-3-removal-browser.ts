@@ -10,6 +10,7 @@ import {readContextSources} from "@7book/domain/context-source";
 import {readBoard} from "@7book/domain/board";
 import {readBook} from "@7book/domain/books";
 import {editSharing} from "@7book/domain/sharing";
+import {renameBook} from "@7book/domain/projects";
 import {storagePath} from "@7book/storage";
 import {bookOccurrences,occurrenceLabel} from "@7book/book/occurrences";
 
@@ -102,7 +103,17 @@ async function main(){
     assert.equal((await other.request.get(`/api/photos/map?project=${fixture.coast}`)).status(),404);
     assert.ok(!JSON.stringify((await readBook(owner,fixture.coast))!.scene).includes(marker));
     await other.close();
-    await page.goto("/place-details?return=%2Fphotos");
+    // Create a real separately consented grant of the same Timeline file for
+    // one book. The library-only and everywhere removal choices must remain distinct.
+    await page.goto(`/place-details?book=${fixture.coast}&return=%2Fphotos`);
+    await page.getByLabel("Choose place details",{exact:true}).setInputFiles(".local/v23-ingestion-evidence/Timeline.json");
+    const bookOnly=page.getByRole("button",{name:"This book only · Coast",exact:true});await bookOnly.waitFor();
+    const restrictedReceipt=new URL(page.url()).searchParams.get("receipt")!;assert.ok(restrictedReceipt);
+    await bookOnly.click();
+    const restricted=await until(()=>readContextReceipt(owner,restrictedReceipt),value=>value.state==="active"&&!value.checking,"Restricted Timeline did not settle");
+    assert.equal(restricted.scope,"book");assert.equal(restricted.project,fixture.coast);
+    const restrictedSource=restricted.result?.sources[0]?.sourceId;assert.ok(restrictedSource&&restrictedSource!==timeline);
+    await page.goto("/place-details?manage=1&return=%2Fphotos");
     const source=page.locator(".context-source-row").filter({has:page.getByRole("heading",{name:"Timeline",exact:true})});
     const removal=page.getByRole("dialog",{name:"Confirm place details removal"});
     const removeSource=source.getByRole("button",{name:"Remove from my library",exact:true});
@@ -122,13 +133,54 @@ async function main(){
     assert.equal(await removal.isVisible(),false,"A delayed impact must not reopen a dismissed dialog");
     await page.waitForFunction(()=>document.activeElement?.textContent?.includes("Remove from my library"));
     await removeSource.click();
-    await removal.getByText(/may change/).waitFor();await page.screenshot({path:`${folder}/phone-removal.png`});
+    await removal.getByRole("heading",{name:"Remove Timeline from your library?",exact:true}).waitFor();
+    await removal.getByText(/1 restricted use will remain/).waitFor();
+    await removal.locator("img").evaluateAll(async images=>{for(const image of images)await (image as HTMLImageElement).decode();});
+    await page.screenshot({path:`${folder}/phone-removal.png`});
     await checkScreenAccessibility(page,`${folder}/phone-removal-axe.json`);
     await page.setViewportSize({width:1440,height:900});await page.screenshot({path:`${folder}/desktop-removal.png`});
     await checkScreenAccessibility(page,`${folder}/desktop-removal-axe.json`);
     await page.setViewportSize({width:390,height:844});
-    await removal.getByRole("button",{name:"Confirm removal",exact:true}).click();
-    await until(()=>readContextSources(owner,null),sources=>!sources.some(item=>item.id===timeline),"Timeline source not removed");
+    await removal.getByRole("button",{name:"Remove everywhere instead",exact:true}).click();
+    await removal.getByRole("heading",{name:"Remove Timeline everywhere?",exact:true}).waitFor();
+    await removal.getByText("This also removes every restricted use of this source in your books and uploads.",{exact:true}).waitFor();
+    await removal.getByRole("button",{name:"Limit removal to your library",exact:true}).click();
+    await removal.getByText(/1 restricted use will remain/).waitFor();
+    await removal.getByRole("button",{name:"Remove everywhere instead",exact:true}).click();
+    const confirmEverywhere=removal.getByRole("button",{name:"Remove everywhere",exact:true});
+    await confirmEverywhere.waitFor();
+    await removal.getByText(/may change/).waitFor();
+    await renameBook(owner,fixture.coast,"Coast","Coast edited during removal");
+    const [stale]=await Promise.all([page.waitForResponse(response=>response.request().method()==="POST"&&response.url().endsWith("/api/place-details")&&response.request().postDataJSON()?.op==="remove"),confirmEverywhere.click()]);
+    assert.equal(stale.status(),409);
+    await removal.getByRole("alert").filter({hasText:"Details changed. Check the updated removal before confirming."}).waitFor();
+    assert.ok((await readContextSources(owner,null)).some(source=>source.id===timeline));
+    assert.ok((await readContextSources(owner,null)).some(source=>source.id===restrictedSource));
+    await renameBook(owner,fixture.coast,"Coast edited during removal","Coast");
+    await removal.getByRole("button",{name:"Limit removal to your library",exact:true}).click();
+    await removal.getByText(/1 restricted use will remain/).waitFor();
+    await removal.getByRole("button",{name:"Remove everywhere instead",exact:true}).click();
+    await removal.getByText(/may change/).waitFor();
+    await page.screenshot({path:`${folder}/phone-removal-everywhere.png`});
+    await checkScreenAccessibility(page,`${folder}/phone-removal-everywhere-axe.json`);
+    await page.setViewportSize({width:1440,height:900});await page.screenshot({path:`${folder}/desktop-removal-everywhere.png`});
+    await checkScreenAccessibility(page,`${folder}/desktop-removal-everywhere-axe.json`);await page.setViewportSize({width:390,height:844});
+    // Complete the real request at the server but drop the browser response.
+    // Recovery must confirm removed grants instead of asking indefinitely to retry.
+    type RemovalRequest={op:string;source:string;everywhere:boolean;impact:string};
+    let committed!: (value:{status:number;data:RemovalRequest})=>void;
+    const removed=new Promise<{status:number;data:RemovalRequest}>(resolve=>committed=resolve);
+    await page.route("**/api/place-details",async route=>{
+      const data=route.request().postDataJSON();
+      if(route.request().method()!=="POST"||data?.op!=="remove"){await route.continue();return;}
+      const response=await route.fetch();committed({status:response.status(),data});await route.abort("failed");
+    },{times:1});
+    await confirmEverywhere.click();const removalResult=await removed;assert.equal(removalResult.status,200);
+    await removal.waitFor({state:"hidden"});await page.getByRole("status").filter({hasText:"Timeline removed everywhere."}).waitFor();
+    const replay=await context.request.post("/api/place-details",{headers:{origin},data:removalResult.data});assert.equal(replay.status(),404);
+    await until(()=>readContextSources(owner,null),sources=>!sources.some(item=>item.id===timeline||item.id===restrictedSource),"Both Timeline grants must be removed");
+    await page.goto(`/place-details?receipt=${fixture.second}`);await page.getByRole("heading",{name:"Timeline removed",exact:true}).waitFor();
+    assert.deepEqual((await receiptDetails(owner,fixture.second)).activeSources,[]);
     await context.tracing.stop({path:`${folder}/trace.zip`});await context.close();
     for(const book of [fixture.coast,fixture.weekend]){
       const board=await until(()=>readBoard(owner,book),board=>!board.memories.some(memory=>memory.location==="Market Bakery"),"Source-dependent visit was not removed");

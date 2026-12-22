@@ -90,6 +90,18 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const chart = [{ label: hosted ? "Credits used" : "Photos processed", values: rows.map(row=>hosted?row.credits:row.photos) }];
   const processed=rows.reduce((sum,row)=>sum+row.photos,0);
   const costSummary=[...totals].map(([key,cost])=>money(cost,key.split(" ")[0])+" "+key.split(" ")[1]).join(" · ");
+  const contextHistory = range&&(contextReceipts.length>0||contextPage>1)&&<section id="report-context-history" className="workspace-section report-context-card"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?manage=1&imports=${contextPage}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
+    <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map(receipt=>{
+      const source=receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details";
+      const sameSource=contextReceipts.filter(other=>other.products.map(product=>contextLabel[product.product]).join(", ")===receipt.products.map(product=>contextLabel[product.product]).join(", ")&&timestamp.format(new Date(other.createdAt))===timestamp.format(new Date(receipt.createdAt))).length>1;
+      const anchor=`context-receipt-${receipt.id}`;
+      return <li key={receipt.id}><Link id={anchor} className="report-row" href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(`${contextReportPath(contextPage)}#${anchor}`)}`}>
+        <span className="report-thumb"><FileText size={23} aria-hidden="true"/></span><span className="report-row-main"><strong>{source}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time>{sameSource&&<small>{receipt.files[0]?.name??"Place details"} · {receipt.id.slice(-6)}</small>}</span>
+        <span className="report-row-status"><strong>0 credits</strong><small>{receipt.state==="confirmed"||receipt.checking?"View progress":receipt.state==="active"?"Saved details":receipt.state==="inspecting"?"Continue import":"Import details"}</small></span><ChevronRight size={18} aria-hidden="true"/>
+      </Link></li>;
+    })}</ul>
+    {(contextPage>1||contextReceipts.length>contextHistoryPageSize)&&<nav className="photo-actions" aria-label="Place detail report pages"><span>Page {contextPage}</span>{contextPage>1&&<Link href={`${contextReportPath(contextPage-1)}#report-context-history`}>Newer imports</Link>}{contextReceipts.length>contextHistoryPageSize&&<Link href={`${contextReportPath(contextPage+1)}#report-context-history`}>Older imports</Link>}</nav>}
+  </section>;
   return <section className={`workspace-content reports-page${" report-cards"}`}>
     <header className="section-heading report-heading"><div className="report-heading-title"><Link className="back-link" href={helpReturn??"/"}><ArrowLeft size={16} aria-hidden="true"/>{helpReturn?"Back to Help":"Back"}</Link><h1 id="reports-heading" tabIndex={-1}>Reports</h1></div><ReportPeriod key={period} period={period} from={from} through={through} returnPath={helpReturn} /></header>
     {<div className="report-overview">
@@ -100,7 +112,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     </div>}
     {completedReceipt&&photoReceiptPath&&review&&<ReceiptModal owner={user.id} key={completedReceipt.id} closePath={reportPath()} batch={completedReceipt.id}>
       <div className="receipt-identity">{completedReceipt.representative&&<img src={`/api/photos/${completedReceipt.representative}/thumbnail`} alt="Photo from this upload"/>}
-        <div><strong>{completedReceipt.title}</strong><time dateTime={completedReceipt.created_at.toISOString()}>{timestamp.format(completedReceipt.created_at)}</time></div></div>
+        <div><strong>{completedReceipt.title}</strong>{review.entry.name.join(", ")!==completedReceipt.title&&review.entry.name.some(name=>/\.zip$/iu.test(name))&&<small>{review.entry.name.join(", ")}</small>}<time dateTime={completedReceipt.created_at.toISOString()}>{timestamp.format(completedReceipt.created_at)}</time></div></div>
       <dl className="receipt-totals">
         <div><dt>Photos in this upload</dt><dd>{number.format(completedReceipt.recordedPhotos)}</dd></div>
         {completedReceipt.recordedPhotos!==completedReceipt.photos&&<div><dt>Still available</dt><dd>{number.format(completedReceipt.photos)}</dd></div>}
@@ -120,8 +132,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         {review.progress?.processing?.active&&<p>{review.progress.processing.done} of {review.progress.processing.total} photos processed. Previously approved processing is still running.</p>}
       </>}
       {(completedReceipt.books.length>0||completedReceipt.photos>0)&&<div className="receipt-actions">
-        {completedReceipt.books.length===1&&<Link className={`button ${completedReceipt.photos>0?"quiet":"coral"}`} href={`/projects/${completedReceipt.books[0].id}?view=book`}>View book</Link>}
-        {completedReceipt.books.length>1&&<details><summary>View book ({completedReceipt.books.length})</summary><ul className="receipt-books">{completedReceipt.books.map(book=><li key={book.id}><Link href={`/projects/${book.id}?view=book`}>{book.title}</Link></li>)}</ul></details>}
+        {completedReceipt.books.length===1&&<Link className={`button ${completedReceipt.photos>0?"quiet":"coral"}`} href={`/projects/${completedReceipt.books[0].id}?${new URLSearchParams({view:"book",return:photoReceiptPath})}`}>View book</Link>}
+        {completedReceipt.books.length>1&&<details><summary>View book ({completedReceipt.books.length})</summary><ul className="receipt-books">{completedReceipt.books.map(book=><li key={book.id}><Link href={`/projects/${book.id}?${new URLSearchParams({view:"book",return:photoReceiptPath})}`}>{book.title}</Link></li>)}</ul></details>}
         {completedReceipt.photos>0&&<ScopedGalleryLink owner={user.id} className="button coral receipt-photos-link" href={`/photos?${new URLSearchParams({batch:completedReceipt.id,return:photoReceiptPath})}`}>View {plural(completedReceipt.photos,"photo")}</ScopedGalleryLink>}
       </div>}
       {review.history.length>0&&<details><summary>Approved estimates</summary><ul>{review.history.map(({approved_at,quote})=><li key={approved_at.toISOString()}>{timestamp.format(approved_at)} · {quoteCost(quote)} · {plural(quote.toProcess,"photo")} to process</li>)}</ul></details>}
@@ -200,7 +212,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         <button className="quiet" type="submit">Recalculate historical costs</button>
       </form>}
     </details>}
-    {<section className="workspace-section report-upload-card">
+    {contextPage>1&&contextHistory}
+    {<section className={`workspace-section report-upload-card${!batches.length?" report-empty":""}`}>
       <h2>Uploads</h2>
       {!batches.length&&<p>No photo uploads in this period.</p>}
       <RefreshWhilePending pending={Boolean(batches.some(entry=>!entry.canceled&&(!entry.archived&&entry.preparing||entry.progress?.processing?.active||entry.progress?.scan?.active||entry.activeFiles>0)))} timeout={0} />
@@ -211,10 +224,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         const cost=summary?(hosted?plural(summary.credits,"credit"):summary.costs.map(cost=>`${money(cost.cost,cost.currency)} ${cost.actual?"reported":"estimated"}`).join(" · ")||
           (summary.assessed?"Price unavailable":"No new charge")):undefined;
         const title=summary?.title??entry.name;
+        const archiveName=entry.name!==title&&/\.zip(?:,|$)/iu.test(entry.name)?entry.name:undefined;
         return <li key={entry.id}>
           <UploadReceiptLink owner={user.id} batch={entry.id} href={reportPath({batch:entry.id})}>
             <span className="report-thumb">{summary?.representative?<img src={`/api/photos/${summary.representative}/thumbnail`} alt="" loading="lazy"/>:<FileImage size={23} aria-hidden="true"/>}</span>
-            <span className="report-row-main"><strong>{title}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time>
+            <span className="report-row-main"><strong>{title}</strong>{archiveName&&<small>{archiveName}</small>}<time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time>
               <small>{summary&&summary.recordedPhotos>0?plural(summary.recordedPhotos,"photo"):entry.receivedFiles>0?plural(entry.receivedFiles,"received file"):"No photos received"}{summary&&summary.recordedPhotos!==summary.photos?` · ${plural(summary.photos,"photo")} available`:""}</small></span>
             <span className="report-row-status"><strong>{entry.pending&&!entry.archived?"Review estimate":cost??""}</strong>{active&&cost&&!entry.pending&&<small>So far</small>}<small>{action}</small>{entry.archived&&entry.pending>0&&!entry.canceled&&<small>Approval pending</small>}{entry.archived&&entry.missingFiles>0&&!entry.canceled&&<small>{entry.receivedFiles} of {entry.expectedFiles} files received</small>}{!hosted&&Boolean(summary?.unpriced)&&<small>Some prices unavailable</small>}</span><ChevronRight size={18} aria-hidden="true"/>
           </UploadReceiptLink>
@@ -263,7 +277,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       {!hosted && <p>Costs cover completed photo assessments. {operator ? "Reported costs come from the processing service. Estimates use saved rates and the best available token counts." : "Reported amounts reflect available processing receipts. Estimated amounts use your approved rates."}</p>}
       </details>
     </section>}
-    {<section className="workspace-section"><h2>Downloads</h2>
+    {<section className={`workspace-section${!downloads.length?" report-empty":""}`}><h2>Downloads</h2>
       {!downloads.length ? <p>No exports in this period.</p> : <ul className="report-uploads report-downloads">{downloads.slice(0,25).map(job=>{
         const ready=job.state==="done"&&job.expires_at>new Date();
         const state=ready?"Ready":job.state==="done"?"Expired":job.state==="failed"?"Could not finish":"Making files";
@@ -271,20 +285,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         return <li key={job.id}>{ready?<details className="report-download"><summary className="report-row">{identity}<ChevronRight size={18} aria-hidden="true"/></summary><div className="photo-actions report-download-actions"><a className="quiet button" href={`/api/projects/${job.project}/exports/${job.id}/book.pdf`}>Download PDF</a><a href={`/api/projects/${job.project}/exports/${job.id}/${job.pageImages?"page-images.zip":"pages.zip"}`}>Print files</a></div></details>:<div className="report-row">{identity}</div>}</li>;
       })}</ul>}
       {(downloadPage > 1 || downloads.length > 25) && <nav className="photo-actions" aria-label="Download report pages">
+        <span>Page {downloadPage}</span>
         {downloadPage > 1 && <Link href={reportPath({downloads:String(downloadPage-1)})}>Newer downloads</Link>}
         {downloads.length > 25 && <Link href={reportPath({downloads:String(downloadPage+1)})}>Older downloads</Link>}
       </nav>}
     </section>}
-    {range&&(contextReceipts.length>0||contextPage>1)&&<section className="workspace-section report-context-card"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?manage=1&imports=${contextPage}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
-      <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map(receipt=>{
-        const source=receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details";
-        const sameSource=contextReceipts.filter(other=>other.products.map(product=>contextLabel[product.product]).join(", ")===receipt.products.map(product=>contextLabel[product.product]).join(", ")&&timestamp.format(new Date(other.createdAt))===timestamp.format(new Date(receipt.createdAt))).length>1;
-        return <li key={receipt.id}><Link className="report-row" href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>
-          <span className="report-thumb"><FileText size={23} aria-hidden="true"/></span><span className="report-row-main"><strong>{source}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time>{sameSource&&<small>{receipt.files[0]?.name??"Place details"} · {receipt.id.slice(-6)}</small>}</span>
-          <span className="report-row-status"><strong>0 credits</strong><small>{receipt.state==="confirmed"||receipt.checking?"View progress":"Import details"}</small></span><ChevronRight size={18} aria-hidden="true"/>
-        </Link></li>;
-      })}</ul>
-      {(contextPage>1||contextReceipts.length>contextHistoryPageSize)&&<nav className="photo-actions" aria-label="Place detail report pages"><span>Page {contextPage}</span>{contextPage>1&&<Link href={contextReportPath(contextPage-1)}>Newer imports</Link>}{contextReceipts.length>contextHistoryPageSize&&<Link href={contextReportPath(contextPage+1)}>Older imports</Link>}</nav>}
-    </section>}
+    {contextPage===1&&contextHistory}
   </section>;
 }
