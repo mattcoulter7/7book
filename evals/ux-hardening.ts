@@ -203,6 +203,7 @@ async function main() {
       await page.getByRole("button", { name: "Try this export again" }).click();
       await page.getByText("Export requested again. It uses the same pages as before.").waitFor();
       await visit(page, preview);
+      await page.getByRole("button",{name:"Making files",exact:true}).click();
       await page.locator(".export-list").getByText("Waiting", { exact: true }).waitFor();
       const { rows } = await pool.query("SELECT id,snapshot,state,attempt FROM export_job WHERE project=$1", [project]);
       assert.deepEqual(rows, [{ ...job, state: "pending", attempt: 0 }]);

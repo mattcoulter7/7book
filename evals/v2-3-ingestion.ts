@@ -17,7 +17,7 @@ import { readBook, editBook } from "@7book/domain/books";
 import { readBoard } from "@7book/domain/board";
 import { storagePath } from "@7book/storage";
 import { effectivePhotoPlacement } from "@7book/domain/place-day";
-import {bookOccurrences} from "@7book/book/occurrences";
+import {bookOccurrences,occurrenceLink} from "@7book/book/occurrences";
 
 const evidence=".local/v23-ingestion-evidence";
 const hash=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
@@ -49,7 +49,18 @@ async function main(){
   async function close(session:Awaited<ReturnType<typeof open>>){await session.context.tracing.stop({path:`${evidence}/trace-${++traceNumber}.zip`});await session.context.close();}
   async function capturePair(page:Page,label:string,fullPage=false){
     for(const viewport of [{width:1440,height:900},{width:390,height:844}]){
-      await page.setViewportSize(viewport);await page.evaluate(async()=>{await document.fonts.ready;await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))});
+      await page.setViewportSize(viewport);await page.evaluate(async()=>{
+        await document.fonts.ready;
+        for(const node of document.images){
+          const rect=node.getBoundingClientRect();
+          if(rect.width>0&&rect.bottom>0&&rect.top<innerHeight)await node.decode();
+        }
+        for(const node of document.querySelectorAll<SVGImageElement>(".book-leaf svg image")){
+          const rect=node.getBoundingClientRect(),source=node.getAttribute("href");
+          if(source&&rect.width>0&&rect.bottom>0&&rect.top<innerHeight){const image=new Image();image.src=source;await image.decode();}
+        }
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+      });
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),`${label} overflow at ${viewport.width}`);
       await page.screenshot({path:`${evidence}/${label}${viewport.width===390?"-phone":""}.png`,fullPage});
     }
@@ -147,7 +158,9 @@ async function main(){
       const proof=await readBook(owner,project);assert.ok(proof);
       const printed=bookOccurrences(proof.scene).byAsset[assets[2].id]?.find(item=>item.role==="interior");assert.ok(printed,"The newly resolved visit needs an actual printed photo frame");
       assert.equal(proof.visits.find(visit=>visit.id===printed.memory)?.title,"Market Bakery");
-      await session.page.goto(`/projects/${project}?view=book`);await session.page.locator("#book-pages").waitFor();await capturePair(session.page,`book-${index}`);
+      await session.page.goto(occurrenceLink(project,printed));await session.page.locator(`[data-frame-asset="${assets[2].id}"][data-frame-page="${printed.page}"][aria-pressed="true"]`).waitFor();
+      await capturePair(session.page,`combined-proof-${index}`);
+      await session.page.goto(`/projects/${project}?view=book&page=1`);await session.page.locator("#book-pages").waitFor();await capturePair(session.page,`book-${index}`);
       const response=await session.context.request.get(`/api/projects/${project}/exports/${after[index].job}/book.pdf`);assert.ok(response.ok());const bytes=await response.body();assert.equal(bytes.subarray(0,4).toString(),"%PDF");await writeFile(`${evidence}/book-${index}.pdf`,bytes);
       const png=await session.context.request.get(`/api/projects/${project}/exports/${after[index].job}/page-2.png`);assert.ok(png.ok());assert.equal((await png.body()).subarray(1,4).toString(),"PNG");await writeFile(`${evidence}/page-${index}.png`,await png.body());
       const matchedPage=await session.context.request.get(`/api/projects/${project}/exports/${after[index].job}/page-${printed.page}.png`);assert.ok(matchedPage.ok());await writeFile(`${evidence}/matched-page-${index}.png`,await matchedPage.body());

@@ -21,7 +21,7 @@ async function main() {
   const results = [];
   const errors:{width:number;message:string}[]=[];
   try {
-    for (const width of process.argv.includes("--quick") ? [1440] : [320,390,760,761,768,800,801,1024,1440,1920]) {
+    for (const width of process.argv.includes("--quick") ? [1440] : [320,350,351,390,760,761,768,800,801,1024,1440,1920]) {
       const height = width === 390 ? 844 : width === 768 ? 1024 : 900;
       const context = await browser.newContext({ baseURL: origin, viewport: { width, height }, hasTouch: width <= 760, reducedMotion: "reduce" });
       await authenticate(context, token);
@@ -59,6 +59,18 @@ async function main() {
       assert.equal(measure.overflow, false);
       assert.deepEqual(measure.collisions,[],"Pager controls must not overlap");
       results.push({ width, ...measure });
+      if(width===390){
+        const selected=page.locator(`[data-frame-asset="${occurrence.asset}"][data-frame-page="${occurrence.page}"][aria-pressed="true"]`);
+        for(const rotated of [{width:844,height:390},{width:390,height:844}]){
+          await page.setViewportSize(rotated);await selected.waitFor();
+          await page.waitForFunction(single=>document.querySelector(".book-spread")?.classList.contains("book-single-page")===single,rotated.width<=760);
+          assert.equal(new URL(page.url()).searchParams.get("photo"),occurrence.asset);
+        }
+        await page.getByRole("link",{name:"Enlarge preview",exact:true}).click();
+        await page.locator("dialog.preview-dialog[open]").waitFor();await selected.waitFor();
+        await page.keyboard.press("Escape");await page.locator("dialog.preview-dialog[open]").waitFor({state:"hidden"});await selected.waitFor();
+        assert.equal(new URL(page.url()).searchParams.get("photo"),occurrence.asset);
+      }
       await context.close();
     }
   } finally { await browser.close(); }
