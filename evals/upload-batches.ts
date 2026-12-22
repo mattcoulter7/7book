@@ -4,7 +4,7 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import archiver from "archiver";
-import { chromium, firefox, webkit, type Page } from "playwright";
+import { chromium, firefox, webkit, type Browser, type Page } from "playwright";
 import { pool, transaction } from "@7book/db";
 import { cleanFinishedUploads, photoStaging, registerPhotoUpload, runIngestionTask } from "@7book/domain/photo-ingestion";
 import { readAccountGallery } from "@7book/domain/account-gallery";
@@ -16,6 +16,52 @@ import { authenticate, origin, seed } from "./wave31-fixture";
 
 const evidence = ".local/upload-batch-evidence";
 const archiveName = "Coast and country – original photos from the summer road trip.zip";
+
+function milestone(message: string) {
+  console.log(`[upload batches] ${message}`);
+}
+
+// Playwright's selector timeout does not bound a promise returned by page.evaluate.
+async function withinBrowserDeadline<T>(operation: Promise<T>, description: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${description}`)), 30_000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function finishBrowserWork(operation: Promise<unknown>, description: string, failed: boolean) {
+  try { await withinBrowserDeadline(operation, description); }
+  catch (error) {
+    if (!failed) throw error;
+    console.error(`[upload batches] ${description} failed during cleanup`, error);
+  }
+}
+
+async function withBrowser(browser: Browser, name: string, run: () => Promise<void>) {
+  let failed = false;
+  try { await run(); }
+  catch (error) { failed = true; throw error; }
+  finally { await finishBrowserWork(browser.close(), `${name} browser close`, failed); }
+}
+
+async function withTrace(page: Page, name: string, run: () => Promise<void>) {
+  const context = page.context();
+  await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
+  let failed = false;
+  try { await run(); }
+  catch (error) {
+    failed = true;
+    try { await page.screenshot({ path: `${evidence}/${name}-failure.png`, timeout: 10_000 }); }
+    catch (captureError) { console.error(`[upload batches] ${name} failure screenshot unavailable`, captureError); }
+    throw error;
+  } finally {
+    try { await finishBrowserWork(context.tracing.stop({ path: `${evidence}/${name}.zip` }), `${name} trace export`, failed); }
+    catch (error) { failed = true; throw error; }
+    finally { await finishBrowserWork(context.close(), `${name} context close`, failed); }
+  }
+}
 
 async function complete(upload: string) {
   const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',attempt=1,
@@ -98,6 +144,8 @@ async function verifyLargeReuse(page: Page, owner: string, project: string, asse
 }
 
 async function check() {
+  await mkdir(evidence, { recursive: true });
+  milestone("Seeding fixture");
   const fixture = await seed();
   const { project, empty, assets, token } = fixture;
   const { rows: [{ owner }] } = await pool.query<{ owner: string }>("SELECT owner FROM project WHERE id=$1", [project]);
@@ -113,6 +161,7 @@ async function check() {
   files.forEach((bytes, index) => archive.append(bytes, { name: `Folder ${index}/photo.jpg` }));
   await archive.finalize();
   await written;
+  milestone("ZIP staged; completing archive ingest");
   await registerPhotoUpload({ upload, owner, project, batch, name: archiveName, bytes: (await stat(path)).size });
   await complete(upload);
   const { rows: [first] } = await pool.query<{ id: string; archive_names: string[] }>(
@@ -121,6 +170,7 @@ async function check() {
   const { rows: entries } = await pool.query<{ id: string }>("SELECT id FROM upload_session WHERE batch=$1 AND id<>$2", [first.id, upload]);
   assert.equal(entries.length, 2);
   for (const entry of entries) await complete(entry.id);
+  milestone("ZIP entries complete; verifying upload provenance");
   await transaction(async (tx) => {
     await tx.query("UPDATE import_batch SET created_at='2025-05-01T09:30:00Z' WHERE id=$1", [first.id]);
     await tx.query(`INSERT INTO import_batch(id,project,owner,client_key,created_at) VALUES
@@ -137,111 +187,136 @@ async function check() {
   assert.deepEqual(gallery.photos.filter((photo) => photo.upload?.id === secondBatch).map(({ id }) => id), [assets[2]]);
   assert.equal(gallery.photos.find(({ id }) => id === assets[3])?.upload, null);
 
-  await mkdir(evidence, { recursive: true });
+  milestone("Upload provenance verified");
   for (const engine of [chromium, firefox, webkit]) {
+    milestone(`${engine.name()} launch`);
     const browser = await engine.launch();
-    try {
+    await withBrowser(browser, engine.name(), async () => {
       const touch = engine.name() === "webkit";
       const context = await browser.newContext({ baseURL: origin, timezoneId: "UTC", hasTouch: touch,
         reducedMotion: "reduce", viewport: { width: touch ? 390 : 1440, height: 900 } });
       await authenticate(context, token);
       const page = await context.newPage();
-      const chooser = page.getByRole("combobox", { name: "Group photos by" });
-      if (engine.name() === "chromium") {
-        // Reproduce the cold-load race on the real page. Delay only hydration
-        // scripts; the server-rendered gallery and native selects are real.
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        let scripts = 0;
-        const pattern = "**/_next/static/**/*.js*";
-        await page.route(pattern, async route => { scripts++; await gate; await route.continue(); });
-        try {
-          await page.goto("/photos", { waitUntil: "commit" });
-          await chooser.waitFor({ state: "visible" });
-          assert.ok(scripts > 0, "The browser must be waiting for real hydration scripts");
-          for (const name of ["Group photos by", "Filter by book", "Filter by photo details", "Sort photos"]) {
-            assert.equal(await page.getByRole("combobox", { name, exact: true }).isDisabled(), true, `${name} must not accept a lost pre-hydration choice`);
+      await withTrace(page, engine.name(), async () => {
+        const chooser = page.getByRole("combobox", { name: "Group photos by" });
+        if (engine.name() === "chromium") {
+          // Reproduce the cold-load race on the real page. Delay only hydration
+          // scripts; the server-rendered gallery and native selects are real.
+          let release!: () => void;
+          const gate = new Promise<void>(resolve => { release = resolve; });
+          let scripts = 0;
+          const pattern = "**/_next/static/**/*.js*";
+          let hydrationFailed = false;
+          await page.route(pattern, async route => { scripts++; await gate; await route.continue(); });
+          try {
+            milestone("Chromium awaiting real server-rendered gallery with hydration held");
+            await page.goto("/photos", { waitUntil: "commit" });
+            await chooser.waitFor({ state: "visible" });
+            assert.ok(scripts > 0, "The browser must be waiting for real hydration scripts");
+            for (const name of ["Group photos by", "Filter by book", "Filter by photo details", "Sort photos"]) {
+              assert.equal(await page.getByRole("combobox", { name, exact: true }).isDisabled(), true, `${name} must not accept a lost pre-hydration choice`);
+            }
+            const hydrated = page.waitForResponse(response => response.url().includes("/api/activity?snapshot=1"));
+            release();
+            assert.ok((await hydrated).ok());
+            milestone("Chromium hydration completed; draining held script handlers");
+          } catch (error) {
+            hydrationFailed = true;
+            throw error;
+          } finally {
+            release();
+            await finishBrowserWork(page.unrouteAll({ behavior: "wait" }), "held hydration handlers to finish", hydrationFailed);
           }
-          const hydrated = page.waitForResponse(response => response.url().includes("/api/activity?snapshot=1"));
-          release();
-          assert.ok((await hydrated).ok());
-        } finally { release(); await page.unroute(pattern); }
-      } else await page.goto("/photos");
-      await chooser.selectOption("upload");
-      const group = page.locator(`[data-gallery-group="${first.id}"]`);
-      await group.waitFor({ state: "attached" });
-      await group.scrollIntoViewIfNeeded();
-      await group.getByRole("heading", { name: archiveName, exact: true }).waitFor();
-      assert.equal(await chooser.inputValue(), "upload");
-      assert.equal(await group.locator("[data-gallery-photo]").count(), 2);
-      for (const width of engine.name() === "chromium" ? [390, 768, 1024, 1440, 1920, 320] : [touch ? 390 : 1440]) {
-        await page.setViewportSize({ width, height: 900 });
-        await page.evaluate(async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); });
-        await page.waitForFunction(() => {
-          const grid = document.querySelector(".gallery-photos")!;
-          const largeGroup = grid.querySelector('[data-gallery-group="unknown-upload"]')!;
-          return Math.abs(grid.clientWidth - largeGroup.clientWidth) <= 1;
-        });
+        } else await page.goto("/photos");
+        milestone(`${engine.name()} grouped upload controls ready`);
+        await chooser.selectOption("upload");
+        const group = page.locator(`[data-gallery-group="${first.id}"]`);
+        await group.waitFor({ state: "attached" });
         await group.scrollIntoViewIfNeeded();
-        await verifyGeometry(page);
-        await group.locator("img").evaluateAll((images) => Promise.all(images.map((image) => (image as HTMLImageElement).decode())));
-        await page.locator("nextjs-portal").evaluateAll((nodes) => nodes.forEach((node) => { (node as HTMLElement).style.display = "none"; }));
-        await page.screenshot({ path: `${evidence}/${engine.name()}-${width}.png` });
-      }
-      const select = group.getByRole("checkbox");
-      if (touch) {
-        await page.getByRole("button", { name: "Select", exact: true }).tap();
-        await page.getByRole("toolbar", { name: "Selected photo actions", exact: true }).waitFor();
-        await group.scrollIntoViewIfNeeded();
-        assert.equal(await select.evaluate(node => getComputedStyle(node).pointerEvents), "auto");
-        await select.tap();
-      } else await select.press("Space");
-      await page.getByText("2 selected", { exact: true }).waitFor();
-      if (engine.name() === "chromium") await page.screenshot({ path: `${evidence}/chromium-selected.png` });
-      await chooser.selectOption("date");
-      await group.waitFor({ state: "detached" });
-      assert.equal(await page.locator(".wave-tile.chosen").count(), 2);
-      await chooser.selectOption("upload");
-      await group.waitFor();
-      assert.equal(await select.getAttribute("aria-checked"), "true");
-      if (engine.name() === "chromium") {
-        if (process.env.WAVE31_AXE_SOURCE) {
-          await page.addScriptTag({ path: process.env.WAVE31_AXE_SOURCE });
-          const violations = await page.evaluate(async (batchId) => {
-            const { axe } = window as unknown as { axe: { run: (context: string[], config: unknown) => Promise<{
-              violations: { id: string }[];
-            }> } };
-            const result = await axe.run([".gallery-grouping", `[data-gallery-group="${batchId}"]`],
-              { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
-            return result.violations.map(({ id }) => id);
-          }, first.id);
-          assert.deepEqual(violations, []);
+        await group.getByRole("heading", { name: archiveName, exact: true }).waitFor();
+        assert.equal(await chooser.inputValue(), "upload");
+        assert.equal(await group.locator("[data-gallery-photo]").count(), 2);
+        for (const width of engine.name() === "chromium" ? [390, 768, 1024, 1440, 1920, 320] : [touch ? 390 : 1440]) {
+          milestone(`${engine.name()} ${width}px: layout and fonts`);
+          await page.setViewportSize({ width, height: 900 });
+          await withinBrowserDeadline(page.evaluate(async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); }), `${engine.name()} ${width}px browser fonts and paint`);
+          await page.waitForFunction(() => {
+            const grid = document.querySelector(".gallery-photos")!;
+            const largeGroup = grid.querySelector('[data-gallery-group="unknown-upload"]')!;
+            return Math.abs(grid.clientWidth - largeGroup.clientWidth) <= 1;
+          });
+          await group.scrollIntoViewIfNeeded();
+          await verifyGeometry(page);
+          milestone(`${engine.name()} ${width}px: decoding actual upload images`);
+          const decoded = await withinBrowserDeadline(group.locator("img").evaluateAll(async images => {
+            const photos=images as HTMLImageElement[];
+            await Promise.all(photos.map(photo=>photo.decode()));
+            return photos.map(photo=>({ complete:photo.complete, width:photo.naturalWidth, height:photo.naturalHeight }));
+          }),`${engine.name()} ${width}px upload images to decode`);
+          assert.equal(decoded.length,2);
+          assert.ok(decoded.every(photo=>photo.complete&&photo.width>0&&photo.height>0),"Both uploaded photo previews must decode");
+          await page.locator("nextjs-portal").evaluateAll((nodes) => nodes.forEach((node) => { (node as HTMLElement).style.display = "none"; }));
+          await page.screenshot({ path: `${evidence}/${engine.name()}-${width}.png` });
         }
-        await page.getByRole("button", { name: "Use in book", exact: true }).click();
-        const action = page.getByRole("dialog", { name: "Use 2 photos", exact: true });
-        await action.getByRole("button", { name: /^Empty book/ }).waitFor();
-        const attaching = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
-          && response.request().method() === "POST");
-        await action.getByRole("button", { name: /^Empty book/ }).click();
-        const response = await attaching;
-        const attached = await response.json();
-        assert.ok(response.ok(), JSON.stringify(attached));
-        assert.deepEqual([...attached.assets].sort(), assets.slice(0, 2).sort());
-        await page.getByText("Photos added to the book.", { exact: false }).waitFor();
-        await page.reload();
+        milestone(`${engine.name()} viewport geometry passed; exercising selected batch`);
+        const select = group.getByRole("checkbox");
+        if (touch) {
+          await page.getByRole("button", { name: "Select", exact: true }).tap();
+          await page.getByRole("toolbar", { name: "Selected photo actions", exact: true }).waitFor();
+          await group.scrollIntoViewIfNeeded();
+          assert.equal(await select.evaluate(node => getComputedStyle(node).pointerEvents), "auto");
+          await select.tap();
+        } else await select.press("Space");
+        await page.getByText("2 selected", { exact: true }).waitFor();
+        if (engine.name() === "chromium") await page.screenshot({ path: `${evidence}/chromium-selected.png` });
+        await chooser.selectOption("date");
+        await group.waitFor({ state: "detached" });
+        assert.equal(await page.locator(".wave-tile.chosen").count(), 2);
         await chooser.selectOption("upload");
         await group.waitFor();
-        const target = await readAccountGallery(owner, empty);
-        assert.deepEqual(target.photos.map(({ id }) => id), assets.slice(0, 2));
-      }
-    } finally { await browser.close(); }
+        assert.equal(await select.getAttribute("aria-checked"), "true");
+        if (engine.name() === "chromium") {
+          if (process.env.WAVE31_AXE_SOURCE) {
+            await page.addScriptTag({ path: process.env.WAVE31_AXE_SOURCE });
+            const violations = await withinBrowserDeadline(page.evaluate(async (batchId) => {
+              const { axe } = window as unknown as { axe: { run: (context: string[], config: unknown) => Promise<{
+                violations: { id: string }[];
+              }> } };
+              const result = await axe.run([".gallery-grouping", `[data-gallery-group="${batchId}"]`],
+                { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+              return result.violations.map(({ id }) => id);
+            }, first.id),"Chromium batch accessibility scan");
+            assert.deepEqual(violations, []);
+          }
+          await page.getByRole("button", { name: "Use in book", exact: true }).click();
+          const action = page.getByRole("dialog", { name: "Use 2 photos", exact: true });
+          await action.getByRole("button", { name: /^Empty book/ }).waitFor();
+          const attaching = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/library"
+            && response.request().method() === "POST");
+          await action.getByRole("button", { name: /^Empty book/ }).click();
+          const response = await attaching;
+          const attached = await response.json();
+          assert.ok(response.ok(), JSON.stringify(attached));
+          assert.deepEqual([...attached.assets].sort(), assets.slice(0, 2).sort());
+          await page.getByText("Photos added to the book.", { exact: false }).waitFor();
+          await page.reload();
+          await chooser.selectOption("upload");
+          await group.waitFor();
+          const target = await readAccountGallery(owner, empty);
+          assert.deepEqual(target.photos.map(({ id }) => id), assets.slice(0, 2));
+        }
+      });
+      milestone(`${engine.name()} complete`);
+    });
   }
+  milestone("Large batch reuse and failed attachment recovery");
   const browser = await chromium.launch();
-  try {
+  await withBrowser(browser, "large-reuse", async () => {
     const context = await browser.newContext({ baseURL: origin });
     await authenticate(context, token);
-    await verifyLargeReuse(await context.newPage(), owner, project, assets.slice(3, 508));
-  } finally { await browser.close(); }
+    const page = await context.newPage();
+    await withTrace(page, "large-reuse", () => verifyLargeReuse(page, owner, project, assets.slice(3, 508)));
+  });
   console.log("Upload grouping, duplicate provenance, batch selection and atomic book reuse passed.");
 }
 
