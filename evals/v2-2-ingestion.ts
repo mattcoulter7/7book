@@ -121,6 +121,7 @@ async function run() {
     });
     await page.reload();await approve.waitFor();
     assert.equal(await page.locator("#photo-sources").count(),0,"A resumed approval does not open source intake over the quote");
+    await page.getByRole("heading",{name:"Ready to make your book?",level:1,exact:true}).waitFor();
     await page.waitForFunction(()=>{
       const previews=[...document.querySelectorAll<HTMLImageElement>("[aria-label='Selected photos'] img")];
       return previews.length===4&&previews.every(image=>image.complete&&image.naturalWidth>0&&image.naturalHeight>0&&Math.max(image.naturalWidth,image.naturalHeight)<=192);

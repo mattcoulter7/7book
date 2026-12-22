@@ -22,6 +22,98 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: '1'
+  refinement-ux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      db:
+        image: pgvector/pgvector:0.8.1-pg16-bookworm
+        env:
+          POSTGRES_DB: seven_stage1_matched
+          POSTGRES_PASSWORD: seven-refinement-fixture
+        ports:
+          - 55452:5432
+        options: --health-cmd "pg_isready -U postgres -d seven_stage1_matched" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:seven-refinement-fixture@127.0.0.1:55452/seven_stage1_matched
+      APP_ORIGIN: http://127.0.0.1:5335
+      IMAGE_SERVICE_URL: http://127.0.0.1:58006
+      BETTER_AUTH_SECRET: seven-refinement-ephemeral-ci-browser-fixture
+      STORAGE_ROOT: ${{ github.workspace }}/.local/refinement-blobs
+      REFINEMENT_EVIDENCE_ROOT: .local/programme-evidence/stage1
+      WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
+      STAGE1_COMMIT: ${{ github.sha }}
+      STAGE1_IMAGE_COMMIT: ${{ github.sha }}
+      SEVEN_DEPLOYMENT_MODE: self-hosted
+      PLACE_PUBLIC_LOOKUP: '0'
+      PLACE_SPATIAL_LOOKUP: '0'
+      PLACE_SELECTIVE_VISION: '0'
+      LITELLM_URL: http://127.0.0.1:9
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          mkdir -p "$STORAGE_ROOT" .local/wave31-axe "$REFINEMENT_EVIDENCE_ROOT"
+          npm pack axe-core@4.10.3 --pack-destination .local --silent
+          tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
+          npm run migrate
+          npm run build
+      - name: Actual matched photos, print proof, browsing and receipts
+        run: |
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58006 > .local/refinement-image.log 2>&1 &
+          npm run renderer > .local/refinement-renderer.log 2>&1 &
+          npm run start -- --hostname 127.0.0.1 --port 5335 > .local/refinement-web.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 "$IMAGE_SERVICE_URL/health" > /dev/null
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 "$APP_ORIGIN/" > /dev/null
+          node --import tsx evals/refinement-matched-fixture.ts
+          failed=0
+          for evaluation in refinement-proof refinement-responsive refinement-print; do
+            if ! node --import tsx "evals/$evaluation.ts"; then
+              failed=1
+            fi
+          done
+          if ! REVIEW_OUTPUT=account node evals/refinement-account.mjs; then
+            failed=1
+          fi
+          if node --import tsx evals/refinement-archive.ts; then
+            if ! REVIEW_ONLY=archive REVIEW_OUTPUT=archive node evals/refinement-account.mjs; then
+              failed=1
+            fi
+          else
+            failed=1
+          fi
+          for evaluation in ux-refinement-browse refinement-upload-history; do
+            if ! node --import tsx "evals/$evaluation.ts"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refinement-ux-evidence
+          include-hidden-files: true
+          path: |
+            .local/programme-evidence/stage1/r1/
+            .local/programme-evidence/stage1/responsive/
+            .local/programme-evidence/stage1/r2/
+            .local/programme-evidence/stage1/account/
+            .local/programme-evidence/stage1/archive/
+            .local/programme-evidence/stage1/browse-release/
+            .local/programme-evidence/stage1/upload-history/
+            .local/refinement-*.log
+          retention-days: 7
   workspace-ux:
     # Playwright 1.56 uses Ubuntu 24.04 system dependencies.
     runs-on: ubuntu-24.04

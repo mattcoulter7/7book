@@ -416,8 +416,10 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
       } />
     </div>}
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
-    {(!bookTask || !transfers.length) && receipts.map((entry) => <section className={`workspace-section form-stack upload-receipt-card${bookTask ? ` ${task.sheet}` : ""}`} key={entry.id} aria-label="Upload receipt">
-      {bookTask ? <><small className={task.eyebrow}>{entry.name}</small><h2>{entry.quote && entry.key ? "Ready to make your book?" : entry.draft ? "Your book is ready to explore" : entry.approved ? "Making your book" : "Checking your photos"}</h2>{entry.id===receiptId&&previewStrip}</>
+    {(!bookTask || !transfers.length) && receipts.map((entry) => {
+      const ReceiptHeading = bookTask && entry.id === receiptId && !showUploadChoices ? "h1" : "h2";
+      return <section className={`workspace-section form-stack upload-receipt-card${bookTask ? ` ${task.sheet}` : ""}`} key={entry.id} aria-label="Upload receipt">
+      {bookTask ? <><small className={task.eyebrow}>{entry.name}</small><ReceiptHeading>{entry.quote && entry.key ? "Ready to make your book?" : entry.draft ? "Your book is ready to explore" : entry.approved ? "Making your book" : "Checking your photos"}</ReceiptHeading>{entry.id===receiptId&&previewStrip}</>
         : <div className="section-heading"><h2>Photo upload</h2><Link href={`/reports?batch=${entry.id}`}>Upload details</Link></div>}
       {!bookTask && entry.name !== "Photo upload" && <small>{entry.name}</small>}
       {(!bookTask || !entry.key || entry.preparing > 0) && <UploadBatchProgress progress={entry.progress} pending={entry.preparing ? 0 : entry.pending} approval={Boolean(entry.key && entry.quote)} />}
@@ -445,7 +447,7 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
       {entry.draft && <Link className={`button ${needsApproval ? "quiet" : "coral"}`} href={`/projects/${entry.draft}`}>View book</Link>}
       {bookTask && entry.approved && !entry.pending && !entry.preparing && !entry.missingFiles && !entry.activeFiles && !entry.draft && <p>You can leave this tab. Your book will appear in My books when it is ready.</p>}
       {bookTask && <div className={task.secondary}><Link href={`/reports?batch=${entry.id}`}>Upload details</Link><Link href="/">My books</Link></div>}
-    </section>)}
+    </section>})}
     {!bookTask&&context?.checking&&<p role="status">Updating places. <Link href={detailsLink()}>Place details</Link></p>}
 
     {transfers.length > 0 && <div className={`photo-transfers${bookTask ? ` ${task.sheet}` : ""}`}>
