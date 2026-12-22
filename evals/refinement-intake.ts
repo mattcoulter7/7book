@@ -15,6 +15,7 @@ import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { schedulePlaceEvidence } from "@7book/domain/place-work";
 import { readBoard } from "@7book/domain/board";
 import { readBook } from "@7book/domain/books";
+import { readPhotoUploadReceipt } from "@7book/domain/upload-receipt";
 import { bookOccurrences } from "@7book/book/occurrences";
 import { authenticate, checkScreenAccessibility, origin } from "./wave31-fixture";
 import { readRefinementReference, referenceCaptureFacts, referenceHash, referencePhotoBytes } from "./refinement-reference";
@@ -42,6 +43,10 @@ async function capturePair(page: Page, name: string) {
     await page.evaluate(async () => {
       await document.fonts.ready;
       for (const image of document.querySelectorAll<HTMLImageElement>(".welcome-hero img,[aria-label='Selected photos'] img")) await image.decode();
+      if(location.pathname==="/reports")for(const image of document.images){
+        const bounds=image.getBoundingClientRect();
+        if(bounds.width&&bounds.top<innerHeight&&bounds.bottom>0)await image.decode();
+      }
       for (const image of document.querySelectorAll<SVGImageElement>(".book-leaf svg image")) {
         const bounds = image.getBoundingClientRect();
         if (bounds.bottom <= 0 || bounds.top >= innerHeight) continue;
@@ -271,6 +276,7 @@ async function run() {
   const returned = await chromium.launch();
   let exported: {job:string;sha256:string;pages:number;width:number;height:number}|null=null;
   let exportBlocked: {issues:string[];warnings:unknown[]}|null=null;
+  let duplicateReceipt: {first:string;second:string;reused:number;oldPdfUnchanged:boolean}|null=null;
   try {
     const context = await returned.newContext({ baseURL: origin, viewport: viewports[0],acceptDownloads:true });await authenticate(context,token);
     await context.tracing.start({screenshots:true,snapshots:true,sources:false});
@@ -304,9 +310,50 @@ async function run() {
     }
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,9);
     await page.goto("/reports?period=all");await page.getByRole("heading", {name:"9 photos",exact:true}).waitFor();await page.getByText("9 completed assessments",{exact:true}).waitFor();await capturePair(page,"31-nine-photo-reports");
+    // Repeat the exact real intake through the library. Deduplication should
+    // retain a second receipt without inventing an extra book or charge.
+    assert.ok(exported,"Two-upload Reports needs the actual frozen first export");
+    const counts=async()=> (await pool.query(`SELECT
+      (SELECT count(*)::int FROM project WHERE owner=$1 AND NOT library_import) AS books,
+      (SELECT count(*)::int FROM asset WHERE owner=$1) AS assets,
+      (SELECT count(*)::int FROM photo_assessment_usage WHERE owner=$1) AS usage,
+      (SELECT coalesce(sum(estimated_cost),0)::float8 FROM photo_assessment_usage WHERE owner=$1) AS cost,
+      (SELECT count(*)::int FROM credit_entry WHERE owner=$1) AS credits,
+      (SELECT count(*)::int FROM export_job WHERE owner=$1) AS exports`,[owner])).rows[0];
+    const before=await counts();assert.equal(before.books,1);assert.equal(before.exports,1);assert.equal(before.usage,9);
+    const batches=(await pool.query<{id:string}>("SELECT id FROM import_batch WHERE owner=$1",[owner])).rows;
+    assert.equal(batches.length,1);const first=batches[0].id;
+    const savedBook=(await readBook(owner,project))!;
+    await page.goto("/photos");await page.getByRole("link",{name:"Add photos",exact:true}).click();
+    const chooser=page.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true});await chooser.waitFor();
+    const duplicatePicker=page.waitForEvent("filechooser");await chooser.click();await (await duplicatePicker).setFiles(photos.map(photo=>photo.path));
+    const duplicateQuote=page.getByRole("region",{name:"Upload receipt"});const approveDuplicate=duplicateQuote.getByRole("button",{name:"Approve processing",exact:true});
+    await approveDuplicate.waitFor();assert.match(await duplicateQuote.innerText(),/0 to process.*9 reused or duplicate photos/su);
+    await approveDuplicate.click();
+    const second=await until(async()=>{
+      const {rows:[batch]}=await pool.query<{id:string;received_files:number;uploaded:number;remaining:number}>(`SELECT b.id,b.received_files,
+        (SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.state='uploaded') AS uploaded,
+        (SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.state IN ('staged','transferring')) AS remaining
+        FROM import_batch b WHERE b.owner=$1 AND b.id<>$2 ORDER BY b.created_at DESC LIMIT 1`,[owner,first]);
+      return batch;
+    },batch=>Boolean(batch&&batch.received_files===9&&batch.uploaded===9&&batch.remaining===0),"All nine duplicate originals must finish against the existing library");
+    const originalReceipt=await readPhotoUploadReceipt(owner,first),reusedReceipt=await readPhotoUploadReceipt(owner,second.id);
+    assert.equal(originalReceipt.photos,9);assert.equal(originalReceipt.assessed,9);assert.equal(originalReceipt.alreadyAssessed,0);
+    assert.equal(reusedReceipt.photos,9);assert.equal(reusedReceipt.assessed,0);assert.equal(reusedReceipt.alreadyAssessed,9);assert.equal(reusedReceipt.credits,0);
+    assert.deepEqual(await counts(),before,"Duplicate reuse must leave original, usage, credits, book and export counts unchanged");
+    const stillSaved=(await readBook(owner,project))!;assert.equal(stillSaved.book.revision,savedBook.book.revision);assert.equal(stillSaved.previewHash,savedBook.previewHash);
+    const priorPdf=await context.request.get(`/api/projects/${project}/exports/${exported.job}/book.pdf`);assert.ok(priorPdf.ok());assert.equal(sha(await priorPdf.body()),exported.sha256);
+    await page.goto("/reports?period=all");await page.locator(`[data-upload-receipt="${second.id}"]`).waitFor();
+    assert.equal(await page.locator("[data-upload-receipt]").count(),2);
+    await page.getByRole("heading",{name:"9 photos",exact:true}).waitFor();await page.getByText("9 completed assessments",{exact:true}).waitFor();
+    await capturePair(page,"31-two-upload-reports");
+    await page.locator(`[data-upload-receipt="${second.id}"]`).click();const receiptDialog=page.getByRole("dialog",{name:"Upload details"});await receiptDialog.waitFor();
+    await capturePair(page,"32-nine-duplicate-receipt");
+    await receiptDialog.getByRole("button",{name:"Close upload details"}).click();await receiptDialog.waitFor({state:"hidden"});
+    duplicateReceipt={first,second:second.id,reused:9,oldPdfUnchanged:true};
     }finally{await context.tracing.stop({path:resolve(evidence,"returned-proof.zip")});await context.close();}
   } finally { await returned.close(); }
-  await writeFile(resolve(evidence,"result.json"),JSON.stringify({referenceHash,checkoutHash,owner,project,intent,approvedBeforeClose,photos:9,visits:4,files:checksums,usage,exported,exportBlocked,accessibilityFailures,assessment:"deterministic fixture boundary",externalCalls:false},null,2));
+  await writeFile(resolve(evidence,"result.json"),JSON.stringify({referenceHash,checkoutHash,owner,project,intent,approvedBeforeClose,photos:9,visits:4,files:checksums,usage,exported,exportBlocked,duplicateReceipt,accessibilityFailures,assessment:"deterministic fixture boundary",externalCalls:false},null,2));
   assert.deepEqual(accessibilityFailures,[]);
   console.log(JSON.stringify({referenceHash,photos:9,visits:4,closedBrowser:true,actualWorker:true,assessment:"deterministic fixture boundary"}));
 }

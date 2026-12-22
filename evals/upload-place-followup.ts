@@ -117,7 +117,12 @@ async function main() {
         await page.screenshot({path:output+"/places-"+width+".png"});
         await page.locator(".personal-place-link").filter({hasText:"My custom cafe"}).click();
         await page.getByRole("heading",{name:"My custom cafe",exact:true}).waitFor();
+        await page.locator(".place-day-card").first().waitFor();
+        const exactPlace=new URL(page.url()).searchParams.get("place");assert.ok(exactPlace);
+        await page.getByRole("link",{name:"View 1 photo",exact:true}).click();
+        await page.locator("[data-gallery-photo]").first().waitFor();
         assert.equal(await page.locator("[data-gallery-photo]").count(),1);
+        assert.equal(new URL(page.url()).searchParams.get("place"),exactPlace);
         await page.reload({waitUntil:"load"});
         assert.equal(await page.locator("[data-gallery-photo]").count(),1);
         if (width === 1440 || width === 390) {

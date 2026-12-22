@@ -283,7 +283,7 @@ export async function removeContextGrants(owner: string, id: string, everywhere:
     const current=await contextRemovalImpact(tx,owner,id,everywhere);
     if(current.key!==impact)throw new BookError("CONTEXT_CHANGED","The affected photos or books changed. Check the removal again.",409);
     if(everywhere)await tx.query(`INSERT INTO context_everywhere_revocation(owner,product,source_key,fingerprint)
-      SELECT owner,product,source_key,fingerprint FROM context_import WHERE owner=$1 AND id=ANY($2::uuid[])
+      SELECT DISTINCT owner,product,source_key,fingerprint FROM context_import WHERE owner=$1 AND id=ANY($2::uuid[])
       ON CONFLICT(owner,product,source_key,fingerprint) DO UPDATE SET removed_at=now()`,[owner,current.grants]);
     for(const source of current.grants)await removeContextSourceInTransaction(tx,owner,source);
     return {removed:true};

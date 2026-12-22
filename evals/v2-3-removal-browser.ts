@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,readFile,writeFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
-import {chromium} from "playwright";
+import {chromium,type BrowserContext} from "playwright";
 import {pool,transaction} from "@7book/db";
 import {authenticate,checkScreenAccessibility,origin} from "./wave31-fixture";
 import {readContextReceipt,readContextReceipt as receiptDetails} from "@7book/domain/account-context-import";
@@ -31,9 +31,11 @@ async function main(){
   const calendar=["BEGIN:VCALENDAR","VERSION:2.0","BEGIN:VEVENT","UID:v23-private-outside","DTSTART:20240101T010000Z","DTEND:20240101T020000Z",`LOCATION:${marker}`,"END:VEVENT","END:VCALENDAR"].join("\r\n");
   const path=`${folder}/Calendar.ics`;await writeFile(path,calendar);
   const browser=await chromium.launch();
+  let context:BrowserContext|undefined;
+  let tracing=false;
   let sharedGranted=false;
   try{
-    const context=await browser.newContext({baseURL:origin,viewport:{width:390,height:844},hasTouch:true});await authenticate(context,token);await context.tracing.start({screenshots:true,snapshots:true,sources:false});
+    context=await browser.newContext({baseURL:origin,viewport:{width:390,height:844},hasTouch:true});await authenticate(context,token);await context.tracing.start({screenshots:true,snapshots:true,sources:false});tracing=true;
     const page=await context.newPage();page.setDefaultTimeout(90_000);
     await page.goto("/photos");await page.getByRole("link",{name:"Add place details",exact:true}).click();
     await page.getByLabel("Choose place details",{exact:true}).setInputFiles(path);
@@ -181,7 +183,6 @@ async function main(){
     await until(()=>readContextSources(owner,null),sources=>!sources.some(item=>item.id===timeline||item.id===restrictedSource),"Both Timeline grants must be removed");
     await page.goto(`/place-details?receipt=${fixture.second}`);await page.getByRole("heading",{name:"Timeline removed",exact:true}).waitFor();
     assert.deepEqual((await receiptDetails(owner,fixture.second)).activeSources,[]);
-    await context.tracing.stop({path:`${folder}/trace.zip`});await context.close();
     for(const book of [fixture.coast,fixture.weekend]){
       const board=await until(()=>readBoard(owner,book),board=>!board.memories.some(memory=>memory.location==="Market Bakery"),"Source-dependent visit was not removed");
       assert.ok(board.memories.some(memory=>memory.location==="Morning lookout"));
@@ -191,6 +192,9 @@ async function main(){
     assert.equal(createHash("sha256").update(await readFile(storagePath(job.artifact.key+"/book.pdf"))).digest("hex"),fixture.frozen);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM context_observation WHERE source=$1",[timeline])).rows[0].n,0);
     console.log(JSON.stringify({owner,receipt,timeline,privateMarkerDenied:true,editorViewer:true,scopedRemoval:true,oldPdfUnchanged:true}));
-  }finally{if(sharedGranted)await editSharing(owner,fixture.coast,{op:"revoke",viewer:foreign});await browser.close()}
+  }finally{
+    try{if(tracing)await context!.tracing.stop({path:`${folder}/trace.zip`});}
+    finally{try{if(sharedGranted)await editSharing(owner,fixture.coast,{op:"revoke",viewer:foreign});}finally{await browser.close();}}
+  }
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>pool.end());

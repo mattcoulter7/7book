@@ -13,6 +13,7 @@
 .report-row { display:grid; grid-template-columns:52px minmax(0,1fr) minmax(0,auto) 18px; align-items:center; gap:10px; padding:10px 0; min-height:72px; color:inherit; text-decoration:none; }
 .report-row:hover .report-row-main strong { text-decoration:underline; }
 .report-context-card, .report-context-card .report-row[id] { scroll-margin-top: 130px; }
+.report-context-card .section-heading small { display:block; color:var(--muted); margin-top:4px; }
 .report-thumb { display:grid; place-items:center; width:52px; height:52px; background:var(--cream); border-radius:8px; overflow:hidden; }
 .report-thumb img { display:block; width:100%; height:100%; object-fit:cover; }
 .report-row-main, .report-row-status { display:grid; gap:3px; min-width:0; }

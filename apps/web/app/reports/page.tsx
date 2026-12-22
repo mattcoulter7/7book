@@ -25,6 +25,7 @@ import {serviceReturn} from "../service-return";
 
 const number = new Intl.NumberFormat("en-AU");
 const shortDate = new Intl.DateTimeFormat("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
+const calendarDate = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeZone: "UTC" });
 const money = (cost: number, currency: string) => new Intl.NumberFormat("en-AU", {
   style: "currency", currency, currencyDisplay: "code", maximumFractionDigits: cost > 0 && cost < 1 ? 6 : 2,
 }).format(cost);
@@ -90,13 +91,16 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const chart = [{ label: hosted ? "Credits used" : "Photos processed", values: rows.map(row=>hosted?row.credits:row.photos) }];
   const processed=rows.reduce((sum,row)=>sum+row.photos,0);
   const costSummary=[...totals].map(([key,cost])=>money(cost,key.split(" ")[0])+" "+key.split(" ")[1]).join(" · ");
-  const contextHistory = range&&(contextReceipts.length>0||contextPage>1)&&<section id="report-context-history" className="workspace-section report-context-card"><div className="section-heading"><h2>Place details</h2><Link href={`/place-details?manage=1&imports=${contextPage}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
-    <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map(receipt=>{
+  const contextPeriod=period==="custom"&&from&&through
+    ? `${calendarDate.format(new Date(from+"T12:00:00Z"))} – ${calendarDate.format(new Date(through+"T12:00:00Z"))}`
+    : ({today:"Today",week:"This week",month:"This month",year:"This year",all:"All time",custom:"Custom dates"} as const)[period];
+  const contextHistory = range&&(contextReceipts.length>0||contextPage>1)&&<section id="report-context-history" className="workspace-section report-context-card"><div className="section-heading"><div><h2>Place details</h2>{contextPage>1&&<small>{contextPeriod}</small>}</div><Link href={`/place-details?manage=1&imports=${contextPage}&return=${encodeURIComponent(contextReportPath(contextPage))}`}>Manage sources</Link></div>
+    <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map((receipt,index)=>{
       const source=receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details";
       const sameSource=contextReceipts.filter(other=>other.products.map(product=>contextLabel[product.product]).join(", ")===receipt.products.map(product=>contextLabel[product.product]).join(", ")&&timestamp.format(new Date(other.createdAt))===timestamp.format(new Date(receipt.createdAt))).length>1;
       const anchor=`context-receipt-${receipt.id}`;
       return <li key={receipt.id}><Link id={anchor} className="report-row" href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(`${contextReportPath(contextPage)}#${anchor}`)}`}>
-        <span className="report-thumb"><FileText size={23} aria-hidden="true"/></span><span className="report-row-main"><strong>{source}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time>{sameSource&&<small>{receipt.files[0]?.name??"Place details"} · {receipt.id.slice(-6)}</small>}</span>
+        <span className="report-thumb"><FileText size={23} aria-hidden="true"/></span><span className="report-row-main"><strong>{source}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time>{sameSource&&<small>{receipt.files[0]?.name&&`${receipt.files[0].name} · `}Import {(contextPage-1)*contextHistoryPageSize+index+1}</small>}</span>
         <span className="report-row-status"><strong>0 credits</strong><small>{receipt.state==="confirmed"||receipt.checking?"View progress":receipt.state==="active"?"Saved details":receipt.state==="inspecting"?"Continue import":"Import details"}</small></span><ChevronRight size={18} aria-hidden="true"/>
       </Link></li>;
     })}</ul>
