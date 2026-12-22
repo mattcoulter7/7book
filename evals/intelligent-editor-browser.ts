@@ -205,14 +205,25 @@ async function main(){
             // preview. Rebase must retain the staged count and new real revision.
             const saved=await open();await mode.selectOption("custom");await ready();await stage("5");await ready();
             const endpoint=`/api/projects/${project}/workspace`;
-            const secondPreview=await context.request.post(endpoint,{data:{type:"previewBookSettings",revision:current.book.revision,settings:{...saved.settings,cover_color:current.book.cover_color==="coral"?"butter":"coral"}}});assert.equal(secondPreview.status(),200);const staged=await secondPreview.json();assert.equal(staged.blocked,false);
-            const secondApply=await context.request.post(endpoint,{data:{type:"book",input:{op:"settingsApply",revision:current.book.revision,settings:staged.settings,proposalHash:staged.proposalHash,request:randomUUID()}}});assert.equal(secondApply.status(),200);const updated=await secondApply.json();
-            await dialog.getByRole("heading",{name:"Book settings"}).click();
-            await dialog.getByText("The book changed while you were editing. Review a new preview before applying.",{exact:true}).waitFor();assert.equal(await apply.isEnabled(),false);await capture("09-stale");
-            const refreshed=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).revision===updated.revision);
-            await dialog.getByRole("button",{name:"Preview current book",exact:true}).click();const revised=await refreshed;assert.ok(revised.ok(),await revised.text());assert.equal((await revised.json()).insidePages,5);assert.equal(await custom.inputValue(),"5");await ready();await capture("09-rebased");
-            await dialog.getByRole("button",{name:"Cancel",exact:true}).click();await dialog.waitFor({state:"hidden"});assert.equal((await read()).book.revision,updated.revision);
-            const restored=await context.request.post(endpoint,{data:{type:"book",input:{op:"settingsUndo",revision:updated.revision,change:updated.change}}});assert.equal(restored.status(),200);assert.deepEqual(pages(await read()),pages(original));
+            const secondSettings={type:"previewBookSettings",revision:current.book.revision,settings:{...saved.settings,cover_color:current.book.cover_color==="coral"?"butter":"coral"}};
+            const missingOrigin=await context.request.post(endpoint,{data:secondSettings});assert.equal(missingOrigin.status(),403);assert.equal((await missingOrigin.json()).code,"INVALID_ORIGIN");
+            const foreignOrigin=await context.request.post(endpoint,{headers:{origin:"https://untrusted.example.test"},data:secondSettings});assert.equal(foreignOrigin.status(),403);assert.equal((await foreignOrigin.json()).code,"INVALID_ORIGIN");assert.equal((await read()).book.revision,current.book.revision);
+            // Real second tab uses the browser's normal same-origin POST (no
+            // synthetic Origin override, no unauthorised domain shortcut).
+            const second=await context.newPage();
+            try{
+              await second.goto(occurrenceLink(project,bookOccurrences(current.scene).byAsset[asset].find(item=>item.role==="interior")!),{waitUntil:"domcontentloaded"});
+              async function secondClient(data:unknown){return second.evaluate(async({endpoint,data})=>{const response=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});return{status:response.status,body:await response.json()};},{endpoint,data});}
+              const secondPreview=await secondClient(secondSettings);assert.equal(secondPreview.status,200,JSON.stringify(secondPreview.body));const staged=secondPreview.body;assert.equal(staged.blocked,false);
+              const secondApply=await secondClient({type:"book",input:{op:"settingsApply",revision:current.book.revision,settings:staged.settings,proposalHash:staged.proposalHash,request:randomUUID()}});assert.equal(secondApply.status,200,JSON.stringify(secondApply.body));const updated=secondApply.body;
+              await page.bringToFront();await dialog.getByRole("heading",{name:"Book settings"}).click();
+              await dialog.getByText("The book changed while you were editing. Review a new preview before applying.",{exact:true}).waitFor();assert.equal(await apply.isEnabled(),false);await capture("09-stale");
+              const refreshed=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).revision===updated.revision);
+              await dialog.getByRole("button",{name:"Preview current book",exact:true}).click();const revised=await refreshed;assert.ok(revised.ok(),await revised.text());assert.equal((await revised.json()).insidePages,5);assert.equal(await custom.inputValue(),"5");await ready();await capture("09-rebased");
+              await dialog.getByRole("button",{name:"Cancel",exact:true}).click();await dialog.waitFor({state:"hidden"});assert.equal((await read()).book.revision,updated.revision);
+              const restored=await secondClient({type:"book",input:{op:"settingsUndo",revision:updated.revision,change:updated.change}});assert.equal(restored.status,200,JSON.stringify(restored.body));assert.deepEqual(pages(await read()),pages(original));
+              await writeFile(`${dir}/two-tab-revision.json`,JSON.stringify({missingOrigin:403,foreignOrigin:403,before:current.book.revision,committed:updated.revision,restored:restored.body.revision,retainedStaged:5},null,2));
+            }finally{await second.close();}
           }
         }
         results.push({engine:engine.name(),width,height,full,input:keyboardOnly?"keyboard":touch?"touch":"mouse",passed:true});
