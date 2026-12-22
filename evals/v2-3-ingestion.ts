@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, type Page } from "playwright";
 import { pool, transaction } from "@7book/db";
-import { authenticate, origin } from "./wave31-fixture";
+import { authenticate, checkScreenAccessibility, origin } from "./wave31-fixture";
 import { readContextReceipt } from "@7book/domain/account-context-import";
 import { saveAssessmentPrice } from "@7book/domain/assessment-cost";
 import { lock, embeddingSpace } from "@7book/ai";
@@ -63,6 +63,7 @@ async function main(){
       });
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),`${label} overflow at ${viewport.width}`);
       await page.screenshot({path:`${evidence}/${label}${viewport.width===390?"-phone":""}.png`,fullPage});
+      await checkScreenAccessibility(page,`${evidence}/${label}-${viewport.width}-axe.json`);
     }
     await page.setViewportSize({width:1440,height:900});
   }

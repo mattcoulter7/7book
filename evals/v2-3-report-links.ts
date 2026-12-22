@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {mkdir,readFile} from "node:fs/promises";
 import {chromium} from "playwright";
 import {pool} from "@7book/db";
-import {authenticate,origin} from "./wave31-fixture";
+import {authenticate,checkScreenAccessibility,origin} from "./wave31-fixture";
 
 async function main(){
   assert.ok(["/seven_v23_e2e","/seven_v2_e2e"].includes(new URL(process.env.DATABASE_URL!).pathname),"Use an isolated fixture database");
@@ -23,6 +23,7 @@ async function main(){
       const first=page.locator(`a[href*="receipt=${fixture.first}"]`);assert.match(await first.locator("..").innerText(),/0 credits/u);
       assert.ok(await page.locator(`a[href*="/exports/${fixture.prior}/book.pdf"]`).count());
       await receipt.scrollIntoViewIfNeeded();await page.screenshot({path:`${path}/reports.png`});
+      await checkScreenAccessibility(page,`${path}/reports-axe.json`);
       await receipt.click();await page.getByRole("heading",{name:"Place details added",exact:true}).waitFor();
       const back=page.getByRole("link",{name:"Back to Reports",exact:true});
       assert.equal(await back.getAttribute("href"),"/reports?period=all");await back.click();

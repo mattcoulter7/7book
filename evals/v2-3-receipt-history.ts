@@ -4,7 +4,7 @@ import {mkdir} from "node:fs/promises";
 import {chromium} from "playwright";
 import {pool,transaction} from "@7book/db";
 import {beginContextReceipt,contextHistoryPageSize,listContextReceipts} from "@7book/domain/account-context-import";
-import {authenticate,origin} from "./wave31-fixture";
+import {authenticate,checkScreenAccessibility,origin} from "./wave31-fixture";
 
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_e2e");
@@ -29,6 +29,7 @@ async function main(){
     const page=await context.newPage();await page.goto("/reports?period=custom&from=2025-02-01&through=2025-02-03&uploads=2&downloads=2");
     const reportPages=page.getByRole("navigation",{name:"Place detail report pages"});await reportPages.getByRole("link",{name:"Older imports"}).click();
     const link=page.locator(`a[href*="receipt=${older[0].id}"]`);await link.waitFor();await page.screenshot({path:`${evidence}/older-reports.png`});await page.screenshot({path:`${evidence}/older-reports-full.png`,fullPage:true});
+    await checkScreenAccessibility(page,`${evidence}/older-reports-axe.json`);
     await link.click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
     await page.reload();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
     await page.getByRole("link",{name:"Back to Reports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&url.searchParams.get("period")==="custom");await link.waitFor();
@@ -37,6 +38,7 @@ async function main(){
     await page.goto("/place-details");await page.getByRole("navigation",{name:"Place detail import pages"}).getByRole("link",{name:"Older imports"}).click();
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();
     await page.screenshot({path:`${evidence}/older-management.png`});await page.screenshot({path:`${evidence}/older-management-full.png`,fullPage:true});
+    await checkScreenAccessibility(page,`${evidence}/older-management-axe.json`);
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).click();await page.getByRole("button",{name:"Resume with original files",exact:true}).waitFor();
     await page.getByRole("link",{name:"Back to imports",exact:true}).click();await page.waitForURL(url=>url.searchParams.get("imports")==="2"&&!url.searchParams.has("receipt"));
     await page.locator(`a.context-source-row[href*="receipt=${older[0].id}"]`).waitFor();

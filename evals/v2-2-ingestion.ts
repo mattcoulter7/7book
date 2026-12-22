@@ -13,7 +13,7 @@ import { changePhotoPlacement } from "@7book/domain/photo-placement";
 import { schedulePlaceEvidence } from "@7book/domain/place-work";
 import { readBoard } from "@7book/domain/board";
 import { readBook } from "@7book/domain/books";
-import { authenticate, origin } from "./wave31-fixture";
+import { authenticate, checkScreenAccessibility, origin } from "./wave31-fixture";
 
 const evidence = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
 async function intakeCapture(page: Page, name: string) {
@@ -30,6 +30,7 @@ async function intakeCapture(page: Page, name: string) {
     await page.screenshot({path:`${folder}/${name}.png`});
     await page.screenshot({path:`${folder}/${name}-full.png`,fullPage:true});
     await writeFile(`${folder}/${name}.json`,JSON.stringify({viewport,route:new URL(page.url()).pathname+new URL(page.url()).search,role:"owner",input:"real browser"}));
+    await checkScreenAccessibility(page,`${folder}/${name}-axe.json`);
   }
   await page.setViewportSize({width:1440,height:900});
 }

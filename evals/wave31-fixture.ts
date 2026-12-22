@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
-import { copyFile, mkdir } from "node:fs/promises";
-import type { BrowserContext } from "playwright";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import type { BrowserContext, Page } from "playwright";
 import { transaction } from "../packages/db";
 import { storagePath } from "../packages/storage";
 
 export const origin = process.env.APP_ORIGIN!;
+export async function checkScreenAccessibility(page: Page, evidence: string) {
+  if (!await page.evaluate(() => Object.hasOwn(window, "axe"))) {
+    await page.addScriptTag({ path: process.env.WAVE31_AXE_SOURCE ?? ".local/wave31-axe/package/axe.min.js" });
+  }
+  const violations = await page.evaluate(async () => {
+    const axe = (window as unknown as { axe: { run(): Promise<{ violations: { id: string; nodes: { target: string[] }[] }[] }> } }).axe;
+    return (await axe.run()).violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }));
+  });
+  await writeFile(evidence, JSON.stringify({ viewport: page.viewportSize(), route: new URL(page.url()).pathname, violations }, null, 2));
+  assert.deepEqual(violations, [], `Accessibility at ${evidence}`);
+}
 const dimensions = [[4032, 3024], [3024, 4032], [4032, 2268], [3200, 3200], [3600, 2700], [2600, 3900], [4032, 1320]];
 
 export async function seed() {
