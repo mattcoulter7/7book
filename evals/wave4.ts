@@ -383,7 +383,7 @@ async function creativeBook(page: Page, owner: string, other: string) {
     assert.equal(await page.locator("[data-gallery-photo]").count(), 10);
     assert.equal(await page.evaluate(() => {
       const tiles = [...document.querySelectorAll("[data-gallery-photo]")].map((tile) => tile.getBoundingClientRect());
-      const headings = [...document.querySelectorAll("[data-gallery-group] h3")].map((heading) => heading.getBoundingClientRect());
+      const headings = [...document.querySelectorAll("[data-gallery-group] :is(h2,h3)")].map((heading) => heading.getBoundingClientRect());
       return document.documentElement.scrollWidth <= innerWidth + 1 && tiles.every((tile, index) =>
         ![...headings, ...tiles.slice(index + 1)].some((other) =>
           Math.min(tile.right, other.right) - Math.max(tile.left, other.left) > 1

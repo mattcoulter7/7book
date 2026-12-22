@@ -11,7 +11,7 @@ import { readAccountGallery } from "@7book/domain/account-gallery";
 import { readReuseDestinations } from "@7book/domain/photo-reuse";
 import { undoPhotoOmission } from "@7book/domain/photo-omission";
 import { bookOccurrences, occurrenceLink } from "@7book/book/occurrences";
-import { authenticate, origin } from "./wave31-fixture";
+import { authenticate, checkScreenAccessibility, origin } from "./wave31-fixture";
 
 /** Run only on the isolated matched reference fixture. Images are never bundled. */
 async function main() {
@@ -66,6 +66,10 @@ async function main() {
         });
         assert.ok(geometry.overflow<=1,`${name} overflows at ${viewport.width}`);
         await writeFile(`${path}/${name}.json`,JSON.stringify({viewport,role,route:target.url(),geometry,inFlight},null,2));
+        if(!inFlight){
+          try{await checkScreenAccessibility(target,`${path}/${name}-axe.json`);}
+          catch(error){results.push({id:name,viewport,result:"FAIL",kind:"accessibility",reason:String(error)});console.error(`${name} ${viewport.width} accessibility`,error);}
+        }
       }
       async function runCase(id:string, run:()=>Promise<void>) {
         if(process.env.REFINEMENT_CASES&&!process.env.REFINEMENT_CASES.split(",").includes(id)){results.push({id,viewport,result:"NOT RUN",reason:"Targeted rerun requested"});return;}
@@ -166,6 +170,7 @@ async function main() {
         await uploadGroup.getByRole("heading",{name:recordedUpload.archiveNames.join(", ")||"Upload",exact:true}).waitFor();
         assert.equal(await groupBy.inputValue(),"upload");
         assert.equal(await uploadGroup.locator("[data-gallery-photo]").count(),uploadGallery.photos.filter(photo=>photo.upload?.id===recordedUpload.id).length);
+        await page.goto(`/photos?batch=${fixture.batches.bayside}`);await page.locator("[data-gallery-photo]").first().waitFor();assert.equal(await page.locator("[data-gallery-photo]").count(),9);await capture("23-scoped");
       });
       await runCase("25-26",async()=>{
         const asset=fixture.photos[0].id;const expected=await readReuseDestinations(owner,[asset]);
@@ -251,7 +256,7 @@ async function main() {
           assert.ok((await preview.innerText()).includes(sourceMemory.day!));assert.ok((await preview.innerText()).includes(destinationMemory.location));await capture("41",page,"owner",true);
           if(cdp)await touch("touchEnd");else await page.mouse.up();down=false;await page.getByText("Place updated.",{exact:true}).waitFor();moved=true;assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.day===sourceMemory.day&&memory.location===destinationMemory.location&&memory.photos.some(photo=>photo.id===asset)));const movedScene=(await readBook(owner,bayside))!.scene.pages;await capture("41-after");
           await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.ok((await readBoard(owner,bayside)).memories.find(memory=>memory.id===sourceMemory.id)?.photos.some(photo=>photo.id===asset));
-          const restoredScene=(await readBook(owner,bayside))!.scene.pages;await writeFile(`${path}/41-scene.json`,JSON.stringify({before:beforeScene,moved:movedScene,restored:restoredScene},null,2));assert.deepEqual(restoredScene,beforeScene);
+          const restoredScene=(await readBook(owner,bayside))!.scene.pages;await writeFile(`${path}/41-scene.json`,JSON.stringify({before:beforeScene,moved:movedScene,restored:restoredScene},null,2));assert.deepEqual(restoredScene,beforeScene);await capture("41-undo");
         }finally{
           if(down){if(cdp)await touch("touchCancel");else await page.mouse.up();}
           if(moved&&!undone){await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();}

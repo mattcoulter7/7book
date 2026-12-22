@@ -61,6 +61,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const searchParams = useSearchParams();
   const browseCards = !reuse && !assign && Boolean(accountScope || project && occurrences !== undefined);
   const accountBrowse = browseCards && !project;
+  const GroupHeading = accountBrowse ? "h2" : "h3";
   const formatUpload = useMemo(() => new Intl.DateTimeFormat("en-AU", {
     dateStyle: "medium", timeStyle: "short", timeZone: uploadTimezone ?? "UTC",
   }), [uploadTimezone]);
@@ -916,8 +917,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
               }}>
               {mixed ? <Minus size={16} /> : <Check size={16} />}{browseCards && selecting && <span aria-hidden="true">{completeDate ? "Select date" : `${checked ? "Deselect" : "Select"} ${ids.length}`}</span>}
             </button>
-            {grouping !== "upload" ? <h3>{browseCards && grouping === "date" && group.day ? fullCardDate.format(new Date(group.day + "T12:00:00Z")) : label}</h3> : <div className="gallery-upload-heading">
-              <h3 title={groupLabel}>{label}</h3>
+            {grouping !== "upload" ? <GroupHeading>{browseCards && grouping === "date" && group.day ? fullCardDate.format(new Date(group.day + "T12:00:00Z")) : label}</GroupHeading> : <div className="gallery-upload-heading">
+              <GroupHeading title={groupLabel}>{label}</GroupHeading>
               {upload && <time dateTime={upload.at}>{uploadedAt}</time>}
               {upload?.approved &&
                 <Link href={"/reports?batch=" + upload.id}>Upload details</Link>}
