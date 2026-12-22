@@ -52,6 +52,11 @@ async function main() {
         await page.screenshot({ path: `${base}/download-ready.png` });
         const history = page.getByText(/^Earlier downloads · /, { exact: false });
         if (await history.count()) {
+          const printOptions = page.locator("#download-details > summary");
+          if (!await history.isVisible()) {
+            await printOptions.click();
+            await history.waitFor();
+          }
           await history.click();
           await page.getByRole("link", { name: "All downloads in Reports", exact: true }).waitFor();
           await history.click();

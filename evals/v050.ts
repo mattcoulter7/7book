@@ -92,6 +92,7 @@ async function main() {
     const post = (tab: Page, data: unknown) => tab.request.post(origin + endpoint, { headers: { origin }, data });
     const readMemory = async (tab: Page) => (await tab.request.get(origin + endpoint + `?memory=${memory}`)).json();
     await page.goto(origin + memoryPath);
+    await page.locator('summary[aria-label="Book actions"]').click();
     await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByRole("combobox", { name: "Find someone" }).fill(email);
     await page.getByRole("option", { name: "Garden editor", exact: true }).click();
@@ -187,6 +188,7 @@ async function main() {
     assert.equal((await readMemory(editor)).memory.location, venue);
     await editor.getByRole("heading", { name: "Our garden day", exact: true }).waitFor();
     await page.reload();
+    await page.locator('summary[aria-label="Book actions"]').click();
     await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
     await page.getByText("Access updated.").waitFor();
