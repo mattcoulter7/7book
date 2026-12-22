@@ -8,8 +8,8 @@ export const curationVersion = (process.env.COMPARISON_ROUTE_VERSION || lock.vis
 const priorCurationVersions = (process.env.COMPARISON_COMPATIBLE_ROUTE_VERSIONS ?? "").split(",")
   .map((provider) => provider.trim()).filter(Boolean).map((provider) => provider + curationSuffix);
 
-export async function curationInput(db: Pick<Tx, "query">, memory: string) {
-  const { rows } = await db.query<{ id: string; thumbnail: string; checksum: string; pick_count: number }>(`SELECT a.id,
+export async function curationInputs(db: Pick<Tx, "query">, memories: readonly string[]) {
+  const { rows } = await db.query<{ memory: string; id: string; thumbnail: string; checksum: string; pick_count: number }>(`SELECT m.id AS memory,a.id,
     t.storage_key AS thumbnail,t.checksum,m.pick_count FROM memory m
     JOIN project p ON p.id=m.project AND p.archived_at IS NULL
     JOIN app_profile actor ON actor.id=p.owner AND actor.enabled
@@ -18,13 +18,22 @@ export async function curationInput(db: Pick<Tx, "query">, memory: string) {
     JOIN asset a ON a.id=ma.asset AND a.owner=p.owner AND a.state='ready'
       AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
     JOIN asset_derivative t ON t.asset=a.id AND t.purpose='thumb' AND t.preprocess_version=$2
-    WHERE m.id=$1 AND m.included AND (
+    WHERE m.id=ANY($1::uuid[]) AND m.included AND (
       NOT $3 OR EXISTS (
         SELECT 1 FROM asset_derivative d JOIN photo_processing_request r
           ON r.owner=p.owner AND r.asset=a.id AND r.checksum=d.checksum AND r.state='consumed'
         WHERE d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$2
       )
-    ) ORDER BY a.id`, [memory, lock.preprocessingVersion, hosted]);
+    ) ORDER BY m.id,a.id`, [memories, lock.preprocessingVersion, hosted]);
+  const groups=Map.groupBy(rows,row=>row.memory);
+  return new Map(memories.map(memory=>[memory,curationFingerprint((groups.get(memory)??[]).map(({memory:_memory,...row})=>row))]));
+}
+
+export async function curationInput(db: Pick<Tx,"query">, memory: string) {
+  return (await curationInputs(db,[memory])).get(memory)!;
+}
+
+function curationFingerprint(rows: { id:string; thumbnail:string; checksum:string; pick_count:number }[]) {
   const pickCount = rows[0]?.pick_count ?? 7;
   const photos = rows.map(({ id, checksum }) => [id, checksum]);
   const compatibleSnapshots = [...new Set([curationVersion, ...priorCurationVersions])].map((route) => {
@@ -34,10 +43,14 @@ export async function curationInput(db: Pick<Tx, "query">, memory: string) {
   return { rows, snapshot: compatibleSnapshots[0], compatibleSnapshots, pickCount };
 }
 
+export async function savedCurations(tx: Tx, inputs: readonly { memory: string; snapshot: string }[]) {
+  const { rows } = await tx.query<{ memory:string; scores: Record<string, number> }>(`SELECT c.memory,c.scores
+    FROM memory_curation c JOIN jsonb_to_recordset($1::jsonb) AS requested(memory uuid,snapshot text)
+      ON requested.memory=c.memory AND requested.snapshot=c.snapshot`, [JSON.stringify(inputs)]);
+  return new Map(rows.map(row=>[row.memory,new Map(Object.entries(row.scores))]));
+}
 export async function savedCuration(tx: Tx, memory: string, snapshot: string) {
-  const { rows: [result] } = await tx.query<{ scores: Record<string, number> }>(
-    "SELECT scores FROM memory_curation WHERE memory=$1 AND snapshot=$2", [memory, snapshot]);
-  return result ? new Map(Object.entries(result.scores)) : undefined;
+  return (await savedCurations(tx,[{memory,snapshot}])).get(memory);
 }
 
 export async function queueCuration(tx: Tx, memory: string, project: string, input: Awaited<ReturnType<typeof curationInput>>, cached: boolean) {

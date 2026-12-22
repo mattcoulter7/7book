@@ -235,7 +235,8 @@ export async function inspectAsset(owner: string, asset: string, project?: strin
       ...book, occurrences: (await readBookOccurrences(owner, book.id))?.byAsset[asset] ?? [],
     }))));
   }
-  return { ...rest, metadata, placement, bookAppearances, cameraPoint: reliableCapture(raw ?? {}).point,
+  const editorialReason = project ? await (await import("./book-editorial")).photoEditorialReason(pool, owner, project, asset) : null;
+  return { ...rest, metadata, placement, bookAppearances, editorialReason, cameraPoint: reliableCapture(raw ?? {}).point,
     history, processing: await readPhotoProcessing(owner, asset) };
 }
 

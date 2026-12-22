@@ -1,6 +1,6 @@
 import { pool, type Tx } from "@7book/db";
 
-export type IngestionTask = { id: string; kind: "complete" | "prepare" | "vision" | "embedding" | "story" | "suggest" | "export" | "orientation" | "resolve_places" | "context_import";
+export type IngestionTask = { id: string; kind: "complete" | "prepare" | "vision" | "embedding" | "story" | "suggest" | "export" | "orientation" | "resolve_places" | "context_import" | "compose_book";
   attempt: number; max_attempts: number; input_key: string; lease_token: string; payload: unknown };
 
 export function recoversAutomatically(kind: IngestionTask["kind"]) {

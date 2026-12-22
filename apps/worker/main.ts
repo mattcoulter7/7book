@@ -21,6 +21,7 @@ import { processGoogleDrive, pruneDriveAuthorizations } from "@7book/domain/goog
 import { processGooglePicker } from "@7book/domain/google-picker";
 import { runPlaceResolution } from "@7book/domain/resolve-places";
 import { auditNextPlaceDayBook } from "@7book/domain/place-day";
+import { queueInitialBookCompositions, runBookComposition } from "@7book/domain/books";
 import { reconcileBookImportIntents } from "@7book/domain/projects";
 
 
@@ -39,7 +40,7 @@ async function runTask(task: IngestionTask) {
     void pool.query(`UPDATE processing_task SET lease_until=now()+interval '90 seconds'
       WHERE id=$1 AND state='running' AND lease_token=$2`, [task.id, task.lease_token]).catch(reportQueueError);
   }, 20_000);
-  const watch = task.kind === "complete" || task.kind === "prepare" || task.kind === "vision" || task.kind === "embedding" || task.kind === "suggest" || task.kind === "resolve_places" || task.kind === "context_import"
+  const watch = task.kind === "complete" || task.kind === "prepare" || task.kind === "vision" || task.kind === "embedding" || task.kind === "suggest" || task.kind === "resolve_places" || task.kind === "context_import" || task.kind === "compose_book"
     ? setInterval(() => {
       void pool.query("SELECT 1 FROM processing_task WHERE id=$1 AND state='running' AND lease_token=$2", [task.id, task.lease_token])
         .then((result) => { if (!result.rowCount) controller.abort(); }).catch(reportQueueError);
@@ -52,6 +53,7 @@ async function runTask(task: IngestionTask) {
       if (task.kind === "suggest") await runCuration(task, signal);
       if (task.kind === "resolve_places") await runPlaceResolution(task, signal);
       if (task.kind === "context_import") await runContextImportTask(task, signal);
+      if (task.kind === "compose_book") await runBookComposition(task, signal);
     });
     completed = !signal.aborted;
   } catch (error) {
@@ -69,6 +71,7 @@ async function runTask(task: IngestionTask) {
     } else {
       await transaction(async (tx) => {
         if (!await lockIngestionTask(tx, task)) return;
+        if (task.kind === "compose_book") await tx.query("UPDATE project SET editorial_pending=false WHERE id=$1 AND editorial_pending AND revision=$2", [(task.payload as { project: string }).project,(task.payload as { revision: number }).revision]);
         if (task.kind === "story") await tx.query(`UPDATE memory_story_draft SET state='failed'
           WHERE id=$1 AND state='pending'`, [task.payload && (task.payload as { draft?: string }).draft]);
         if (task.kind === "vision" || task.kind === "embedding") {
@@ -143,6 +146,7 @@ async function processServiceEvents() {
     const outcomes = await Promise.allSettled([processStripeInbox(), reconcileStripeBilling(), deliverNotificationEmail(), processGooglePicker(),
       reconcileBookImportIntents(), refreshAutomaticPicks()]);
     for (const outcome of outcomes) if (outcome.status === "rejected" && outcome.reason instanceof Error) reportQueueError(outcome.reason);
+    try { await queueInitialBookCompositions(); } catch (error) { if (error instanceof Error) reportQueueError(error); }
     await delay(1500, undefined, { signal: shutdown.signal }).catch(() => {});
   }
 }
@@ -151,6 +155,6 @@ process.once("SIGTERM", () => shutdown.abort());
 process.once("SIGINT", () => shutdown.abort());
 const visionSlots = Math.min(4, Math.max(1, Math.trunc(Number(process.env.VISION_CONCURRENCY)) || 1));
 Promise.all([runTransport(shutdown.signal), cleanup(), processServiceEvents(), driveImports(),
-  execute(["complete", "prepare", "context_import"]), execute(["complete", "prepare", "context_import"]), execute(["embedding"]), execute(["resolve_places"]),
+  execute(["complete", "prepare", "context_import"]), execute(["complete", "prepare", "context_import"]), execute(["embedding"]), execute(["resolve_places"]), execute(["compose_book"]),
   ...Array.from({ length: visionSlots }, () => execute(["vision", "story", "suggest"])),
 ]).finally(() => pool.end()).catch((error) => { console.error("Worker stopped", error instanceof Error ? error.name : "Error"); process.exitCode = 1; });

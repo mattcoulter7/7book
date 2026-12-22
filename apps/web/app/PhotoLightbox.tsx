@@ -51,7 +51,7 @@ function FullPhoto({ asset, label }: { asset: string; label: string }) {
 
 export function PhotoLightbox({ asset, available = true, label, close, previous, next, children, returnFocus, score,
   project, date, place, actions, infoActions, onCorrection, onRemoved, progress, initialPanel, frameContent, collaborator,
-  occurrences, scopedPlace, scopedMemory, onLocate, embedded, sequencePosition, visitPhotos }: {
+  occurrences, scopedPlace, scopedMemory, onLocate, embedded, sequencePosition, visitPhotos, bookRevision }: {
   asset: string; available?: boolean; label: string; close: () => void;
   previous?: () => void; next?: () => void; children?: ReactNode; returnFocus?: HTMLElement | null; score?: number | null;
   project?: string; date?: string | null; place?: string; actions?: ReactNode; infoActions?: ReactNode;
@@ -60,13 +60,14 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   initialPanel?: "info" | "place";
   frameContent?: ReactNode;
   collaborator?: boolean;
+  bookRevision?:number;
   occurrences?: Occurrence[]; scopedPlace?: { id: string; title: string }; scopedMemory?: string; onLocate?: (url: string) => void; embedded?:boolean; sequencePosition?: { current: number; total: number }; visitPhotos?: { id: string; src: string; open: () => void }[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const flushNote = useRef<(() => Promise<boolean>) | null>(null);
   const swipe = useRef<{ x: number; y: number } | null>(null);
-  const [loadedDetail, setDetail] = useState<{ asset: string; value: Detail }>();
+  const [loadedDetail, setDetail] = useState<{ asset: string; project?:string; bookRevision?:number; value: Detail }>();
   const [openPanel, setPanel] = useState<{ asset: string; type: "info" | "date" | "place" | "remove" } | null>(
     initialPanel ? { asset, type: initialPanel } : null,
   );
@@ -83,7 +84,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
   const [googlePlace, setGooglePlace] = useState<{ asset: string; value: Pick<Awaited<ReturnType<typeof import("./google-place-map").googleVenue>>, "label" | "point"> }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
-  const detail = loadedDetail?.asset === asset ? loadedDetail.value : undefined;
+  const detail = loadedDetail?.asset === asset&&loadedDetail.project===project&&loadedDetail.bookRevision===bookRevision ? loadedDetail.value : undefined;
   const panel = openPanel?.asset === asset ? openPanel.type : null;
   const metadata = detail?.metadata;
   const rating = detail?.rating;
@@ -157,10 +158,10 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         if (!response) return;
         if (!response.ok) throw new Error();
         const result = await response.json();
-        if (!controller.signal.aborted) setDetail({ asset, value: result });
+        if (!controller.signal.aborted) setDetail({ asset, project, bookRevision, value: result });
       }).catch(() => { if (!controller.signal.aborted) setIssue("Could not load photo information."); });
     return () => controller.abort();
-  }, [asset, project, version, activity, collaborator]);
+  }, [asset, project, version, activity, collaborator, bookRevision]);
 
   useEffect(() => {
     setGooglePlace(undefined);
@@ -398,6 +399,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {project && detail.memory && <p><Link
             href={`/projects/${project}?view=memories&memory=${detail.memory.id}`}
             onClick={() => navigate(close)}>Open memory</Link></p>}
+          {project&&detail.editorialReason&&<p>{detail.editorialReason}</p>}
           {detail.width && detail.height && <p>{detail.width} × {detail.height} pixels</p>}
           {metadata?.dateSource && <p>Capture date · {metadata.dateSource}</p>}
           {position && (!detail.cameraPoint || position.latitude !== detail.cameraPoint.latitude || position.longitude !== detail.cameraPoint.longitude) &&

@@ -87,6 +87,7 @@ function positionBefore(order: string[], moving: string, before: string | null) 
 export async function editBoard(owner: string, project: string, action: z.infer<typeof boardAction>) {
   return transaction(async (tx) => {
     const current = await lockProject(tx, owner, project, true);
+    await tx.query("UPDATE project SET editorial_pending=false WHERE id=$1 AND editorial_pending", [project]);
       if (action.op === "undo") {
         const placement = await tx.query("SELECT 1 FROM place_change WHERE id=$1 AND project=$2", [action.change, project]);
         if (placement.rowCount) {

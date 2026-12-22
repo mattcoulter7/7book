@@ -186,7 +186,7 @@ export async function syncPlaceDayMemories(tx: Tx, project: string, assets?: rea
     await refreshPlaceDayPicks(tx, memory);
   }
   await tx.query("SELECT set_config('seven.place_projection','off',true)");
-  await tx.query(`UPDATE project SET revision=revision+1,updated_at=now(),cover_asset=CASE WHEN EXISTS
+  await tx.query(`UPDATE project SET revision=revision+1,updated_at=now(),editorial_pending=editorial_pending OR (book_composition IS NOT NULL AND length_mode<>'current'),cover_asset=CASE WHEN EXISTS
     (SELECT 1 FROM memory_asset WHERE project=$1 AND asset=cover_asset AND NOT excluded) THEN cover_asset ELSE NULL END WHERE id=$1`, [project]);
   return { changed, memories: [...affected] };
 }

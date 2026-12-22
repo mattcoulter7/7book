@@ -13,8 +13,13 @@ export type PageLayout = "auto" | "single";
 export type PaperStyle = "warm" | "tinted";
 export type CoverColor = "paper" | "plum" | "butter" | "coral";
 export type PrintFont = "title" | "body" | "story";
+export type VisitRecipePart = { kind: "page" | "feature" | "panorama"; assets: string[] };
+/** The ordered selection and a printable partition. A panorama consumes two
+ * facing leaves from one asset. Geometry is always rebuilt by the renderer. */
+export type VisitRecipe = { version: 1; photos: string[]; parts: VisitRecipePart[] };
 export type Story = {
   id: string; title: string; description: string; location: string; dates: string; accent: number;
+  logicalId?: string; recipe?: VisitRecipe;
   names?: string[]; hero: string | null; photos: AssetGeometry[]; photoFit?: PhotoFit;
   chapter?: string | null; note?: string; captionTitle?: string;
   paperStyle?: PaperStyle; pageLayout?: PageLayout; captions?: boolean; captionYear?: boolean;
