@@ -246,12 +246,20 @@ async function main() {
         const card=await readBookShelfCard(owner,bayside);assert.ok(card);assert.ok((await page.locator(`a[href="/projects/${bayside}"]`).first().innerText()).includes(`${card.pages} pages`));
         const search=page.getByRole("searchbox",{name:"Find books",exact:true});await search.fill("Brighton Beach");await page.locator(`a[href="/projects/${bayside}"]`).waitFor();await search.fill("");
         const check=page.locator(".book-card").first().getByRole("button",{name:/^Select /u});
+        if(viewport.width===1440){
+          const cover=page.locator(".book-card").first().locator(".cover");await cover.hover();
+          assert.deepEqual(await check.evaluate(node=>({opacity:getComputedStyle(node).opacity,pointerEvents:getComputedStyle(node).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+          await capture("34-hover");await page.mouse.move(0,0);
+        }
         if(viewport.width===390){
           const cover=page.locator(".book-card").first().locator("a").first();const destination=(await cover.getAttribute("href"))!;
           await check.scrollIntoViewIfNeeded();const corner=(await check.boundingBox())!;const point={x:corner.x+corner.width/2,y:corner.y+corner.height/2};
           const neutral=await check.evaluate((button,position)=>({opacity:getComputedStyle(button).opacity,pointerEvents:getComputedStyle(button).pointerEvents,
             coverHit:document.elementFromPoint(position.x,position.y)?.closest("a")?.getAttribute("href")}),point);
-          await writeFile(`${path}/34-neutral-hit.json`,JSON.stringify(neutral,null,2));
+          const media=await check.evaluate((button,position)=>({hover:matchMedia("(hover: hover)").matches,anyHover:matchMedia("(any-hover: hover)").matches,coarse:matchMedia("(pointer: coarse)").matches,
+            cardHover:button.closest(".book-card")?.matches(":hover"),keyboardFocus:button.closest(".book-card")?.querySelector(":focus-visible")?.outerHTML.slice(0,150),
+            hit:document.elementFromPoint(position.x,position.y)?.outerHTML.slice(0,150)}),point);
+          await writeFile(`${path}/34-neutral-hit.json`,JSON.stringify({neutral,media,point},null,2));
           assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",coverHit:destination},"The hidden check must leave a normal corner tap on the actual book jacket");
           await page.touchscreen.tap(point.x,point.y);await page.waitForURL(url=>url.pathname===destination);
           await page.goBack();await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await cover.waitFor();
@@ -262,6 +270,7 @@ async function main() {
           for(let i=0;i<6&&!await check.evaluate(node=>document.activeElement===node);i++)await page.keyboard.press("Tab");
           assert.ok(await check.evaluate(node=>document.activeElement===node&&node.matches(":focus-visible")));
           assert.deepEqual(await check.evaluate(node=>({opacity:getComputedStyle(node).opacity,pointerEvents:getComputedStyle(node).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+          await capture("34-keyboard");
         }
         await page.getByRole("button",{name:"Select books",exact:true}).click();const checkHandle=await check.elementHandle();assert.ok(checkHandle);
         await page.waitForFunction(node=>getComputedStyle(node).opacity==="1",checkHandle);

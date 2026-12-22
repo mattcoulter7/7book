@@ -44,7 +44,10 @@ async function main(){
           const point={x:corner.x+corner.width/2,y:corner.y+corner.height/2};
           const neutral=await first.evaluate((check,position)=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents,
             imageHit:Boolean(document.elementFromPoint(position.x,position.y)?.closest(".tile-image"))}),point);
-          await writeFile(`${folder}/${engine.name()}-${viewport.width}-neutral-hit.json`,JSON.stringify(neutral,null,2));
+          const media=await first.evaluate((check,position)=>({hover:matchMedia("(hover: hover)").matches,anyHover:matchMedia("(any-hover: hover)").matches,coarse:matchMedia("(pointer: coarse)").matches,
+            tileHover:check.closest(".wave-tile")?.matches(":hover"),keyboardFocus:check.closest(".wave-tile")?.querySelector(":focus-visible")?.outerHTML.slice(0,150),
+            hit:document.elementFromPoint(position.x,position.y)?.outerHTML.slice(0,150)}),point);
+          await writeFile(`${folder}/${engine.name()}-${viewport.width}-neutral-hit.json`,JSON.stringify({neutral,media,point},null,2));
           assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",imageHit:true});
           assert.deepEqual(await page.locator(".gallery-day .group-check").first().evaluate(check=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents})),{opacity:"0",pointerEvents:"none"});
           const opener=await image.elementHandle();assert.ok(opener);const scrollBefore=(await geometry(page)).scroll;

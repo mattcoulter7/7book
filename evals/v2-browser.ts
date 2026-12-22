@@ -172,6 +172,9 @@ async function main() {
             await settle(page);
             const asset = await page.locator("[data-gallery-photo]").first().getAttribute("data-gallery-photo");
             const check = page.locator(`[data-gallery-photo="${asset}"] .tile-select`);
+            await page.getByRole("button", { name: "Select", exact: true }).tap();
+            await page.getByRole("toolbar", { name: "Selected photo actions", exact: true }).waitFor();
+            assert.equal(await check.evaluate(node => getComputedStyle(node).pointerEvents), "auto");
             // Keep the actual touch target away from fixed dev/Activity chrome.
             await check.evaluate((node) => node.scrollIntoView({ block: "center", inline: "center" }));
             await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));

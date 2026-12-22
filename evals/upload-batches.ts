@@ -189,8 +189,13 @@ async function check() {
         await page.screenshot({ path: `${evidence}/${engine.name()}-${width}.png` });
       }
       const select = group.getByRole("checkbox");
-      if (touch) await select.tap();
-      else await select.press("Space");
+      if (touch) {
+        await page.getByRole("button", { name: "Select", exact: true }).tap();
+        await page.getByRole("toolbar", { name: "Selected photo actions", exact: true }).waitFor();
+        await group.scrollIntoViewIfNeeded();
+        assert.equal(await select.evaluate(node => getComputedStyle(node).pointerEvents), "auto");
+        await select.tap();
+      } else await select.press("Space");
       await page.getByText("2 selected", { exact: true }).waitFor();
       if (engine.name() === "chromium") await page.screenshot({ path: `${evidence}/chromium-selected.png` });
       await chooser.selectOption("date");
