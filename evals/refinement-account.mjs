@@ -86,6 +86,7 @@ async function capture(run, id, state, expected, extra = {}) {
     const box = node => { if (!node) return null; const r = node.getBoundingClientRect(),css=getComputedStyle(node); return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom,font:css.fontFamily,fontSize:css.fontSize,weight:css.fontWeight,background:css.backgroundColor }; };
     const active = document.activeElement;
     return { route: location.pathname + location.search + location.hash, documentTitle:document.title,
+      documentTitleCount:document.head.querySelectorAll('title').length,
       headings: [...document.querySelectorAll('h1,h2')].filter(node => node.getBoundingClientRect().width > 0).map(node => node.innerText),
       header: box(document.querySelector('.horizontal-header')), menu: box(document.querySelector('#profile-menu')),
       dialog: box(document.querySelector('dialog[open]')), selected: [...document.querySelectorAll('[data-frame-asset][aria-pressed="true"]')].map(node => ({ asset: node.dataset.frameAsset, page: node.dataset.framePage })),
@@ -115,6 +116,10 @@ async function capture(run, id, state, expected, extra = {}) {
       checks.accessibility = violations.length ? "FAIL" : "PASS";
       if (violations.length) failures.push(`${id} ${viewport.width}: ${violations.map(item => item.id).join(', ')}`);
     } catch (error) { failures.push(`${id} ${viewport.width}: accessibility check blocked (${error.message})`); }
+  }
+  if (!geometry.documentTitle.trim() || geometry.documentTitleCount!==1) {
+    checks.accessibility="FAIL";
+    failures.push(`${id} ${viewport.width}: missing or duplicate document title`);
   }
   records.push({ id, state, role, viewport, fixture: run.fixtureId, origin, commit: process.env.STAGE1_COMMIT ?? "working-tree", expected,
     observed: geometry, screenshot, fullScreenshot, trace, checks, violations, decodeIssue, evidence: extra });
@@ -638,6 +643,26 @@ async function archiveReview(run,archive,other,db){
   await valid.waitFor();await stale.waitFor();
   await capture(run,48,'archive-populated','Actual archived book and two independently removable photo groups with real restore deadlines');
   await withArchiveClock(db,archive,async()=>{
+    // Observe the actual document throughout the stale restore's server refresh,
+    // rather than waiting for a late metadata response before checking axe.
+    await page.evaluate(()=>{
+      const initial=document.title;
+      const invalid=[];
+      let frames=0,frame;
+      const sample=()=>{
+        const title=document.title,count=document.head.querySelectorAll('title').length;
+        if(!title.trim()||title!==initial||count!==1)invalid.push({title,count});
+      };
+      const observer=new MutationObserver(sample);
+      observer.observe(document.head,{childList:true,subtree:true,characterData:true});
+      const tick=()=>{frames++;sample();frame=requestAnimationFrame(tick);};
+      tick();
+      window.finishArchiveTitleCheck=()=>{
+        observer.disconnect();cancelAnimationFrame(frame);sample();
+        delete window.finishArchiveTitleCheck;
+        return {initial,frames,invalid};
+      };
+    });
     const [response]=await Promise.all([page.waitForResponse(result=>result.url().endsWith('/api/library')&&result.request().method()==='POST'),stale.getByRole('button',{name:'Restore',exact:true}).click()]);
     assert.equal(response.status(),409);const failure=await response.json();assert.equal(failure.message,'This removal can no longer be undone.');
     const notice=page.getByRole('heading',{name:'Recently removed photos',exact:true}).locator('..').getByRole('status');await notice.waitFor();
@@ -645,6 +670,14 @@ async function archiveReview(run,archive,other,db){
     await capture(run,48,'archive-expiry-failure','Actual expiry during open view safely rejects stale restore',{responseStatus:response.status(),serverMessage:failure.message,message});
     assert.equal(message,failure.message,'Expired restore must show the actual authoritative response');
     await stale.waitFor({state:'hidden'});
+    const documentTitleContinuity=await page.evaluate(async()=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return window.finishArchiveTitleCheck();
+    });
+    records.at(-1).evidence.documentTitleContinuity=documentTitleContinuity;
+    assert.equal(documentTitleContinuity.initial,'7book');
+    assert.ok(documentTitleContinuity.frames>1);
+    assert.deepEqual(documentTitleContinuity.invalid,[],'Document title must remain available exactly once throughout the stale restore refresh');
     await page.reload();await page.getByRole('heading',{name:'Archive',exact:true}).waitFor();
     assert.equal(await stale.count(),0);await valid.waitFor();
     const direct=await restore(archive.staleGroup);assert.equal(direct.status(),409);
