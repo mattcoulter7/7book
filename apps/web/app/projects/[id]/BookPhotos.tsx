@@ -16,7 +16,7 @@ import type { readProjectUploadReceipts } from "@7book/domain/upload-review";
 import browse from "../../BrowseGallery.module.css";
 import task from "./UploadTask.module.css";
 
-type Transfer = { id: string; name: string; bytes: number; size: number; error: boolean };
+type Transfer = { id: string; batch?: string; name: string; bytes: number; size: number; error: boolean };
 type LocalPreview = { key: string; name: string; url?: string; unavailable?: boolean };
 type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery").readAccountGallery>>;
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
@@ -91,8 +91,9 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const receiptCanceled = Boolean(receipts[0]?.canceled);
   const stagedUploads = JSON.stringify(receipts[0]?.previewUploads ?? []);
   const hasStagedUploads = Boolean(receipts[0]?.previewUploads?.length);
-  const expected = receipts.reduce((total, entry) => total + (entry.expectedFiles ?? localExpected[entry.id] ?? entry.registeredFiles), 0)
-    + Object.entries(localExpected).filter(([batch]) => !receipts.some(entry => entry.id === batch)).reduce((total, [, count]) => total + count, 0);
+  const activeLocalBatches = new Set(transfers.map(file=>file.batch));
+  const expected = receipts.reduce((total, entry) => total + (entry.expectedFiles ?? localExpected[entry.clientKey] ?? entry.registeredFiles), 0)
+    + Object.entries(localExpected).filter(([batch]) => activeLocalBatches.has(batch)&&!receipts.some(entry => entry.clientKey === batch)).reduce((total, [, count]) => total + count, 0);
   const received = receipts.reduce((total, entry) => total + entry.receivedFiles, 0);
   const thumbnailPreviews = localThumbs.length ? localThumbs : hasStagedUploads || receivedThumbs.length < stagedThumbs.length ? stagedThumbs : [];
   const previewStrip = (thumbnailPreviews.length || receivedThumbs.length) > 0 && <div className={task.previews} role="group" aria-label="Selected photos">
@@ -272,7 +273,7 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
     const uploader = forBook(project);
     const update = () => {
       const active = uploader.getFiles().filter((file) => !file.progress.uploadComplete && (!bookIntent || file.meta.bookIntent === bookIntent));
-      setTransfers(active.map(file => ({ id: file.id, name: file.name, bytes: Number(file.progress.bytesUploaded || 0),
+      setTransfers(active.map(file => ({ id: file.id, batch: file.meta.batch, name: file.name, bytes: Number(file.progress.bytesUploaded || 0),
         size: file.progress.bytesTotal ?? file.size ?? 0, error: Boolean(file.error) })));
       if (bookIntent) queueLocalPreviews(active.flatMap(file => file.data instanceof File ? [file.data] : []));
     };
@@ -347,7 +348,10 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   async function approve(batch: string, key: string) {
     if (approving) return;
     setApproving(batch); setNotice("");
-    try { await libraryMutation({ op: "approveUpload", project, batch, key }); setNotice("Upload approved. You can return while 7book prepares your photos."); }
+    try {
+      await libraryMutation({ op: "approveUpload", project, batch, key });
+      if(!bookTask)setNotice("Upload approved. You can return while 7book prepares your photos.");
+    }
     catch (error) { setNotice(error instanceof Error ? error.message : "Could not approve this upload. Check the current estimate and try again."); }
     finally {
       const response = await fetch(photoPageUrl, { cache: "no-store" }).catch(() => null);
@@ -433,7 +437,7 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
       {entry.failed > 0 && <p>{entry.failed} {entry.failed === 1 ? "file" : "files"} couldn’t open. Choose other files or see upload details.</p>}
       {bookTask && (entry.missingFiles > 0 || entry.failed > 0) && <button className="quiet" type="button" onClick={()=>setSourcesOpen(true)}>Choose files again</button>}
       {entry.quote && <>
-        <div className={bookTask ? task.quote : undefined}><p>{entry.quote.toProcess} to process · {entry.quote.duplicates} reused or duplicate photos{entry.quote.paused > 0 && ` · ${entry.quote.paused} paused`}</p>
+        <div className={bookTask ? task.quote : undefined}><p>{entry.quote.toProcess} to process{entry.quote.duplicates>0&&` · ${entry.quote.duplicates} reused or duplicate photos`}{entry.quote.paused > 0 && ` · ${entry.quote.paused} paused`}</p>
         {entry.quote.credits !== null ? <p><strong>Up to {entry.quote.credits} credits</strong> · {page.credits ?? credits ?? 0} available. Credits are used for successful assessments, including photos left out of the book.</p>
           : entry.quote.cost !== null && entry.quote.rate ? <p><strong>{new Intl.NumberFormat("en-AU", { style: "currency", currency: entry.quote.rate.currency, maximumFractionDigits: 4 }).format(entry.quote.cost)}</strong> estimated processing cost.</p>
             : entry.quote.toProcess > 0 ? <p>The processing estimate is unavailable. See upload details.</p> : <p>No processing cost.</p>}</div>

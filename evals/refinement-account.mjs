@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -155,11 +155,14 @@ async function preferenceRequest(context, payload) {
 
 async function referenceSaved(viewport) {
   const bytes = await readFile(walkthrough);
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), "edcf3c5d6c284537fa490d083c8bb1cca3025659b0f73d33f4bbb036b56e2696");
+  const checkoutHash=createHash("sha256").update(bytes).digest("hex");
+  const canonicalHash=createHash("sha256").update(Buffer.from(bytes.toString('utf8').replaceAll('\r\n','\n'),'utf8')).digest('hex');
+  assert.equal(canonicalHash, "edcf3c5d6c284537fa490d083c8bb1cca3025659b0f73d33f4bbb036b56e2696");
   const context = await browser.newContext({ viewport, hasTouch: viewport.width === 390, reducedMotion: "reduce" });
+  await context.route('**/*',route=>['http:','https:'].includes(new URL(route.request().url()).protocol)?route.abort():route.continue());
   const page = await context.newPage();
   await context.tracing.start({ screenshots: true, snapshots: true });
-  const folder = new URL(`reference-recaptured/${viewport.width}/`, root);
+  const folder = new URL(`reference/${viewport.width}/`, output);
   await mkdir(folder, { recursive: true });
   try {
     await page.goto(walkthrough.href);
@@ -174,6 +177,7 @@ async function referenceSaved(viewport) {
     assert.ok(await page.locator('.placeTile').count() >= 2);
     await settle(page);
     await page.screenshot({ path: fileURLToPath(new URL('29-saved.png', folder)) });
+    await writeFile(new URL('reference-hash.json',folder),JSON.stringify({checkoutHash,canonicalHash},null,2));
   } finally {
     await context.tracing.stop({ path: fileURLToPath(new URL('29-saved.zip', folder)) });
     await context.close();
@@ -363,29 +367,68 @@ async function privacyDownloads(run,expectedAssets){
 
 let previousExport;
 async function reportReview(run){
-  const {page}=run;
-  const initialWrites=run.writes.length;
+  const {page,context}=run;
+  previousExport=undefined;
   await page.goto('/reports?period=all');
   await page.getByRole('heading',{name:'Reports',exact:true}).waitFor();
+  let createdReceipt;
+  try{
+  if(!await page.locator('.report-context-card').count()){
+    // Create a real, unconfirmed intake for this synthetic owner. It carries no
+    // photos, grants, external source activation or credits; cancel it after the review.
+    const request=randomUUID();
+    const begin=await context.request.post('/api/place-details',{headers:{Origin:origin},data:{op:'begin',request,files:1}});
+    assert.ok(begin.ok(),'Could not begin the synthetic place-details intake');
+    createdReceipt=request;assert.equal((await begin.json()).receipt,request);
+    await page.reload();
+    await page.locator('.report-context-card').waitFor();
+  }
+  const initialWrites=run.writes.length;
   assert.equal(await page.getByRole('combobox',{name:'Reporting period'}).inputValue(),'all');
   const uploads=page.locator('.report-upload-card [data-upload-receipt]');
   assert.ok(await uploads.count()>=2,'Reports should list actual earlier uploads');
+  const order=await page.locator('.reports-page').evaluate(node=>[...node.querySelectorAll('h2')].map(heading=>heading.innerText));
+  assert.ok(order.indexOf('Uploads')>=0&&order.indexOf('Uploads')<order.indexOf('Place details'));
+  assert.equal(await page.locator('.report-processing-card .usage-chart').count(),1);
+  await capture(run,31,'overview','All-time owner report with real upload identity, date, counts, cost status and a single usage series',{headingOrder:order,rows:await uploads.count()});
   const row=page.locator(`[data-upload-receipt="${fixture.batches.bayside}"]`);
+  for(let visited=1;!await row.count()&&visited<20;visited++){
+    const older=page.getByRole('navigation',{name:'Upload report pages'}).getByRole('link',{name:'Older uploads'});
+    assert.equal(await older.count(),1,'The exact Bayside upload was absent from retained report history');
+    const href=await older.getAttribute('href');
+    await older.click();
+    await page.waitForURL(new URL(href,origin).toString());
+    await uploads.first().waitFor();
+  }
   await row.waitFor();
   assert.match(await row.ariaSnapshot(),/Bayside weekend[\s\S]*9 photos[\s\S]*Upload details/);
   assert.ok(await row.locator('img').count(),'Expected an authorised thumbnail representative');
   assert.equal(await row.locator('..').locator('progress').count(),0,'Settled uploads must not show transfer progress');
-  const order=await page.locator('.reports-page').evaluate(node=>[...node.querySelectorAll('h2')].map(heading=>heading.innerText));
-  assert.ok(order.indexOf('Uploads')>=0&&order.indexOf('Uploads')<order.indexOf('Place details'));
-  assert.equal(await page.locator('.report-processing-card .usage-chart').count(),1);
-  await capture(run,31,'overview','All-time owner report with real upload identity, date, counts, cost status and a single usage series',{rowName:await row.ariaSnapshot(),headingOrder:order,rows:await uploads.count()});
+  const reportURL=page.url();
   await row.focus(); await row.click();
   const receipt=page.getByRole('dialog',{name:'Upload details'}); await receipt.waitFor();
   assert.match(await receipt.innerText(),/Photos in this upload\s*9/);
-  assert.match(await receipt.getByRole('link',{name:'View 9 photos',exact:true}).getAttribute('href'),new RegExp(`batch=${fixture.batches.bayside}`));
-  await capture(run,32,'receipt-linked','Whole upload row opens its exact owner receipt',{persistence:'PASS',receipt:await receipt.innerText()});
+  const receiptURL=page.url();
+  const photoLink=receipt.getByRole('link',{name:'View 9 photos',exact:true});
+  const bookLink=receipt.getByRole('link',{name:'View book',exact:true});
+  const href=await photoLink.getAttribute('href');
+  const galleryURL=new URL(href,origin);
+  assert.equal(galleryURL.searchParams.get('batch'),fixture.batches.bayside);
+  assert.equal(new URL(galleryURL.searchParams.get('return'),origin).toString(),receiptURL);
+  assert.ok(await photoLink.evaluate(node=>node.classList.contains('coral')),'View photos must be the primary receipt action');
+  assert.ok(await bookLink.evaluate(node=>node.classList.contains('quiet')),'View book must be the quiet receipt action');
+  const photoBox=await photoLink.boundingBox(),bookBox=await bookLink.boundingBox();
+  assert.ok(photoBox&&bookBox&&Math.abs(photoBox.y-bookBox.y)<=2,'The two receipt actions fit on one row at the required viewport');
+  await capture(run,32,'receipt-linked','Whole upload row opens its exact owner receipt, with photos primary and book secondary',{persistence:'PASS',receipt:await receipt.innerText(),photoBox,bookBox});
+  await photoLink.click(); await page.waitForURL(galleryURL.toString());
+  await page.getByText('Bayside weekend · 9 photos',{exact:true}).waitFor();
+  await visibleForwardHeading(page);
+  await capture(run,33,'receipt-photos','Actual nine-photo upload scope, visible fresh gallery header and exact receipt Back',{persistence:'PASS',galleryURL:galleryURL.toString(),receiptURL});
+  await page.getByRole('link',{name:'Back',exact:true}).click();
+  await page.waitForURL(receiptURL); await receipt.waitFor();
+  assert.match(await receipt.innerText(),/Photos in this upload\s*9/);
   await receipt.getByRole('button',{name:'Close upload details'}).click();
-  await page.waitForURL(url=>url.pathname==='/reports'&&url.searchParams.get('period')==='all'&&!url.searchParams.has('batch'));
+  await page.waitForURL(reportURL);
   await page.waitForFunction(batch=>document.activeElement?.getAttribute('data-upload-receipt')===batch,fixture.batches.bayside,{timeout:5000});
   await capture(run,31,'receipt-return','Receipt close returns to exact upload row, all-time period and focus',{persistence:'PASS'});
   const downloads=page.locator('.report-download');
@@ -410,7 +453,13 @@ async function reportReview(run){
   const bytes=await readFile(await download.path());
   assert.equal(bytes.subarray(0,4).toString(),'%PDF');
   records.push({id:42,state:'download-frozen',role:run.role,viewport:run.viewport,proof:{bytes:bytes.length,filename:download.suggestedFilename(),sha256:createHash('sha256').update(bytes).digest('hex'),pdfHref},checks:{persistence:'PASS'}});
-  confirmReadOnly(run,initialWrites,[31,32,42]);
+  confirmReadOnly(run,initialWrites,[31,32,33,42]);
+  }finally{
+    if(createdReceipt){
+      const cancel=await context.request.post('/api/place-details',{headers:{Origin:origin},data:{op:'cancel',receipt:createdReceipt}});
+      assert.ok(cancel.ok(),'Could not cancel the synthetic unconfirmed context intake');
+    }
+  }
 }
 
 async function sharedRole(run) {
@@ -431,7 +480,10 @@ async function sharedRole(run) {
   } else {
     assert.equal(await page.getByRole('button', { name: 'Swap', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Crop', exact: true }).count(), 0);
-    if(previousExport)assert.ok(!(await run.context.request.get(previousExport)).ok(),'Viewer must not retrieve an owner-only frozen export URL');
+    assert.ok(previousExport,'The genuine earlier export URL must be captured before testing viewer access');
+    const denied=await run.context.request.get(previousExport);
+    assert.ok(!denied.ok(),'Viewer must not retrieve an owner-only frozen export URL');
+    records.at(-1).evidence.frozenExportDenial={href:previousExport,status:denied.status()};
   }
   confirmReadOnly(run,initialWrites,[role==='editor'?54:55]);
 }
@@ -574,15 +626,16 @@ async function archiveReview(run,archive,other,db){
   await capture(run,48,'archive-populated','Actual archived book and two independently removable photo groups with real restore deadlines');
   await withArchiveClock(db,archive,async()=>{
     const [response]=await Promise.all([page.waitForResponse(result=>result.url().endsWith('/api/library')&&result.request().method()==='POST'),stale.getByRole('button',{name:'Restore',exact:true}).click()]);
-    assert.equal(response.status(),409);const failure=await response.json();assert.equal(failure.code,'UNDO_STALE');
+    assert.equal(response.status(),409);const failure=await response.json();assert.equal(failure.message,'This removal can no longer be undone.');
     const notice=page.getByRole('heading',{name:'Recently removed photos',exact:true}).locator('..').getByRole('status');await notice.waitFor();
     const message=await notice.innerText();
-    await capture(run,48,'archive-expiry-failure','Actual expiry during open view safely rejects stale restore',{responseStatus:response.status(),code:failure.code,message});
-    if(!/expired|no longer be undone|no longer be restored/i.test(message))failures.push(`${run.viewport.width} Archive expiry gives generic retry rather than exact irreversible result: ${message}`);
+    await capture(run,48,'archive-expiry-failure','Actual expiry during open view safely rejects stale restore',{responseStatus:response.status(),serverMessage:failure.message,message});
+    assert.equal(message,failure.message,'Expired restore must show the actual authoritative response');
+    await stale.waitFor({state:'hidden'});
     await page.reload();await page.getByRole('heading',{name:'Archive',exact:true}).waitFor();
     assert.equal(await stale.count(),0);await valid.waitFor();
     const direct=await restore(archive.staleGroup);assert.equal(direct.status(),409);
-    assert.equal((await direct.json()).code,'UNDO_STALE');
+    assert.equal((await direct.json()).message,'This removal can no longer be undone.');
     await capture(run,48,'archive-expired-hidden','Expired photo removal absent after reload and direct stale action denied',{persistence:'PASS'});
   });
   const [response]=await Promise.all([page.waitForResponse(result=>result.url().endsWith('/api/library')&&result.request().method()==='POST'),valid.getByRole('button',{name:'Restore',exact:true}).click()]);
@@ -593,12 +646,21 @@ async function archiveReview(run,archive,other,db){
   assert.ok((await restore(archive.staleGroup)).ok());
   await capture(run,48,'archive-photos-restored','Actual two-photo group remains restored after reload',{persistence:'PASS'});
   await book.click();await page.waitForURL(url=>url.pathname===`/projects/${archive.book}`);
-  await page.getByRole('heading',{name:archive.title,exact:true}).waitFor();
+  await verifyRestoredArchive(run,archive,other,db);
+}
+
+async function verifyRestoredArchive(run,archive,other,db){
+  const {page,context}=run;
+  assert.equal(new URL(page.url()).pathname,`/projects/${archive.book}`);
+  const editTitle=page.getByRole('button',{name:`Edit book title, ${archive.title}`,exact:true});
+  await editTitle.waitFor();assert.equal(await editTitle.innerText(),archive.title);
   await capture(run,48,'archive-book-restored','Restore opens the actual original synthetic book',{persistence:'PASS'});
   await menuLink(page,'Archive','/archive','Archive');
   await page.getByText('No archived books.',{exact:true}).waitFor();await page.getByText('No recently removed photos.',{exact:true}).waitFor();
   await capture(run,48,'archive-after-restore','Both actual restore groups and original book persist after returning',{persistence:'PASS'});
   await page.goto('/photos');
+  const foreign=await context.request.get(`/reports?period=all&batch=${other.archivedBatch}`);assert.equal(foreign.status(),404);
+  const forbidden=await context.request.post('/api/library',{headers:{Origin:origin},data:{op:'undoTrash',change:other.validGroup}});assert.equal(forbidden.status(),409);
   for(const asset of archive.assets){
     const thumb=await context.request.get(`/api/photos/${asset.id}/thumbnail`);assert.ok(thumb.ok());assert.equal((await thumb.body()).subarray(0,2).toString('hex'),'ffd8');
     const actualOriginal=await readFile(resolve(fixtureStorage,asset.original));
@@ -607,21 +669,30 @@ async function archiveReview(run,archive,other,db){
   const {rows:[persisted]}=await db.query(`SELECT p.archived_at,(SELECT count(*)::int FROM asset a WHERE a.owner=$2 AND a.deleted_at IS NULL AND a.id=ANY($3::uuid[])) AS photos,
     (SELECT count(*)::int FROM library_removal r WHERE r.owner=$2 AND r.undone_at IS NOT NULL AND r.id=ANY($4::uuid[])) AS restored FROM project p WHERE p.id=$1 AND p.owner=$2`,[archive.book,archive.account.id,archive.assets.map(asset=>asset.id),[archive.validGroup,archive.staleGroup]]);
   assert.deepEqual(persisted,{archived_at:null,photos:4,restored:2});
+  await capture(run,48,'archive-restored-gallery','Restored account has the original four fixture photographs, actual thumbnails and unchanged original bytes',{persistence:'PASS',originalHashesVerified:4});
   records.push({id:48,state:'archive-verification',role:run.role,viewport:run.viewport,proof:{...persisted,originalHashesVerified:4,foreignUploadStatus:foreign.status(),foreignRestoreStatus:forbidden.status()},checks:{persistence:'PASS'}});
 }
 
 try {
   const check = async (name, fn) => { try { await fn(); } catch (error) { failures.push(`${name}: ${error.message}`); console.error(`${name} failed: ${error.message}`); } };
-  const widths=process.env.REVIEW_ONLY==='archive'?[{width:1440,height:900},{width:390,height:844},{width:320,height:844}]:[{width:1440,height:900},{width:390,height:844}];
+  const archiveMode=['archive','archive-post'].includes(process.env.REVIEW_ONLY??'');
+  const widths=archiveMode?[{width:1440,height:900},{width:390,height:844},{width:320,height:844}]:[{width:1440,height:900},{width:390,height:844}];
   for (const viewport of widths) {
     if (process.env.REVIEW_WIDTH && viewport.width !== Number(process.env.REVIEW_WIDTH)) continue;
-    if(process.env.REVIEW_ONLY==='archive'){
+    if(process.env.REVIEW_ONLY==='reference'){
+      await check(`${viewport.width} reference Saved`,()=>referenceSaved(viewport));
+      continue;
+    }
+    if(archiveMode){
       const fixtureData=JSON.parse(await readFile(new URL('archive-review-fixture.json',root),'utf8'));
       const archive=fixtureData.find(item=>item.width===viewport.width),other=fixtureData.find(item=>item.width!==viewport.width);
       const url=new URL(process.env.DATABASE_URL??'');assert.equal(url.pathname,'/seven_stage1_matched','Use the dedicated synthetic archive fixture database.');
       const db=new pg.Pool({connectionString:url.toString()});
       const run=await contextFor(viewport,'archive','archive',archive.account,archive.book);
-      try{await check(`${viewport.width} archive and archived receipt`,()=>archiveReview(run,archive,other,db));}finally{await finish(run);await db.end();}
+      try{await check(`${viewport.width} archive and archived receipt`,async()=>{
+        if(process.env.REVIEW_ONLY==='archive-post'){await run.page.goto(`/projects/${archive.book}`);await verifyRestoredArchive(run,archive,other,db);}
+        else await archiveReview(run,archive,other,db);
+      });}finally{await finish(run);await db.end();}
       continue;
     }
     if(process.env.REVIEW_ONLY==='avatar'){

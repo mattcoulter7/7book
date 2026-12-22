@@ -195,6 +195,7 @@ async function test() {
     await page.getByRole("link", { name: "All photos" }).click();
     await page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${other.id}/thumbnail"]`) }).click({ modifiers: ["Control"] });
     await page.locator(".tile-image").filter({ has: page.locator(`img[src="/api/photos/${picked.id}/thumbnail"]`) }).click({ modifiers: ["Control"] });
+    await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').click();
     await page.getByRole("button", { name: "Set date", exact: true }).click();
     await page.getByLabel("Capture day").fill("2025-01-01");
     await page.getByLabel("End day (optional)").fill("2025-01-20");

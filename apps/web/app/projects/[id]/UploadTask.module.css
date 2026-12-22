@@ -6,9 +6,11 @@
 .sheet :global(.coral) { width: 100%; min-height: 44px; font-weight: 700; }
 .back { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; width: fit-content; min-height: 34px; }
 :global(.book-workspace) :global(.account-gallery) .intake .chooser:global(.photo-import-heading) { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; justify-items: stretch; padding: clamp(18px,3vw,32px); }
+:global(.book-workspace) :global(.account-gallery) .intake .chooser:global(.photo-import-heading) h1 { padding-inline-end: 0; }
 .chooser > :global(.photo-actions), .chooser :global(.photo-sources) { width: 100%; }
 .chooser :global(.photo-sources) { position: static; }
 .choices:global(.source-options) { position: static; width: 100%; max-width: none; border: 0; background: transparent; box-shadow: none; padding: 0; gap: 8px; }
+:global(.book-workspace) :global(.account-gallery) .intake .choices:global(.source-options) { width: 100%; max-width: none; inset: auto; }
 .choices > :is(button,a) { width: 100%; min-height: 44px; justify-content: flex-start; gap: 10px; font-size: 15px; font-weight: 600; }
 .choices > :global(.quiet) { border-color: var(--border); }
 .choices > small { padding: 4px 0; color: var(--muted); }

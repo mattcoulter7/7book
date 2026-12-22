@@ -212,7 +212,23 @@ async function main() {
           const applied=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().postDataJSON()?.input?.op==="settingsApply");await settings.getByRole("button",{name:/^Apply(?: changes)?$/u}).click();assert.ok((await applied).ok());await settings.waitFor({state:"hidden"});
           const matched=(await readBook(owner,created))!;assert.equal(matched.book.size,"21x21");assert.equal(matched.scene.pages.length,2);assert.equal(matched.book.title,"Swanston Street");const occurrence=bookOccurrences(matched.scene).byAsset[asset]?.find(item=>item.role==="interior");assert.ok(occurrence);
           await capture("26-new-edited");
-          const fresh=await context.newPage();try{await fresh.goto(occurrenceLink(created,occurrence));await fresh.locator(`[data-frame-asset="${asset}"][data-frame-page="${occurrence.page}"][aria-pressed="true"]`).waitFor();await capture("26-new-matched",fresh,"owner returning in a fresh tab");}finally{await fresh.close();}
+          const fresh=await context.newPage();
+          try{
+            await fresh.goto(occurrenceLink(created,occurrence));await fresh.locator(`[data-frame-asset="${asset}"][data-frame-page="${occurrence.page}"][aria-pressed="true"]`).waitFor();
+            if(viewport.width===1440){
+              const solitary=fresh.locator(".book-spread.book-solitary");await solitary.waitFor();
+              const paper=await solitary.evaluate(wrapper=>{
+                const leaves=[...wrapper.querySelectorAll<HTMLElement>(".book-leaf:has(svg)")].filter(leaf=>{const bounds=leaf.getBoundingClientRect();return bounds.width>0&&bounds.height>0;});
+                const stage=wrapper.getBoundingClientRect(),leaf=leaves[0]?.getBoundingClientRect();
+                return {count:leaves.length,wrapperShadow:getComputedStyle(wrapper).boxShadow,leafShadow:leaves[0]?getComputedStyle(leaves[0]).boxShadow:null,
+                  centreOffset:leaf?Math.abs(leaf.x+leaf.width/2-stage.x-stage.width/2):null,width:leaf?.width};
+              });
+              assert.equal(paper.count,1);assert.equal(paper.wrapperShadow,"none");assert.ok(paper.leafShadow&&paper.leafShadow!=="none");
+              assert.ok(paper.centreOffset!==null&&paper.centreOffset<=2);assert.ok(paper.width!==undefined&&Math.abs(paper.width-486)<=4);
+              await writeFile(`${path}/26-solitary-paper.json`,JSON.stringify(paper,null,2));
+            }
+            await capture("26-new-matched",fresh,"owner returning in a fresh tab");
+          }finally{await fresh.close();}
         }finally{if(created)await archiveProject(owner,created,true);}
         assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,usageBefore);
       });
@@ -229,6 +245,13 @@ async function main() {
         await page.goto("/");await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await page.locator(".book-card").first().waitFor();await capture("34");
         const card=await readBookShelfCard(owner,bayside);assert.ok(card);assert.ok((await page.locator(`a[href="/projects/${bayside}"]`).first().innerText()).includes(`${card.pages} pages`));
         const search=page.getByRole("searchbox",{name:"Find books",exact:true});await search.fill("Brighton Beach");await page.locator(`a[href="/projects/${bayside}"]`).waitFor();await search.fill("");
+        const check=page.locator(".book-card").first().getByRole("button",{name:/^Select /u});
+        if(viewport.width===390)assert.equal(await check.evaluate(node=>getComputedStyle(node).opacity),"0","An ordinary touch shelf keeps the jacket clear");
+        await page.getByRole("button",{name:"Select books",exact:true}).click();const checkHandle=await check.elementHandle();assert.ok(checkHandle);
+        await page.waitForFunction(node=>getComputedStyle(node).opacity==="1",checkHandle);
+        if(viewport.width===390)await check.tap();else await check.click();
+        const selection=page.getByRole("toolbar",{name:"Selected book actions"});await selection.getByText("1 selected",{exact:true}).waitFor();assert.ok(await selection.getByRole("button",{name:"Archive",exact:true}).isEnabled());await capture("34-selecting");
+        await selection.getByRole("button",{name:"Clear book selection",exact:true}).click();await selection.waitFor({state:"hidden"});
       });
       await runCase("41",async()=>{
         const asset=fixture.photos[3].id;const before=await readBoard(owner,bayside);const beforeScene=(await readBook(owner,bayside))!.scene.pages;const sourceMemory=before.memories.find(memory=>memory.photos.some(photo=>photo.id===asset))!;const destinationMemory=before.memories.find(memory=>memory.day!==sourceMemory.day&&memory.location!==sourceMemory.location)!;assert.ok(sourceMemory&&destinationMemory);
@@ -265,8 +288,19 @@ async function main() {
       await runCase("52",async()=>{
         await page.goto("/photos?view=shared");await page.getByText("Photos other people share with you will appear here.",{exact:true}).waitFor();await capture("52");
         const received=await browser.newContext({baseURL:origin,viewport,hasTouch:viewport.width===390});await authenticate(received,sessions[1].token);
-        try{const viewer=await received.newPage();await viewer.goto("/photos?view=shared");const image=viewer.getByRole("button",{name:/Open shared photo/}).first();await image.waitFor();await capture("52-populated",viewer,"recipient");await image.click();const dialog=viewer.getByRole("dialog",{name:"Photo viewer",exact:true});await dialog.waitFor();assert.equal(await dialog.getByRole("button",{name:"Change capture place",exact:true}).count(),0);await dialog.getByRole("button",{name:"Close photo",exact:true}).click();await dialog.waitFor({state:"hidden"});assert.equal(await image.evaluate(node=>node===document.activeElement),true);}
-        finally{await received.close();}
+        await received.tracing.start({screenshots:true,snapshots:true,sources:false});
+        try{
+          const viewer=await received.newPage();await viewer.goto("/photos?view=shared");
+          const image=viewer.getByRole("button",{name:/Open shared photo/}).first();await image.waitFor();await capture("52-populated",viewer,"recipient");
+          const opener=await image.elementHandle();assert.ok(opener);await image.click();
+          const dialog=viewer.getByRole("dialog",{name:"Photo viewer",exact:true});await dialog.waitFor();
+          assert.equal(await dialog.getByRole("button",{name:"Change capture place",exact:true}).count(),0);await capture("52-photo",viewer,"recipient");
+          await dialog.getByRole("button",{name:"Close photo",exact:true}).click();await dialog.waitFor({state:"hidden"});
+          // Focus restoration is deliberately deferred until the native dialog
+          // has unmounted. Wait for the exact original DOM element.
+          await viewer.waitForFunction(node=>document.activeElement===node,opener);
+          assert.equal(await image.evaluate(node=>node===document.activeElement),true);await capture("52-return",viewer,"recipient");
+        }finally{await received.tracing.stop({path:`${path}/52-recipient-trace.zip`});await received.close();}
       });
       await context.tracing.stop({path:`${path}/browse-trace.zip`});await context.close();
     }

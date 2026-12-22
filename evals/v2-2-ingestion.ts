@@ -138,6 +138,7 @@ async function run() {
       (count) => count === 1, "Approval was not durably recorded");
     await approve.waitFor({state:"hidden"});
     await receipt.getByText(/Processing photos|Checking photos|Your book is ready to explore|Making your book/).first().waitFor();
+    await page.getByText(/saved transfers/).waitFor({state:"hidden"});
     await intakeCapture(page,"05-actual-background-handoff");
     await context.tracing.stop({path:`${evidence}/intake/real-transfer-approval-handoff.zip`});
   } finally { await browser.close(); }

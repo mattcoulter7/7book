@@ -17,7 +17,11 @@ export function RestoreArchivePhotos({ groups }: { groups: { id: string; count: 
         await libraryMutation({ op: "undoTrash", change: group.id });
         setNotice("Photos restored.");
         router.refresh();
-      } catch { setNotice("Couldn’t restore these photos. Try again."); }
+      } catch (error) {
+        const message=error instanceof Error&&!(error instanceof TypeError)&&!(error instanceof SyntaxError)&&error.message;
+        setNotice(message||"Couldn’t check the restore. Check your connection and try again.");
+        router.refresh();
+      }
       finally { setBusy(""); }
     }}>{busy === group.id ? "Restoring…" : "Restore"}</button>
   </li>)}</ul> : <p>No recently removed photos.</p>}

@@ -62,6 +62,10 @@
 .batch > a { font-size: 13px; }
 .batch strong { overflow-wrap: anywhere; }
 :global(.book-workspace) .cards.scoped:global(.photo-gallery) { margin-block-start: 0; }
+@media(max-width:760px) {
+  .scoped .batch { flex-basis:100%; }
+  .scoped:global(.photo-gallery) :global(.gallery-result-action) { margin-inline-start:0; }
+}
 .selectionBar:global(.gallery-selection-bar) { position: sticky; inset: auto; top: var(--gallery-selection-top, 76px); width: 100%; max-width: 100%; z-index: 3; box-shadow: 0 3px 8px #27223824; border: 0; border-radius: 16px; padding: 8px 12px; gap: 5px 8px; }
 .cards:global(.photo-gallery) .selectionBar:global(.gallery-selection-bar) :global(.quiet) { border-color: transparent; box-shadow: none; background: transparent; color: var(--cream); padding: 5px 7px; font-weight: 700; min-height: 44px; font-size: 13px; }
 .selectionBar > strong { font-size: 14px; }

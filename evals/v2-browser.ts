@@ -49,13 +49,18 @@ async function verifyGeometry(page: Page) {
       const title = card.querySelector<HTMLElement>(".board-title");
       const name = title?.querySelector<HTMLElement>("h3 span, span");
       if (innerWidth <= 760 && title && name) {
+        // Compact visit links are inline-flex and their text may be short.
+        // Measure the allocated heading column, as for the expanded board.
+        const titleRegion = (title.closest("h3") ?? title).getBoundingClientRect();
+        const label = name.textContent?.trim() ?? "";
         const range = document.createRange();
         range.selectNodeContents(name);
         const lines = new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size;
-        if (name.textContent && /^\S{1,8}$/u.test(name.textContent.trim()) && lines !== 1) errors.push("Short memory name wraps into fragments");
-        if (title.getBoundingClientRect().width < 72) errors.push("Memory title has insufficient reading space");
-        const actions = card.querySelector(".board-heading > .photo-actions")?.getBoundingClientRect();
-        if (actions && actions.top < title.getBoundingClientRect().bottom - 1) errors.push("Memory links squeeze the mobile title");
+        if (/^\S{1,8}$/u.test(label) && lines !== 1) errors.push(`Short memory name wraps into ${lines} fragments (${label})`);
+        if (titleRegion.width < 72) errors.push(`Memory title has insufficient reading space (${Math.round(titleRegion.width)}px, ${label})`);
+        const actionRegion = card.querySelector(".board-heading > .photo-actions") ?? card.querySelector('[data-visit-focus$=":memory"]')?.parentElement;
+        const actions = actionRegion?.getBoundingClientRect();
+        if (actions && actions.top < titleRegion.bottom - 1) errors.push(`Memory links squeeze the mobile title (${Math.round(actions.top)}px below header, title bottom ${Math.round(titleRegion.bottom)}px, ${label})`);
       }
     }
     return errors;

@@ -81,8 +81,8 @@ export async function readBatchProgress(owner: string, batches: string[]) {
 }
 
 export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string, history = false) {
-  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; canceled:boolean; archived:boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
-    SELECT b.id,b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
+  const { rows } = await pool.query<{ id: string; clientKey: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; canceled:boolean; archived:boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
+    SELECT b.id,b.client_key AS "clientKey",b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
       (SELECT a.quote->'fileNames'->>0 FROM import_approval a WHERE a.batch=b.id ORDER BY a.approved_at LIMIT 1),'Photo upload') AS name,b.created_at,
       count(u.id) FILTER (WHERE u.state='staged')::int + (SELECT count(*)::int FROM asset a JOIN import_approval p ON p.id=a.assessment_approval
         WHERE p.batch=b.id AND a.awaiting_assessment_approval AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL) AS pending,

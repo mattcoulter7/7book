@@ -848,6 +848,9 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .book-workspace .settings-short { display: none; }
 .book-workspace .book-spread { max-width: min(972px,calc(108dvh * var(--book-page-ratio))); margin: 0 auto; box-shadow: 0 12px 25px #27223823, 0 3px 6px #27223814; }
 .book-workspace .book-spread.book-single-page { max-width: min(495px,100%,calc(55dvh * var(--book-page-ratio))); }
+.book-workspace .book-spread.book-solitary { box-shadow:none; overflow-clip-margin:25px; }
+.book-workspace .book-solitary .book-open > .book-leaf:has(svg) { box-shadow:0 12px 25px #27223823,0 3px 6px #27223814; }
+.book-workspace .book-solitary .book-leaf::after { display:none; }
 .book-workspace .book-frame-select[aria-pressed="true"] { outline-color: var(--coral); }
 .book-workspace .collage-choices { display: flex; align-items: center; justify-content: center; gap: 9px; flex-wrap: wrap; font-size: 14px; }
 .book-workspace .collage-choice { width: 46px; height: 46px; min-height: 44px; padding: 2px; background: transparent; border: 1px solid transparent; border-radius: 10px; box-shadow: none; }

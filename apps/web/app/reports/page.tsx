@@ -19,7 +19,8 @@ import { listContextReceipts,contextHistoryPage,contextHistoryPageSize } from "@
 import { contextLabel } from "@7book/contracts/takeout";
 import { readPhotoUploadReceipt, readPhotoUploadSummaries } from "@7book/domain/upload-receipt";
 import { ArrowLeft, ChevronRight, FileImage, FileText } from "lucide-react";
-import { ReceiptModal } from "./ReceiptModal";
+import { ReceiptModal, UploadReceiptLink } from "./ReceiptModal";
+import { ScopedGalleryLink } from "../ScopedGalleryLink";
 import {serviceReturn} from "../service-return";
 
 const number = new Intl.NumberFormat("en-AU");
@@ -97,7 +98,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       <section className="workspace-section report-summary"><small>Processing</small><h2>{plural(processed,"photo")}{hosted&&` · ${plural(credits,"credit")}`}</h2>
         <p>{plural(assessments,"completed assessment")}</p></section>
     </div>}
-    {completedReceipt&&photoReceiptPath&&review&&<ReceiptModal key={completedReceipt.id} closePath={reportPath()} batch={completedReceipt.id}>
+    {completedReceipt&&photoReceiptPath&&review&&<ReceiptModal owner={user.id} key={completedReceipt.id} closePath={reportPath()} batch={completedReceipt.id}>
       <div className="receipt-identity">{completedReceipt.representative&&<img src={`/api/photos/${completedReceipt.representative}/thumbnail`} alt="Photo from this upload"/>}
         <div><strong>{completedReceipt.title}</strong><time dateTime={completedReceipt.created_at.toISOString()}>{timestamp.format(completedReceipt.created_at)}</time></div></div>
       <dl className="receipt-totals">
@@ -118,9 +119,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
         {review.progress?.scan?.active&&<p>{review.progress.scan.checked} of {review.progress.scan.total} files checked.</p>}
         {review.progress?.processing?.active&&<p>{review.progress.processing.done} of {review.progress.processing.total} photos processed. Previously approved processing is still running.</p>}
       </>}
-      {completedReceipt.books.length===1&&<Link className="button coral" href={`/projects/${completedReceipt.books[0].id}?view=book`}>View book</Link>}
-      {completedReceipt.books.length>1&&<details><summary>View book ({completedReceipt.books.length})</summary><ul className="receipt-books">{completedReceipt.books.map(book=><li key={book.id}><Link href={`/projects/${book.id}?view=book`}>{book.title}</Link></li>)}</ul></details>}
-      {completedReceipt.photos>0&&<Link className="button quiet receipt-photos-link" href={`/photos?${new URLSearchParams({batch:completedReceipt.id,return:photoReceiptPath})}`}>View {plural(completedReceipt.photos,"photo")}</Link>}
+      {(completedReceipt.books.length>0||completedReceipt.photos>0)&&<div className="receipt-actions">
+        {completedReceipt.books.length===1&&<Link className={`button ${completedReceipt.photos>0?"quiet":"coral"}`} href={`/projects/${completedReceipt.books[0].id}?view=book`}>View book</Link>}
+        {completedReceipt.books.length>1&&<details><summary>View book ({completedReceipt.books.length})</summary><ul className="receipt-books">{completedReceipt.books.map(book=><li key={book.id}><Link href={`/projects/${book.id}?view=book`}>{book.title}</Link></li>)}</ul></details>}
+        {completedReceipt.photos>0&&<ScopedGalleryLink owner={user.id} className="button coral receipt-photos-link" href={`/photos?${new URLSearchParams({batch:completedReceipt.id,return:photoReceiptPath})}`}>View {plural(completedReceipt.photos,"photo")}</ScopedGalleryLink>}
+      </div>}
       {review.history.length>0&&<details><summary>Approved estimates</summary><ul>{review.history.map(({approved_at,quote})=><li key={approved_at.toISOString()}>{timestamp.format(approved_at)} · {quoteCost(quote)} · {plural(quote.toProcess,"photo")} to process</li>)}</ul></details>}
     </ReceiptModal>}
     {review && batch && !completedReceipt && <section className="workspace-section report-review" aria-labelledby="review-upload">
@@ -209,12 +212,12 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
           (summary.assessed?"Price unavailable":"No new charge")):undefined;
         const title=summary?.title??entry.name;
         return <li key={entry.id}>
-          <Link className="report-row" data-upload-receipt={entry.id} href={reportPath({batch:entry.id})} scroll={false}>
+          <UploadReceiptLink owner={user.id} batch={entry.id} href={reportPath({batch:entry.id})}>
             <span className="report-thumb">{summary?.representative?<img src={`/api/photos/${summary.representative}/thumbnail`} alt="" loading="lazy"/>:<FileImage size={23} aria-hidden="true"/>}</span>
             <span className="report-row-main"><strong>{title}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time>
               <small>{summary&&summary.recordedPhotos>0?plural(summary.recordedPhotos,"photo"):entry.receivedFiles>0?plural(entry.receivedFiles,"received file"):"No photos received"}{summary&&summary.recordedPhotos!==summary.photos?` · ${plural(summary.photos,"photo")} available`:""}</small></span>
             <span className="report-row-status"><strong>{entry.pending&&!entry.archived?"Review estimate":cost??""}</strong>{active&&cost&&!entry.pending&&<small>So far</small>}<small>{action}</small>{entry.archived&&entry.pending>0&&!entry.canceled&&<small>Approval pending</small>}{entry.archived&&entry.missingFiles>0&&!entry.canceled&&<small>{entry.receivedFiles} of {entry.expectedFiles} files received</small>}{!hosted&&Boolean(summary?.unpriced)&&<small>Some prices unavailable</small>}</span><ChevronRight size={18} aria-hidden="true"/>
-          </Link>
+          </UploadReceiptLink>
           {active&&<UploadBatchProgress progress={entry.progress} pending={entry.archived?0:entry.pending}/>}
         </li>;
       })}</ul>
@@ -228,13 +231,6 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
 
       </div>
       {invalidDates && <p role="status">Choose a start and end date in order.</p>}
-      <p>{plural(assessments, "completed assessment")} in this period{hosted ? " · " + plural(credits, "credit") + " used" : ""}.</p>
-      {operator && (tokenTotal > 0 || elapsed > 0) && <p>{plural(tokenTotal, "recorded token")} · {number.format(elapsed)} ms of processing time</p>}
-      {!hosted && <p>{[...totals].map(([key, cost]) => {
-        const [currency, source] = key.split(" ");
-        return money(cost, currency) + " " + source;
-      }).join(" · ") || "No priced assessments"}.
-        {unpriced > 0 && ` ${plural(unpriced, "assessment")} without a price.`}</p>}
       {chart.map((series) => {
         const maximum = series.values.reduce((max, value) => Math.max(max, value), 0);
         return maximum > 0 && <figure key={series.label} className="usage-chart">
@@ -248,15 +244,24 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
           </>}
         </figure>;
       })}
-      <details><summary>Daily figures</summary><table className="usage-table"><thead><tr>
+      <details><summary>Daily figures</summary>
+      <p>{plural(assessments, "completed assessment")} in this period{hosted ? " · " + plural(credits, "credit") + " used" : ""}.</p>
+      {operator && (tokenTotal > 0 || elapsed > 0) && <p>{plural(tokenTotal, "recorded token")} · {number.format(elapsed)} ms of processing time</p>}
+      {!hosted && <p>{[...totals].map(([key, cost]) => {
+        const [currency, source] = key.split(" ");
+        return money(cost, currency) + " " + source;
+      }).join(" · ") || "No priced assessments"}.
+        {unpriced > 0 && ` ${plural(unpriced, "assessment")} without a price.`}</p>}
+      <table className="usage-table"><thead><tr>
         <th>Date</th><th>Photos</th><th>Assessments</th>
         <th aria-label={hosted ? "Credits used" : "Cost"}>{hosted ? "Credits" : "Cost"}</th>
       </tr></thead><tbody>{[...rows].reverse().map((row) => <tr key={row.day}>
         <th scope="row"><time dateTime={row.day}>{shortDate.format(new Date(row.day))}</time></th><td>{row.photos}</td><td>{row.runs}</td>
         <td>{hosted ? row.credits : row.spend.length ? row.spend.map((entry) =>
           <span key={spendKey(entry)} className="usage-table-cost">{money(entry.cost, entry.currency)} {entry.actual ? "reported" : "estimated"}</span>) : "—"}</td>
-      </tr>)}</tbody></table></details>
+      </tr>)}</tbody></table>
       {!hosted && <p>Costs cover completed photo assessments. {operator ? "Reported costs come from the processing service. Estimates use saved rates and the best available token counts." : "Reported amounts reflect available processing receipts. Estimated amounts use your approved rates."}</p>}
+      </details>
     </section>}
     {<section className="workspace-section"><h2>Downloads</h2>
       {!downloads.length ? <p>No exports in this period.</p> : <ul className="report-uploads report-downloads">{downloads.slice(0,25).map(job=>{

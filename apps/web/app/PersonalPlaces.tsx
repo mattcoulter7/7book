@@ -6,7 +6,7 @@ import { ArrowLeft, Heart, MapPin, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { changeDirectoryPreference, PlaceDirectoryEntry } from "@7book/domain/personal-places";
 import { PlacePicker } from "./PlacePicker";
-import { consumePlaceDetailForward, rememberPlaceDetailForward, rememberPlaceGalleryForward } from "./place-gallery-navigation";
+import { consumePlaceDetailForward, rememberPlaceDetailForward } from "./gallery-forward-navigation";
 
 type Input = Parameters<typeof changeDirectoryPreference>[1];
 
@@ -14,10 +14,6 @@ export function PlaceThumbnail({assets}:{assets:string[]}) {
   const [failed,setFailed]=useState(0);
   const asset=assets[failed];
   return asset?<img src={`/api/photos/${asset}/thumbnail`} loading="lazy" alt="" onError={()=>setFailed(index=>index+1)}/>:<span className="personal-place-empty"><MapPin size={36} aria-hidden="true" /></span>;
-}
-
-export function PlacePhotosLink({owner,href,children,className,label}:{owner:string;href:string;children:ReactNode;className?:string;label?:string}) {
-  return <Link href={href} className={className} aria-label={label} onNavigate={()=>rememberPlaceGalleryForward(owner,href)}>{children}</Link>;
 }
 
 const displayName = (place: PlaceDirectoryEntry) => place.nickname ?? place.name;

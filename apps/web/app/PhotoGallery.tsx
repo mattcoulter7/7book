@@ -22,7 +22,7 @@ import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
-import { consumePlaceGalleryForward } from "./place-gallery-navigation";
+import { consumeGalleryForward } from "./gallery-forward-navigation";
 import "./gallery-groups.css";
 import browse from "./BrowseGallery.module.css";
 
@@ -169,15 +169,15 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [scopeKey, historyEnabled]);
 
   useLayoutEffect(() => {
-    if (!placeScope || !accountScope) return;
+    if ((!placeScope && !batchScope) || !accountScope) return;
     let second = 0;
     const first = requestAnimationFrame(() => {
       second = requestAnimationFrame(() => {
-        if (consumePlaceGalleryForward(accountScope)) window.scrollTo({ top: 0, behavior: "instant" });
+        if (consumeGalleryForward(accountScope)) window.scrollTo({ top: 0, behavior: "instant" });
       });
     });
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [placeScope, accountScope]);
+  }, [placeScope, batchScope?.id, accountScope]);
 
   function saveReturn() {
     if (!historyEnabled) return;
@@ -754,6 +754,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const activeFilters = Boolean(filter !== "all" || day || membership || matches || sort !== "default" || visibleOnMap || similarPhotos || changedGroup);
   const outside = !gallery.truncated && activeFilters ? visible.filter(photo => !photo.projects.length).length : !activeFilters ? gallery.outsideCount : undefined;
   const anyExcluded = project && searchPhotos.some(photo => allSelected.has(photo.id) && photo.excluded);
+  const scopeLabel=(batchScope||placePresentation)&&<div className={browse.batch}><strong>{batchScope?.title??placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount===1?"photo":"photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>;
   const currentSelectionToolbar = selectionCount > 0 && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
       <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` ? ${hidden} hidden or outside the loaded photos`}</strong>
       {canSelectResults && <button type="button" className="quiet" aria-label={selectResultsLabel} disabled={busy || Boolean(snapshot)} onClick={() => void selectResults()}>{snapshot ? "All results selected" : `Select all ${photoCount.toLocaleString("en-AU")}`}</button>}
@@ -836,8 +837,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       </select></label>}
       {groupSelect}
     </div>}
-    {(batchScope || placePresentation) && <div className={browse.batch}><strong>{batchScope?.title ?? placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount === 1 ? "photo" : "photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>}
-    {gallery.total>0&&(!browseCards || accountBrowse || filterDetails || activeFilters)&&<div className="gallery-current-count">{(!browseCards || accountBrowse)&&!batchScope&&!placePresentation&&!findingResults&&<strong>{photoCount.toLocaleString("en-AU")} photos</strong>}
+    {gallery.total===0&&scopeLabel}
+    {gallery.total>0&&(!browseCards || accountBrowse || filterDetails || activeFilters)&&<div className="gallery-current-count">{scopeLabel}{(!browseCards || accountBrowse)&&!batchScope&&!placePresentation&&!findingResults&&<strong>{photoCount.toLocaleString("en-AU")} photos</strong>}
       {!project&&!batchScope&&!placePresentation&&filter!=="outside-books"&&!membership&&<button type="button" className="quiet" onClick={()=>setFilter("outside-books")}>{outside === undefined ? "Outside books" : `${outside.toLocaleString("en-AU")} outside books`}</button>}
       {activeFilters && !batchScope && !placePresentation && browseCards && <button type="button" className="quiet" onClick={clearFilters}>Clear filters</button>}
       {canSelectResults&&(!browseCards || accountBrowse&&!selecting)&&<div className="gallery-result-action">

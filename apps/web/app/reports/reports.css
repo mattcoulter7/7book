@@ -85,6 +85,8 @@
 .upload-receipt-dialog .receipt-totals > div { display:flex;justify-content:space-between;align-items:flex-start;gap:12px; }
 .upload-receipt-dialog .receipt-totals > div+div { border-top:1px solid var(--border);padding-top:8px;margin-top:8px; }
 .upload-receipt-dialog .receipt-totals dd { margin:0;font-weight:700;text-align:right; }
-.upload-receipt-dialog > .button { width:100%;justify-content:center;margin-block:6px; }
+.receipt-actions { display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px; }
+.receipt-actions > .button { min-height:44px;justify-content:center; }
+.receipt-actions > .receipt-photos-link { margin-inline-start:auto; }
 .upload-receipt-dialog > details { margin-block:12px; }
 .receipt-books { display:grid;gap:8px; }

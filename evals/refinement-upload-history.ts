@@ -65,17 +65,39 @@ async function main(){
       await page.waitForURL(url=>url.searchParams.get("uploads")==="2");
       const row=page.locator(`[data-upload-receipt="${batch}"]`);await row.waitFor();
       await capture("older-upload-list");
+      await row.scrollIntoViewIfNeeded();
+      const reportAnchor=await page.evaluate(()=>scrollY);
       await row.click();
       const dialog=page.getByRole("dialog",{name:"Upload details"});await dialog.waitFor();
+      await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,reportAnchor);
       await capture("receipt");
       await page.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
       await page.waitForFunction(batch=>document.activeElement?.getAttribute("data-upload-receipt")===batch,batch);
+      assert.ok(Math.abs(await page.evaluate(()=>scrollY)-reportAnchor)<=2);
+      await row.click();await dialog.waitFor();
+      await page.goBack();await dialog.waitFor({state:"hidden"});
+      await page.waitForFunction(batch=>document.activeElement?.getAttribute("data-upload-receipt")===batch,batch);
+      assert.ok(Math.abs(await page.evaluate(()=>scrollY)-reportAnchor)<=2);
       await row.click();await dialog.waitFor();await page.reload();await dialog.waitFor();
-      await dialog.getByRole("link",{name:"View 9 photos",exact:true}).click();
+      const photoLink=dialog.getByRole("link",{name:"View 9 photos",exact:true});
+      assert.ok(await photoLink.evaluate(node=>node.classList.contains("coral")));
+      assert.ok(await dialog.getByRole("link",{name:"View book",exact:true}).evaluate(node=>node.classList.contains("quiet")));
+      await photoLink.click();
       await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch);
       await page.locator("[data-gallery-photo]").first().waitFor();
+      await page.waitForFunction(()=>{
+        const title=document.querySelector('main h1');const header=document.querySelector('header.site-header');
+        return Boolean(title&&header&&scrollY<=2&&title.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1);
+      });
       assert.deepEqual(await page.locator("[data-gallery-photo]").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-gallery-photo")).sort()),expected);
       await capture("receipt-photos");
+      const firstTile=page.locator("[data-gallery-photo]").first();
+      const firstAsset=await firstTile.getAttribute("data-gallery-photo");assert.ok(firstAsset);
+      await firstTile.locator(".tile-image").click();
+      await page.getByRole("dialog",{name:"Photo viewer"}).waitFor();
+      await capture("receipt-photo-inspected");
+      await page.keyboard.press("Escape");await page.getByRole("dialog",{name:"Photo viewer"}).waitFor({state:"hidden"});
+      await page.waitForFunction(asset=>document.activeElement?.closest("[data-gallery-photo]")?.getAttribute("data-gallery-photo")===asset,firstAsset);
       let derived:string|undefined;
       try{
         await page.getByRole("button",{name:"Make book from 9",exact:true}).click();
@@ -88,7 +110,10 @@ async function main(){
       }
       await page.getByRole("link",{name:"Back",exact:true}).click();await dialog.waitFor();
       const params=new URL(page.url()).searchParams;assert.equal(params.get("uploads"),"2");assert.equal(params.get("downloads"),"2");assert.equal(params.get("imports"),"2");assert.equal(params.get("period"),"all");
+      await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,reportAnchor);
       await dialog.getByRole("button",{name:"Close upload details"}).click();await dialog.waitFor({state:"hidden"});
+      await page.waitForFunction(batch=>document.activeElement?.getAttribute("data-upload-receipt")===batch,batch);
+      assert.ok(Math.abs(await page.evaluate(()=>scrollY)-reportAnchor)<=2);
       assert.equal(await usage(),priorUsage);
       await context.tracing.stop({path:dir+"/trace.zip"});await context.close();
       result.push({viewport,actualBatch:batch,photos:expected.length,olderPage:true,escapeFocus:true,reload:true,exactDerivedBook:true,exactReturn:true,noCharge:true});

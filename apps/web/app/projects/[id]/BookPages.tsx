@@ -631,7 +631,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
       {isMap && !shared && <div className="photo-actions"><button type="button" className="quiet" aria-pressed={exploreMap}
         onClick={() => setExploreMap(!exploreMap)}>{exploreMap ? "Show print map" : "Explore on Google Maps"}</button></div>}
       {isMap && !shared && exploreMap ? <PhotoMap project={project} initialOpen searchable
-        openPhoto={(asset, opener) => setMapPhoto({ asset, opener })} /> : <div ref={stage} className={"book-spread" + (singlePage ? " book-single-page" : "")} role="group" aria-label="Book pages" onPointerDown={start}
+        openPhoto={(asset, opener) => setMapPhoto({ asset, opener })} /> : <div ref={stage} className={"book-spread" + (singlePage ? " book-single-page" : !turn && spread?.length===1 ? " book-solitary" : "")} role="group" aria-label="Book pages" onPointerDown={start}
         style={{ "--book-page-ratio": width / height } as CSSProperties}
         onPointerMove={(event) => { const curl = dragCurl(event); if (curl && !singlePage && !reducedMotion()) setTurn(curl); }}
         onPointerUp={(event) => finish(event, true)} onPointerCancel={(event) => finish(event, false)}

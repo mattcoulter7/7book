@@ -44,6 +44,11 @@
   :global(.book-workspace) .shelf :global(.book-card .cover) { height: 240px; padding: 18px; }
   .shelf :global(.book-card > a > strong) { font-size: 17px; }
 }
+@media (hover: none) {
+  .collection :global(.book-card .tile-select) { opacity: 0; }
+  .collection:global(.is-selecting) :global(.book-card .tile-select),
+  .collection :global(.book-card:focus-within .tile-select) { opacity: 1; }
+}
 @media(prefers-reduced-motion:reduce) {
   :global(.book-workspace) .shelf :global(.book-card .cover > svg) { transition: none; transform: none; }
 }

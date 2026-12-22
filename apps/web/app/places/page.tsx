@@ -3,7 +3,8 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { account } from "@7book/domain/auth";
 import { readPlaceDirectory } from "@7book/domain/personal-places";
-import { PersonalPlaces, PlaceDetail, PlaceThumbnail, PlacePhotosLink } from "../PersonalPlaces";
+import { PersonalPlaces, PlaceDetail, PlaceThumbnail } from "../PersonalPlaces";
+import { ScopedGalleryLink } from "../ScopedGalleryLink";
 import { readBookOccurrences } from "@7book/domain/books";
 import { occurrenceLink } from "@7book/book/occurrences";
 import "./places.css";
@@ -30,7 +31,7 @@ export default async function Places({ searchParams }: { searchParams: Promise<{
     return url.pathname + url.search + url.hash;
   }
   return <PlaceDetail initial={selected} owner={user.id} back={back}>
-    {selected.assets.length > 0 && <div className="section-heading"><h2>Visits and photos</h2><PlacePhotosLink owner={user.id} className="button quiet" href={photoLink()}>View {selected.assets.length} {selected.assets.length === 1 ? "photo" : "photos"}</PlacePhotosLink></div>}
+    {selected.assets.length > 0 && <div className="section-heading"><h2>Visits and photos</h2><ScopedGalleryLink owner={user.id} className="button quiet" href={photoLink()}>View {selected.assets.length} {selected.assets.length === 1 ? "photo" : "photos"}</ScopedGalleryLink></div>}
     {!selected.days.length && <p>{selected.saved ? "Saved place · No book visits yet." : "No photos or visits yet."}</p>}
     {selected.days.map(day => {
       const anchor = `place-day-${day.day ?? "unknown"}`;
@@ -39,7 +40,7 @@ export default async function Places({ searchParams }: { searchParams: Promise<{
       return <article className="place-day-card" key={anchor} id={anchor} tabIndex={-1}>
         <div className="section-heading"><h3>{day.day ? <time dateTime={day.day}>{date.format(new Date(`${day.day}T12:00:00Z`))}</time> : "Date unknown"}</h3>
           <small>{day.assets.length} {day.assets.length === 1 ? "photo" : "photos"}</small></div>
-        <div className="place-day-thumbnails">{thumbs.map((asset, index) => <PlacePhotosLink owner={user.id} key={asset} href={photoLink(asset, anchor)} label={`View photo ${index + 1}`}><PlaceThumbnail assets={[asset]}/></PlacePhotosLink>)}</div>
+        <div className="place-day-thumbnails">{thumbs.map((asset, index) => <ScopedGalleryLink owner={user.id} key={asset} href={photoLink(asset, anchor)} label={`View photo ${index + 1}`}><PlaceThumbnail assets={[asset]}/></ScopedGalleryLink>)}</div>
         {groups.size ? <ul className="place-day-books" aria-label="Books using these visits">
           {[...groups.entries()].map(([project, visits]) => {
             const pages = new Map(visits.flatMap(visit => occurrences.get(project)?.byMemory[visit.memory] ?? []).map(entry => [entry.page, entry]));

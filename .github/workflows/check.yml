@@ -390,6 +390,7 @@ jobs:
           node --import tsx evals/v2-conversion.ts --render
           python evals/staged-preview-image.py
           node --import tsx evals/staged-upload-preview.ts
+          node --import tsx evals/approved-transfer-read-model.ts
           node --import tsx apps/worker/main.ts > .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-ingest.ts

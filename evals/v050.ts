@@ -224,6 +224,7 @@ async function main() {
     const tile = page.locator(`[data-gallery-photo="${assets[0]}"]`);
     await tile.hover();
     await tile.getByRole("button", { name: "Select photo" }).click();
+    await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').click();
     await page.getByRole("button", { name: "Reassess photos", exact: true }).click();
     await page.getByRole("button", { name: "Reassess 1 photo", exact: true }).click();
     await page.getByText("1 queued for a new assessment.").waitFor();
