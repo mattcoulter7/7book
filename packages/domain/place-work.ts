@@ -64,9 +64,30 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
     JOIN place_resolution_input i ON i.asset=d.asset AND d.project IS NULL WHERE d.owner=$1 AND $3::uuid IS NULL AND e.evidence_asset=ANY($2::uuid[])
     UNION SELECT DISTINCT i.window_id FROM place_evidence_dependency e JOIN photo_place_decision d ON d.id=e.decision
     JOIN book_place_resolution_input i ON i.asset=d.asset AND i.project=d.project WHERE d.owner=$1 AND ($3::uuid IS NULL OR d.project=$3) AND e.evidence_asset=ANY($2::uuid[])`, [owner, assets, project]);
-  for (const row of rows) {
+  const changed = rows.flatMap((row) => {
     const fingerprint = createHash("sha256").update(JSON.stringify([row.fingerprint, row.analysis, row.embedding && [embeddingSpace, lock.preprocessingVersion, row.embedding], row.manual_revision, row.pair_evidence, row.public_approved, row.active,...(row.context_device?[row.context_device]:[])])).digest("hex");
-    if (!force && fingerprint === row.old_fingerprint) continue;
+    if (!force && fingerprint === row.old_fingerprint) return [];
+    const hour = row.local_time ? Math.floor(Number(row.local_time.slice(11, 13)) / 2) : null;
+    const windowKey = (project ? project + ":" : "") + (row.local_day ? row.local_day + ":" + (hour ?? "day") : "undated:" + (row.batch ?? row.asset));
+    return [{ row, fingerprint, hour, windowKey }];
+  });
+  // Create missing windows in stable order without locking existing ones. A
+  // no-op conflict UPDATE here would lock each input's window before the
+  // sorted dirty phase below, deadlocking concurrent neighbouring inputs.
+  const targets = new Map(changed.filter(({ row }) => row.active).map(({ row, hour, windowKey }) =>
+    [windowKey, { window_key: windowKey, local_day: row.local_day, hour_bucket: hour }]));
+  const windows = new Map<string, string>();
+  if (targets.size) {
+    await tx.query(`INSERT INTO place_resolution_window(owner,window_key,local_day,hour_bucket,project)
+      SELECT $1,w.window_key,w.local_day,w.hour_bucket,$2 FROM jsonb_to_recordset($3::jsonb) w(window_key text,local_day date,hour_bucket int)
+      ORDER BY w.window_key ON CONFLICT(owner,window_key) DO NOTHING`, [owner, project, JSON.stringify([...targets.values()])]);
+    // A separate READ COMMITTED statement also sees a concurrently created
+    // target that won the unique-key conflict.
+    const { rows: saved } = await tx.query<{ id: string; window_key: string }>(`SELECT id,window_key FROM place_resolution_window
+      WHERE owner=$1 AND window_key=ANY($2::text[])`, [owner, [...targets.keys()]]);
+    for (const window of saved) windows.set(window.window_key, window.id);
+  }
+  for (const { row, fingerprint, hour, windowKey } of changed) {
     if (fingerprint!==row.old_fingerprint) changedInputs.push(row.asset);
     if (row.old_window) dirty.add(row.old_window);
     dependants.forEach(({ window_id }) => dirty.add(window_id));
@@ -75,16 +96,13 @@ export async function schedulePlaceEvidence(tx: Tx, owner: string, assets: reado
       await tx.query(`DELETE FROM ${candidateTable} WHERE asset=$1 ${project ? "AND project=$2" : ""}`, project ? [row.asset, project] : [row.asset]);
       continue;
     }
-    const hour = row.local_time ? Math.floor(Number(row.local_time.slice(11, 13)) / 2) : null;
-    const windowKey = (project ? project + ":" : "") + (row.local_day ? row.local_day + ":" + (hour ?? "day") : "undated:" + (row.batch ?? row.asset));
-    const { rows: [window] } = await tx.query<{ id: string }>(`INSERT INTO place_resolution_window(owner,window_key,local_day,hour_bucket,project)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT (owner,window_key) DO UPDATE SET window_key=excluded.window_key RETURNING id`,
-    [owner, windowKey, row.local_day, hour, project]);
+    const window = windows.get(windowKey);
+    if (!window) throw new Error("Place resolution window is unavailable");
     if (project) await tx.query(`INSERT INTO book_place_resolution_input(owner,project,asset,window_id,fingerprint) VALUES ($1,$2,$3,$4,$5)
-      ON CONFLICT(project,asset) DO UPDATE SET window_id=excluded.window_id,fingerprint=excluded.fingerprint`, [owner, project, row.asset, window.id, fingerprint]);
+      ON CONFLICT(project,asset) DO UPDATE SET window_id=excluded.window_id,fingerprint=excluded.fingerprint`, [owner, project, row.asset, window, fingerprint]);
     else await tx.query(`INSERT INTO place_resolution_input(owner,asset,window_id,fingerprint) VALUES ($1,$2,$3,$4)
-      ON CONFLICT(asset) DO UPDATE SET window_id=excluded.window_id,fingerprint=excluded.fingerprint`, [owner, row.asset, window.id, fingerprint]);
-    dirty.add(window.id);
+      ON CONFLICT(asset) DO UPDATE SET window_id=excluded.window_id,fingerprint=excluded.fingerprint`, [owner, row.asset, window, fingerprint]);
+    dirty.add(window);
     if (hour !== null) {
       const { rows: adjacent } = await tx.query<{ id: string }>(
         "SELECT id FROM place_resolution_window WHERE owner=$1 AND local_day=$2 AND hour_bucket BETWEEN $3::int-1 AND $3::int+1 AND project IS NOT DISTINCT FROM $4::uuid", [owner, row.local_day, hour, project]);

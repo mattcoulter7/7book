@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { pool } from "@7book/db";
 import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { authenticate, origin, seed } from "./wave31-fixture";
 import { googleMapsFixture, googleMapsScript, waitForPhotoImage } from "./google-maps-fixture";
+
+async function openPhotoFilters(page:Page) {
+  await page.locator('button[aria-label="Filter photos"]:not([disabled])').waitFor();
+  const filters=page.getByRole("button",{name:"Filter photos",exact:true});
+  if(await filters.getAttribute("aria-expanded")!=="true")await filters.click();
+  await page.locator('button[aria-label="Filter photos"][aria-expanded="true"]').waitFor();
+}
 
 async function main() {
   const fixture = await seed();
@@ -69,7 +76,7 @@ async function main() {
     await page.screenshot({ path: ".local/v050-evidence/google-map-picker-390.png" });
     await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
     await page.reload();
-    await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+    await openPhotoFilters(page);
     await page.getByLabel("Photo search filters", { exact: true }).click();
     await page.getByRole("button", { name: "Search an area", exact: true }).click();
     const place = page.getByRole("combobox", { name: "Find a place" });
@@ -112,7 +119,7 @@ async function main() {
     await page.reload();
     await reloadedGallery;
     assert.equal(await viewer.count(),0);
-    await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+    await openPhotoFilters(page);
     const mapTools=page.locator("details.gallery-extra-tools");
     if (!(await mapTools.evaluate((details:HTMLDetailsElement)=>details.open))) await mapTools.locator("summary").tap();
     await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).tap();
@@ -136,7 +143,7 @@ async function main() {
     await fallback.route(googleMapsScript, (route) => route.abort());
     const offline = await fallback.newPage();
     await offline.goto(`${origin}/projects/${fixture.one}?view=photos`);
-    await offline.getByRole("button", { name: "Filter photos", exact: true }).click();
+    await openPhotoFilters(offline);
     await offline.getByLabel("Photo search filters", { exact: true }).click();
     await offline.getByRole("button", { name: "Search an area", exact: true }).click();
     await offline.getByText("The map is unavailable.", { exact: true }).waitFor();

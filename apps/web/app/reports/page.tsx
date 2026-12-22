@@ -98,10 +98,12 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     <ul className="report-uploads">{contextReceipts.slice(0,contextHistoryPageSize).map((receipt,index)=>{
       const source=receipt.products.map(product=>contextLabel[product.product]).join(", ")||"Place details";
       const sameSource=contextReceipts.filter(other=>other.products.map(product=>contextLabel[product.product]).join(", ")===receipt.products.map(product=>contextLabel[product.product]).join(", ")&&timestamp.format(new Date(other.createdAt))===timestamp.format(new Date(receipt.createdAt))).length>1;
+      const granted=new Set(receipt.result?.sources.flatMap(item=>item.sourceId?[item.sourceId]:[])).size;
+      const savedStatus=granted>0&&receipt.activeSources?.length===0?"Removed":granted>(receipt.activeSources?.length??granted)?"Some details removed":"Saved details";
       const anchor=`context-receipt-${receipt.id}`;
       return <li key={receipt.id}><Link id={anchor} className="report-row" href={`/place-details?receipt=${receipt.id}&return=${encodeURIComponent(`${contextReportPath(contextPage)}#${anchor}`)}`}>
         <span className="report-thumb"><FileText size={23} aria-hidden="true"/></span><span className="report-row-main"><strong>{source}</strong><time dateTime={receipt.createdAt}>{timestamp.format(new Date(receipt.createdAt))}</time>{sameSource&&<small>{receipt.files[0]?.name&&`${receipt.files[0].name} · `}Import {(contextPage-1)*contextHistoryPageSize+index+1}</small>}</span>
-        <span className="report-row-status"><strong>0 credits</strong><small>{receipt.state==="confirmed"||receipt.checking?"View progress":receipt.state==="active"?"Saved details":receipt.state==="inspecting"?"Continue import":"Import details"}</small></span><ChevronRight size={18} aria-hidden="true"/>
+        <span className="report-row-status"><strong>0 credits</strong><small>{receipt.state==="confirmed"||receipt.checking?"View progress":receipt.state==="active"?savedStatus:receipt.state==="inspecting"?"Continue import":"Import details"}</small></span><ChevronRight size={18} aria-hidden="true"/>
       </Link></li>;
     })}</ul>
     {(contextPage>1||contextReceipts.length>contextHistoryPageSize)&&<nav className="photo-actions" aria-label="Place detail report pages"><span>Page {contextPage}</span>{contextPage>1&&<Link href={`${contextReportPath(contextPage-1)}#report-context-history`}>Newer imports</Link>}{contextReceipts.length>contextHistoryPageSize&&<Link href={`${contextReportPath(contextPage+1)}#report-context-history`}>Older imports</Link>}</nav>}

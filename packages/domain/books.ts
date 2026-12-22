@@ -318,6 +318,46 @@ export async function readBookShelfCard(owner: string, project: string) {
   });
 }
 
+/** An upload's waiting screen may open a draft only after its actual first
+ * proof and contributing place windows are settled. This read never starts
+ * work, repairs picks, loads private map artwork or changes the book. */
+export async function readInitialBookReady(owner: string, project: string, intent: string, batches: string[]) {
+  return transaction(async tx => {
+    await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const { rows: [valid] }=await tx.query<{ ready:boolean }>(`SELECT NOT EXISTS(
+      SELECT 1 FROM unnest($3::uuid[]) batch(id) WHERE NOT EXISTS(SELECT 1 FROM project_source_batch s
+        JOIN import_batch b ON b.id=s.batch AND b.owner=s.owner AND b.book_intent=$4 AND b.canceled_at IS NULL
+        JOIN project source ON source.id=b.project AND source.owner=b.owner AND source.archived_at IS NULL
+        WHERE s.owner=$1 AND s.project=$2 AND s.batch=batch.id AND EXISTS(SELECT 1 FROM import_approval a WHERE a.batch=b.id)))
+      AND NOT EXISTS(SELECT 1 FROM import_batch b WHERE b.owner=$1 AND b.book_intent=$4 AND b.canceled_at IS NULL
+        AND (NOT b.id=ANY($3::uuid[]) OR b.expected_files>b.received_files OR EXISTS(SELECT 1 FROM upload_session u
+          WHERE u.batch=b.id AND u.owner=b.owner AND u.state IN ('staged','transferring'))))
+      AND NOT EXISTS(SELECT 1 FROM project_asset pa JOIN asset a ON a.id=pa.asset AND a.owner=pa.owner
+        WHERE pa.owner=$1 AND pa.project=$2 AND pa.included AND (a.state<>'ready' OR a.processing_canceled_at IS NOT NULL OR a.awaiting_assessment_approval))
+      AND NOT EXISTS(SELECT 1 FROM processing_task t JOIN project_asset pa ON pa.owner=t.owner AND pa.project=$2 AND pa.asset::text=t.payload->>'asset' AND pa.included
+        WHERE t.owner=$1 AND t.state IN ('pending','running','blocked','credit') AND (t.kind IN ('prepare','orientation')
+          OR t.kind='vision' AND (t.payload->>'reassess'='true' OR NOT EXISTS(SELECT 1 FROM asset_analysis a
+            WHERE a.asset=pa.asset AND a.kind=$5 AND a.version=$6 AND a.input_checksum=t.payload->>'checksum'))
+          OR t.kind='embedding' AND NOT EXISTS(SELECT 1 FROM asset_embedding e WHERE e.asset=pa.asset
+            AND e.space=$7 AND e.preprocess_version=$8 AND e.input_checksum=t.payload->>'checksum')))
+      AND NOT EXISTS(SELECT 1 FROM project_asset pa JOIN place_resolution_input i ON i.asset=pa.asset AND i.owner=pa.owner
+        JOIN place_resolution_window w ON w.id=i.window_id AND w.owner=pa.owner
+        WHERE pa.owner=$1 AND pa.project=$2 AND pa.included AND w.requested_version>w.completed_version)
+      AND NOT EXISTS(SELECT 1 FROM book_place_resolution_input i JOIN place_resolution_window w ON w.id=i.window_id AND w.owner=i.owner
+        JOIN project_asset pa ON pa.project=i.project AND pa.asset=i.asset AND pa.owner=i.owner AND pa.included
+        WHERE i.owner=$1 AND i.project=$2 AND w.requested_version>w.completed_version)
+      AND NOT EXISTS(SELECT 1 FROM memory m WHERE m.project=$2 AND m.included AND m.refresh_picks_at IS NOT NULL) AS ready
+      FROM project p JOIN book_import_intent i ON i.project=p.id AND i.owner=p.owner AND i.request_key=$4 AND i.completed AND i.issue IS NULL
+      WHERE p.id=$2 AND p.owner=$1 AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft`,
+    [owner,project,batches,intent,rubric,editorialVersion,embeddingSpace,lock.preprocessingVersion]);
+    if(!valid?.ready)return false;
+    const data=await loadBook(tx,owner,project,null,false);
+    if(!data)return false;
+    const preflight=await checkBook(tx,data);
+    return !preflight.blocked&&!preflight.manual;
+  });
+}
+
 export async function readBook(owner: string, project: string, coverOnly = false, editor = false) {
   if (!editor && !coverOnly) await transaction(async (tx) => {
     const { rows } = await tx.query<{ id: string }>(`SELECT m.id FROM memory m JOIN project p ON p.id=m.project

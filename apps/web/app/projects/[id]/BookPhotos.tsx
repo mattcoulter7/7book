@@ -40,7 +40,7 @@ async function smallPreview(file: File) {
   } finally { bitmap.close(); }
 }
 
-type PhotoPageWithReceipts = PhotoPage & { receipts?: Awaited<ReturnType<typeof readProjectUploadReceipts>>; credits?: number };
+type PhotoPageWithReceipts = PhotoPage & { receipts?: Awaited<ReturnType<typeof readProjectUploadReceipts>>; credits?: number; readyDraft?: string };
 export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = false, credits, allowGoogle = false, drive, heading, children, bookIntent, external }: {
   project: string; initial: PhotoPageWithReceipts; uploadOnly?: boolean; allowReuse?: boolean; credits?: number; allowGoogle?: boolean; drive?: ReturnType<typeof googleDriveConfig>; heading?: string; children?: ReactNode; bookIntent?: string; external?: boolean;
 }) {
@@ -65,7 +65,9 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const previewMounted = useRef(true);
   const [localExpected, setLocalExpected] = useState<Record<string, number>>({});
   const [page, setPage] = useState(initial);
-  const photoPageUrl = `/api/projects/${project}/photos${bookIntent ? `?intent=${bookIntent}` : ""}`;
+  const [waitingForBook,setWaitingForBook]=useState(false);
+  const passiveWaiting=useRef(false);
+  const photoPageUrl = `/api/projects/${project}/photos${bookIntent ? `?intent=${bookIntent}${waitingForBook?"&waiting=1":""}` : ""}`;
   const [notice, setNotice] = useState("");
   const [approving, setApproving] = useState<string>();
   const [dragging, setDragging] = useState(false);
@@ -298,16 +300,54 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
 
   useEffect(() => {
     const stop = new AbortController();
+    let generation=0;
     const refresh = async () => {
+      const request=++generation;
       try {
         const response = await fetch(photoPageUrl, { signal: stop.signal });
-        if (response.ok && !stop.signal.aborted) setPage(await response.json());
+        if(response.ok){
+          const next=await response.json() as PhotoPageWithReceipts;
+          if(!stop.signal.aborted&&request===generation)setPage(next);
+        }
       } catch {}
     };
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 4000);
     window.addEventListener("7book-transfer-finished", refresh);
     return () => { stop.abort(); window.clearInterval(timer); window.removeEventListener("7book-transfer-finished", refresh); };
   }, [photoPageUrl]);
+
+  useEffect(()=>{
+    if(!waitingForBook)return;
+    // Continuing to wait is implicit only while the owner remains on this
+    // visible approval screen. Any new interaction takes control again.
+    const stopWaiting=()=>{passiveWaiting.current=false;setWaitingForBook(false);};
+    const interrupt=(event:Event)=>{if(event.isTrusted)stopWaiting();};
+    document.addEventListener("pointerdown",interrupt,true);
+    document.addEventListener("keydown",interrupt,true);
+    document.addEventListener("wheel",interrupt,true);
+    document.addEventListener("visibilitychange",stopWaiting);
+    window.addEventListener("blur",stopWaiting);
+    window.addEventListener("pagehide",stopWaiting);
+    window.addEventListener("popstate",stopWaiting);
+    return()=>{
+      document.removeEventListener("pointerdown",interrupt,true);
+      document.removeEventListener("keydown",interrupt,true);
+      document.removeEventListener("wheel",interrupt,true);
+      document.removeEventListener("visibilitychange",stopWaiting);
+      window.removeEventListener("blur",stopWaiting);
+      window.removeEventListener("pagehide",stopWaiting);
+      window.removeEventListener("popstate",stopWaiting);
+    };
+  },[waitingForBook]);
+
+  useEffect(()=>{
+    if(!waitingForBook||!passiveWaiting.current||!page.readyDraft||approving)return;
+    passiveWaiting.current=false;setWaitingForBook(false);
+    const current=new URL(location.href);
+    if(document.visibilityState!=="visible"||!document.hasFocus()||sourcesOpen||googleOpen||library
+      ||document.querySelector("dialog[open],#activity-overlay")||current.pathname!==path||current.searchParams.get("make")!=="1"||current.searchParams.get("intent")!==bookIntent)return;
+    router.replace(`/projects/${page.readyDraft}`);
+  },[waitingForBook,page.readyDraft,approving,sourcesOpen,googleOpen,library,bookIntent,path,router]);
 
   async function add(files: FileList) {
     const all = Array.from(files);
@@ -363,11 +403,14 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   async function approve(batch: string, key: string) {
     if (approving) return;
     setApproving(batch); setNotice("");
+    if(bookTask&&document.visibilityState==="visible"&&document.hasFocus()&&!document.querySelector("dialog[open],#activity-overlay")){
+      passiveWaiting.current=true;setPage(previous=>({...previous,readyDraft:undefined}));setWaitingForBook(true);
+    }
     try {
       await libraryMutation({ op: "approveUpload", project, batch, key });
       if(!bookTask)setNotice("Upload approved. You can return while 7book prepares your photos.");
     }
-    catch (error) { setNotice(error instanceof Error ? error.message : "Could not approve this upload. Check the current estimate and try again."); }
+    catch (error) { passiveWaiting.current=false;setWaitingForBook(false);setNotice(error instanceof Error ? error.message : "Could not approve this upload. Check the current estimate and try again."); }
     finally {
       const response = await fetch(photoPageUrl, { cache: "no-store" }).catch(() => null);
       if (response?.ok) setPage(await response.json());
@@ -437,8 +480,11 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
     {(!bookTask || !transfers.length) && receipts.map((entry) => {
       const ReceiptHeading = bookTask && entry.id === receiptId && !showUploadChoices ? "h1" : "h2";
+      const processing=entry.pending||entry.preparing||entry.progress?.scan?.active||entry.progress?.processing?.active;
+      const taskTitle=entry.quote&&entry.key ? "Ready to make your book?" : entry.draft&&!processing
+        ? page.readyDraft===entry.draft ? "Your book is ready to explore" : "Explore your book" : entry.approved ? "Making your book" : "Checking your photos";
       return <section className={`workspace-section form-stack upload-receipt-card${bookTask ? ` ${task.sheet}` : ""}`} key={entry.id} aria-label="Upload receipt">
-      {bookTask ? <><small className={task.eyebrow}>{entry.name}</small><ReceiptHeading>{entry.quote && entry.key ? "Ready to make your book?" : entry.draft ? "Your book is ready to explore" : entry.approved ? "Making your book" : "Checking your photos"}</ReceiptHeading>{entry.id===receiptId&&previewStrip}</>
+      {bookTask ? <><small className={task.eyebrow}>{entry.expectedFiles!==null&&entry.expectedFiles>1&&entry.intakePreviews?.length ? "Device photos" : entry.name}</small><ReceiptHeading>{taskTitle}</ReceiptHeading>{entry.id===receiptId&&previewStrip}</>
         : <div className="section-heading"><h2>Photo upload</h2><Link href={`/reports?batch=${entry.id}`}>Upload details</Link></div>}
       {!bookTask && entry.name !== "Photo upload" && <small>{entry.name}</small>}
       {(!bookTask || !entry.key || entry.preparing > 0) && <UploadBatchProgress progress={entry.progress} pending={entry.preparing ? 0 : entry.pending} approval={Boolean(entry.key && entry.quote)} />}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
-import {pool,transaction} from "@7book/db";
+import {pool,transaction,type Tx} from "@7book/db";
 import {normalizeMetadata} from "@7book/clustering/metadata";
 import {createProject} from "@7book/domain/projects";
 import {editLibrary} from "@7book/domain/library";
@@ -85,9 +85,49 @@ async function readinessRace(){
   assert.equal(window.context_requested_version,window.requested_version);
   return {owner,asset,readyBetweenScanAndCommit:true,contextWorkRecovered:true};
 }
+async function adjacentWindowRace(){
+  const owner=randomUUID(),assets=[randomUUID(),randomUUID()];
+  await transaction(async tx=>{
+    await tx.query("INSERT INTO app_profile(id,issuer,subject,display_name,onboarded) VALUES($1::uuid,'v23-race',$1::uuid::text,'Adjacent windows',true)",[owner]);
+    for(const [index,asset] of assets.entries()){
+      const raw={"ExifIFD:DateTimeOriginal":`2025:02:01 ${12+2*index}:30:00`,"ExifIFD:OffsetTimeOriginal":"+11:00"};
+      await tx.query("INSERT INTO asset(id,owner,sha256,original_key,bytes,name,width,height,state) VALUES($1,$2,$3,$1::uuid::text,100,'Adjacent window photo',4000,3000,'ready')",[asset,owner,contextHash(asset)]);
+      await tx.query("INSERT INTO asset_metadata(asset,extractor_version,raw,technical,normalized) VALUES($1,2,$2,'{}',$3)",[asset,raw,normalizeMetadata(raw)]);
+    }
+    await schedulePlaceEvidence(tx,owner,assets);
+  });
+  const windows=async()=>(await pool.query<{id:string;hour_bucket:number;requested_version:string}>(`SELECT id,hour_bucket,requested_version
+    FROM place_resolution_window WHERE owner=$1 ORDER BY id`,[owner])).rows;
+  const before=await windows();assert.equal(before.length,2);assert.deepEqual(before.map(row=>row.hour_bucket).sort(),[6,7]);
+  // Run the real scheduler in two transactions. Both finish preparing their
+  // separate input and existing window before either dirties the neighbours.
+  let reached=0,release!:()=>void;
+  const bothPrepared=new Promise<void>(resolve=>release=resolve);
+  const run=(asset:string)=>transaction(async tx=>{
+    let waiting=true;
+    const gated=new Proxy(tx,{get(target,key,receiver){
+      if(key!=="query")return Reflect.get(target,key,receiver);
+      return async (...args:Parameters<Tx["query"]>)=>{
+        if(waiting&&typeof args[0]==="string"&&args[0].startsWith("UPDATE place_resolution_window SET requested_version=requested_version+1 WHERE id=")){
+          waiting=false;if(++reached===2)release();
+          await Promise.race([bothPrepared,delay(5000,undefined,{ref:false}).then(()=>{if(reached!==2)throw new Error("The neighbouring schedulers did not reach the dirty phase")})]);
+        }
+        return Reflect.apply(target.query,target,args);
+      };
+    }});
+    return schedulePlaceEvidence(gated,owner,[asset],true);
+  });
+  const results=await Promise.allSettled(assets.map(run));
+  for(const result of results)if(result.status==="rejected")throw result.reason;
+  for(const result of results)if(result.status==="fulfilled")assert.deepEqual([...result.value].sort(),before.map(row=>row.id));
+  assert.deepEqual((await windows()).map(row=>BigInt(row.requested_version)),before.map(row=>BigInt(row.requested_version)+2n));
+  const {rows:tasks}=await pool.query<{input_key:string;state:string}>("SELECT input_key,state FROM processing_task WHERE owner=$1 AND kind='resolve_places' ORDER BY input_key",[owner]);
+  assert.deepEqual(tasks,before.map(row=>({input_key:row.id,state:"pending"})),"Concurrent dirtying retains one outbox task per window");
+  return {adjacentWindows:2,concurrentVersionsPreserved:true,oneTaskPerWindow:true};
+}
 async function main(){
   assert.equal(new URL(process.env.DATABASE_URL!).pathname,"/seven_v2_test");
 
-  console.log(JSON.stringify({races:[await exercise(true),await exercise(false),await readinessRace()]}));
+  console.log(JSON.stringify({races:[await exercise(true),await exercise(false),await readinessRace(),await adjacentWindowRace()]}));
 }
 main().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>pool.end());

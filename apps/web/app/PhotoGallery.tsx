@@ -133,6 +133,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const actionPanel = useRef<HTMLDivElement>(null);
   const reuseDialog = useRef<HTMLDialogElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
+  const selectButton = useRef<HTMLButtonElement>(null);
   const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const longPressed = useRef(false);
   const countUpdate = useProjectPhotoCount()?.update;
@@ -261,6 +262,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [action, allSelected, project, impactAttempt, snapshot]);
   const selectionCount = snapshot ? snapshot.count - snapshot.except.length : allSelected.size;
   const selecting = selectionCount > 0 || selectionMode;
+  const selectionToolbarVisible = selectionCount > 0 || browseCards && selectionMode;
   const selectionBar = useRef<HTMLDivElement>(null);
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
   const [selectionTop, setSelectionTop] = useState(68);
@@ -278,8 +280,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (!browseCards || !scroll.current) return;
     const top = scroll.current.getBoundingClientRect().top + window.scrollY;
     const previous = previousGrid.current;
-    if (previous && previous.selected !== (selectionCount > 0) && window.scrollY > 0) window.scrollBy({ top: top - previous.top, behavior: "instant" });
-    previousGrid.current = { selected: selectionCount > 0, top };
+    if (previous && previous.selected !== selectionToolbarVisible && window.scrollY > 0) window.scrollBy({ top: top - previous.top, behavior: "instant" });
+    previousGrid.current = { selected: selectionToolbarVisible, top };
   });
   useLayoutEffect(() => {
     const bar = selectionBar.current;
@@ -288,7 +290,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     const observer = new ResizeObserver(measure);
     measure(); observer.observe(bar);
     return () => observer.disconnect();
-  }, [selectionCount > 0]);
+  }, [selectionToolbarVisible]);
   useEffect(() => {
     const present = new Set(gallery.photos.map(({ id }) => id));
     const removed = new Set([...previousPhotos.current].filter((id) => !present.has(id)));
@@ -527,7 +529,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     reuseDialog.current?.close();
     if (restoreFocus) {
       const anchor = rangeOrigin.current && photoButtons.current.get(rangeOrigin.current);
-      (anchor || filterButton.current)?.focus({ preventScroll: true });
+      if(anchor)anchor.focus({ preventScroll: true });
+      else requestAnimationFrame(()=> (selectButton.current ?? filterButton.current)?.focus({ preventScroll: true }));
     }
     setSelection(emptySelection());
     setSelectionMode(false);
@@ -737,7 +740,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {hasUploads&&<option value="upload">Upload batch</option>}<option value="date">{"By day"}</option>
     {!reuse&&<>{!project&&<option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
   </select>;
-  const selectControl=gallery.total>0&&<button type="button" className={browseCards ? browse.select : "quiet"} disabled={!controlsReady} aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>{selecting && browseCards ? "Done" : "Select"}</button>;
+  const selectControl=gallery.total>0&&<button ref={selectButton} type="button" className={browseCards ? browse.select : "quiet"} disabled={!controlsReady} aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>{selecting && browseCards ? "Done" : "Select"}</button>;
   const filterControl=<button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} disabled={!controlsReady} onClick={()=>setShowFilters(!showFilters)}><ListFilter size={18}/></button>;
   const viewTools=<div className="photo-view-tools">
     {!reuse&&<PhotoMap project={project} assets={mapScope.current} target={mapTarget} onVisible={setVisibleOnMap} openPhoto={(id,opener)=>{lightboxOpener.current=opener;openPhoto(id);}}/>}
@@ -755,14 +758,14 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const outside = !gallery.truncated && activeFilters ? visible.filter(photo => !photo.projects.length).length : !activeFilters ? gallery.outsideCount : undefined;
   const anyExcluded = project && searchPhotos.some(photo => allSelected.has(photo.id) && photo.excluded);
   const scopeLabel=(batchScope||placePresentation)&&<div className={browse.batch}><strong>{batchScope?.title??placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount===1?"photo":"photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>;
-  const currentSelectionToolbar = selectionCount > 0 && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
+  const currentSelectionToolbar = selectionToolbarVisible && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
       <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>
       {canSelectResults && <button type="button" className="quiet" aria-label={selectResultsLabel} disabled={busy || Boolean(snapshot)} onClick={() => void selectResults()}>{snapshot ? "All results selected" : `Select all ${photoCount.toLocaleString("en-AU")}`}</button>}
       {hidden > 0 && filter !== "selected" && <button type="button" className="quiet" onClick={() => { previousFilter.current = filter; setFilter("selected"); }}>Show selected</button>}
       {filter === "selected" && <button type="button" className="quiet" onClick={() => setFilter(previousFilter.current)}>Back to results</button>}
       {hidden > 0 && <button type="button" className="quiet" disabled={busy} onClick={() => void clearHiddenSelection()}>Clear hidden</button>}
       <div className={browse.selectionCommands}>
-        {project ? <><button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(true)}>Leave out</button>
+        {selectionCount>0&&<>{project ? <><button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(true)}>Leave out</button>
           {anyExcluded && <button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(false)}>Restore</button>}
           <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("place", event)}>Set place</button></>
           : <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("attach", event)}>Use in book</button>}
@@ -773,8 +776,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           <button type="button" className="quiet" disabled={busy} onClick={event => openAction("date", event)}>Set date</button>
           {!snapshot && <button type="button" className="quiet" disabled={busy} onClick={event => openAction("share", event)}>Share selected photos</button>}
           <button type="button" className="quiet" disabled={busy} onClick={event => openAction("reassess", event)}>Reassess photos</button>
-        </div></details>
-        <button type="button" className="quiet" aria-label="Clear selection" disabled={busy} onClick={() => clear(true)}>{project ? "Done" : <X size={17} />}</button>
+        </div></details></>}
+        {(selectionCount>0||project)&&<button type="button" className="quiet" aria-label={selectionCount>0?"Clear selection":"Cancel selection"} disabled={busy} onClick={() => clear(true)}>{project ? "Done" : <X size={17} />}</button>}
       </div>
     </div> : <div ref={selectionBar} className="gallery-selection-bar" role="toolbar" aria-label="Selected photo actions">
       <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>

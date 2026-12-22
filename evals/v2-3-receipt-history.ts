@@ -79,6 +79,7 @@ async function main(){
       await page.goto("/place-details?manage=1&imports=2");
       await page.locator(`a.context-source-row[href*="receipt=${older[1].id}"]`).waitFor();
       assert.equal(await page.getByRole("button",{name:"Add place details",exact:true}).count(),0);
+      assert.ok(await page.getByText("Adding new details is paused. You can still view and remove saved details.",{exact:true}).isVisible());
       await page.screenshot({path:`${evidence}/older-management-paused.png`});
       await checkScreenAccessibility(page,`${evidence}/older-management-paused-axe.json`);
     }finally{

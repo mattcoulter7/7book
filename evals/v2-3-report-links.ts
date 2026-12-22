@@ -21,15 +21,20 @@ async function main(){
       const receipt=page.locator(`a[href*="receipt=${fixture.second}"]`);
       await receipt.waitFor();assert.match(await receipt.locator("..").innerText(),/0 credits/u);
       const first=page.locator(`a[href*="receipt=${fixture.first}"]`);assert.match(await first.locator("..").innerText(),/0 credits/u);
+      await receipt.getByText("Removed",{exact:true}).waitFor();await first.getByText("Saved details",{exact:true}).waitFor();
       assert.ok(await page.locator(`a[href*="/exports/${fixture.prior}/book.pdf"]`).count());
       await receipt.scrollIntoViewIfNeeded();await page.screenshot({path:`${path}/reports.png`});
       await checkScreenAccessibility(page,`${path}/reports-axe.json`);
-      await receipt.click();await page.getByRole("heading",{name:"Place details added",exact:true}).waitFor();
+      await receipt.click();await page.getByRole("heading",{name:"Timeline removed",exact:true}).waitFor();
       const back=page.getByRole("link",{name:"Back to Reports",exact:true});
       const anchor=`#context-receipt-${fixture.second}`;
       assert.equal(await back.getAttribute("href"),`/reports?period=all${anchor}`);await back.click();
       await page.waitForURL(url=>url.pathname==="/reports"&&url.searchParams.get("period")==="all"&&url.hash===anchor);
       assert.equal(new URL(page.url()).searchParams.get("period"),"all");await receipt.waitFor();
+      await first.click();await page.getByRole("heading",{name:"Calendar saved",exact:true}).waitFor();
+      const firstAnchor=`#context-receipt-${fixture.first}`;
+      assert.equal(await back.getAttribute("href"),`/reports?period=all${firstAnchor}`);await back.click();
+      await page.waitForURL(url=>url.pathname==="/reports"&&url.searchParams.get("period")==="all"&&url.hash===firstAnchor);
       await context.tracing.stop({path:`${path}/trace.zip`});await context.close();
     }
     console.log(JSON.stringify({owner:fixture.owner,zeroCreditReceipts:2,periodRestored:true,earlierDownload:true}));

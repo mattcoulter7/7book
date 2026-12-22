@@ -189,12 +189,14 @@ jobs:
         run: |
           npm run start -- --hostname 127.0.0.1 --port 3001 > .local/v050-google.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
-          node --import tsx evals/v050-google-maps.ts
+          failed=0
+          if ! node --import tsx evals/v050-google-maps.ts; then failed=1; fi
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/audience-image.log 2>&1 &
           image_pid=$!
           curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
-          node --import tsx evals/audience-map-history.ts --image-service
+          if ! node --import tsx evals/audience-map-history.ts --image-service; then failed=1; fi
           kill "$image_pid"
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -416,8 +418,10 @@ jobs:
           kill "$worker_pid"
           wait "$worker_pid" || true
           node --import tsx evals/v2-vision.ts
-          node --import tsx evals/v2-browser-scale.ts
-          node --import tsx evals/v2-2-selection-days.ts
+          late_failed=0
+          for evaluation in v2-browser-scale v2-2-selection-days; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
           test -s .local/v2-browser-evidence/active-cross-day-drag.png
           test -s .local/v2-browser-evidence/cross-day-drag.zip
           export PLACE_SPATIAL_LOOKUP=1
@@ -442,11 +446,10 @@ jobs:
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
           node --import tsx evals/v2-2-export-recovery.ts --retry
           # Exercise current shared components on the same seeded fixture accounts.
-          node --import tsx evals/v2-3-shell.ts
-          node --import tsx evals/v2-3-surfaces.ts
-          node --import tsx evals/v2-3-gallery-layout.ts
-          node --import tsx evals/v2-3-edit-comparison.ts
-          node --import tsx evals/v2-3-receipt-history.ts
+          for evaluation in v2-3-shell v2-3-surfaces v2-3-gallery-layout v2-3-edit-comparison v2-3-receipt-history; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
+          exit "$late_failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -14,7 +14,7 @@ import { changePhotoPlacement } from "@7book/domain/photo-placement";
 import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { schedulePlaceEvidence } from "@7book/domain/place-work";
 import { readBoard } from "@7book/domain/board";
-import { readBook } from "@7book/domain/books";
+import { readBook, readInitialBookReady } from "@7book/domain/books";
 import { readPhotoUploadReceipt } from "@7book/domain/upload-receipt";
 import { bookOccurrences } from "@7book/book/occurrences";
 import { authenticate, checkScreenAccessibility, origin } from "./wave31-fixture";
@@ -176,6 +176,7 @@ async function run() {
     try {
       await page.goto("/");await page.getByRole("link", { name: "Add my photos", exact: true }).click();
       await page.waitForURL(/\/photos\?make=1&intent=/u);intent = new URL(page.url()).searchParams.get("intent")!;
+      const library=(await pool.query<{id:string}>("SELECT id FROM project WHERE owner=$1 AND library_import",[owner])).rows[0].id;
       let releaseZero!: () => void, releaseRest!: () => void;
       const zeroGate = new Promise<void>(resolve => { releaseZero = resolve; });
       const restGate = new Promise<void>(resolve => { releaseRest = resolve; });
@@ -198,6 +199,8 @@ async function run() {
         const batch = (await pool.query<{ expected_files: number; received_files: number }>("SELECT expected_files,received_files FROM import_batch WHERE owner=$1 AND book_intent=$2", [owner,intent])).rows[0];
         assert.equal(batch.expected_files, 9);assert.equal(batch.received_files, 3);
         await waitForTransfer(page, 3);assert.equal(await page.getByRole("button", { name: "Approve processing", exact: true }).count(), 0);
+        const partialRead=await context.request.get(`/api/projects/${library}/photos?intent=${intent}&waiting=1`);
+        assert.ok(partialRead.ok());assert.equal((await partialRead.json()).readyDraft,undefined,"Partial transfers never yield a ready draft");
         assertSamePreviews(selectedPreviews, await previewIdentity(page));
         await capturePair(page, "03-partial");
       } finally { releaseZero();releaseRest(); }
@@ -205,6 +208,7 @@ async function run() {
       const approve = page.getByRole("button", { name: "Approve processing", exact: true });
       await approve.waitFor();const receipt = page.getByRole("region", { name: "Upload receipt" });
       assert.match(await receipt.innerText(), /9 to process/u);assert.match(await receipt.innerText(), /estimated processing cost/u);
+      assert.match(await receipt.innerText(),/Device photos/u);
       const staged = (await pool.query<{ id: string; name:string; selection_order:number }>(`SELECT u.id,u.name,u.selection_order FROM upload_session u JOIN import_batch b ON b.id=u.batch
         WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='staged' ORDER BY u.selection_order`, [owner,intent])).rows;
       assert.equal(staged.length, 9);
@@ -233,6 +237,8 @@ async function run() {
       await page.getByText(/saved transfers/u).waitFor({ state: "hidden" });
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM upload_session u JOIN import_batch b ON b.id=u.batch WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='transferring' AND u.approval IS NULL", [owner,intent])).rows[0].n, 0);
       const handedOff=(await pool.query<{received_files:number}>("SELECT received_files FROM import_batch WHERE owner=$1 AND book_intent=$2",[owner,intent])).rows[0];assert.equal(handedOff.received_files,9);
+      const preparingRead=await context.request.get(`/api/projects/${library}/photos?intent=${intent}&waiting=1`);
+      assert.ok(preparingRead.ok());assert.equal((await preparingRead.json()).readyDraft,undefined,"Approval alone must not open an unfinished proof");
       await waitForPreviews(page,320);assertSamePreviews(selectedPreviews, await previewIdentity(page));await capturePair(page, "05-safe-handoff");approvedBeforeClose = true;
     } finally { await context.tracing.stop({ path: resolve(evidence, "real-nine-photo-handoff.zip") });await context.close(); }
   } finally { await browser.close(); }
@@ -277,6 +283,7 @@ async function run() {
   let exported: {job:string;sha256:string;pages:number;width:number;height:number}|null=null;
   let exportBlocked: {issues:string[];warnings:unknown[]}|null=null;
   let duplicateReceipt: {first:string;second:string;reused:number;oldPdfUnchanged:boolean}|null=null;
+  let waitingForward: {intent:string;project:string;interactedIntent:string;interactedProject:string}|null=null;
   try {
     const context = await returned.newContext({ baseURL: origin, viewport: viewports[0],acceptDownloads:true });await authenticate(context,token);
     await context.tracing.start({screenshots:true,snapshots:true,sources:false});
@@ -323,6 +330,10 @@ async function run() {
     const before=await counts();assert.equal(before.books,1);assert.equal(before.exports,1);assert.equal(before.usage,9);
     const batches=(await pool.query<{id:string}>("SELECT id FROM import_batch WHERE owner=$1",[owner])).rows;
     assert.equal(batches.length,1);const first=batches[0].id;
+    await until(()=>readInitialBookReady(owner,project,intent,[first]),Boolean,"The original ready book must satisfy the actual current-intent gate");
+    assert.equal(await readInitialBookReady(owner,project,randomUUID(),[first]),false);
+    assert.equal(await readInitialBookReady(randomUUID(),project,intent,[first]),false);
+    assert.equal(await readInitialBookReady(owner,project,intent,[randomUUID()]),false);
     const savedBook=(await readBook(owner,project))!;
     await page.goto("/photos");await page.getByRole("link",{name:"Add photos",exact:true}).click();
     const chooser=page.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true});await chooser.waitFor();
@@ -351,9 +362,57 @@ async function run() {
     await capturePair(page,"32-nine-duplicate-receipt");
     await receiptDialog.getByRole("button",{name:"Close upload details"}).click();await receiptDialog.waitFor({state:"hidden"});
     duplicateReceipt={first,second:second.id,reused:9,oldPdfUnchanged:true};
+
+    async function startReusedBook(){
+      await page.goto("/");await page.getByRole("link",{name:"Make a book",exact:true}).click();
+      await page.waitForURL(/\/photos\?make=1&intent=/u);const request=new URL(page.url()).searchParams.get("intent")!;
+      const source=page.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true});
+      const picker=page.waitForEvent("filechooser");await source.click();await (await picker).setFiles(photos.map(photo=>photo.path));
+      const quote=page.getByRole("region",{name:"Upload receipt"});const confirm=quote.getByRole("button",{name:"Approve processing",exact:true});
+      await confirm.waitFor();assert.match(await quote.innerText(),/0 to process.*9 reused or duplicate photos/su);
+      return {request,confirm};
+    }
+    // A separate new book intent reuses the already assessed originals. Stay
+    // on the same visible approval tab, with no further actions, until the
+    // real canonical proof is ready and opens automatically.
+    const waiting=await startReusedBook();await waiting.confirm.click();
+    await page.waitForURL(url=>/^\/projects\/[a-f0-9-]+$/u.test(url.pathname));await page.locator("#book-pages").waitFor();
+    const waitingProject=new URL(page.url()).pathname.split("/").at(-1)!;
+    assert.equal((await pool.query("SELECT project FROM book_import_intent WHERE owner=$1 AND request_key=$2",[owner,waiting.request])).rows[0].project,waitingProject);
+    const waitingProof=(await readBook(owner,waitingProject))!;assert.equal(waitingProof.blocked,false);assert.equal(waitingProof.manual,false);
+    assert.equal(waitingProof.scene.pages.filter(item=>item.memory&&item.frames.length).map(item=>item.memory).filter((id,index,all)=>all.indexOf(id)===index).length,4);
+    await capturePair(page,"05-waiting-forward");
+
+    // Interacting with the app ends passive waiting. Hold the real readiness
+    // request until the owner has opened Activity, then verify the completed
+    // draft remains reachable and never steals focus or redirects the owner.
+    const interacted=await startReusedBook();let releaseReadiness!:()=>void,requestStarted!:()=>void;
+    const readinessGate=new Promise<void>(resolve=>{releaseReadiness=resolve;});const readinessStarted=new Promise<void>(resolve=>{requestStarted=resolve;});
+    const readinessRoute=/\/api\/projects\/[a-f0-9-]+\/photos\?[^#]*waiting=1/u;
+    await page.route(readinessRoute,async route=>{requestStarted();await readinessGate;await route.continue().catch(()=>{});});
+    try{
+      await interacted.confirm.click();await Promise.race([readinessStarted,delay(30_000).then(()=>{throw Error("Waiting owner never requested actual proof readiness");})]);
+      await page.getByRole("button",{name:/Activity/u}).click();await page.getByRole("complementary",{name:"Activity"}).waitFor();
+      releaseReadiness();
+      const interactedProject=await until(async()=> (await pool.query<{project:string}>("SELECT project FROM book_import_intent WHERE owner=$1 AND request_key=$2",[owner,interacted.request])).rows[0]?.project,Boolean,"The interacted owner's draft must be created");
+      const library=(await pool.query<{id:string}>("SELECT id FROM project WHERE owner=$1 AND library_import",[owner])).rows[0].id;
+      await until(async()=>{
+        const response=await context.request.get(`/api/projects/${library}/photos?intent=${interacted.request}&waiting=1`);
+        assert.ok(response.ok());return (await response.json()).readyDraft;
+      },ready=>ready===interactedProject,"The actual interacted draft must be ready without redirecting the owner");
+      await page.getByRole("region",{name:"Upload receipt"}).getByRole("link",{name:"View book",exact:true}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("intent"),interacted.request);
+      await capturePair(page,"05-waiting-interaction");
+      await page.getByRole("button",{name:"Close activity"}).click();await page.getByRole("complementary",{name:"Activity"}).waitFor({state:"hidden"});
+      assert.equal(new URL(page.url()).searchParams.get("intent"),interacted.request);
+      await page.getByRole("region",{name:"Upload receipt"}).getByRole("link",{name:"View book",exact:true}).click();
+      await page.waitForURL(url=>url.pathname===`/projects/${interactedProject}`);
+      waitingForward={intent:waiting.request,project:waitingProject,interactedIntent:interacted.request,interactedProject};
+      assert.deepEqual(await counts(),{...before,books:before.books+2},"Two deliberate reused books, no extra originals, assessments, costs or downloads");
+    }finally{releaseReadiness();await page.unroute(readinessRoute);}
     }finally{await context.tracing.stop({path:resolve(evidence,"returned-proof.zip")});await context.close();}
   } finally { await returned.close(); }
-  await writeFile(resolve(evidence,"result.json"),JSON.stringify({referenceHash,checkoutHash,owner,project,intent,approvedBeforeClose,photos:9,visits:4,files:checksums,usage,exported,exportBlocked,duplicateReceipt,accessibilityFailures,assessment:"deterministic fixture boundary",externalCalls:false},null,2));
+  await writeFile(resolve(evidence,"result.json"),JSON.stringify({referenceHash,checkoutHash,owner,project,intent,approvedBeforeClose,photos:9,visits:4,files:checksums,usage,exported,exportBlocked,duplicateReceipt,waitingForward,accessibilityFailures,assessment:"deterministic fixture boundary",externalCalls:false},null,2));
   assert.deepEqual(accessibilityFailures,[]);
   console.log(JSON.stringify({referenceHash,photos:9,visits:4,closedBrowser:true,actualWorker:true,assessment:"deterministic fixture boundary"}));
 }

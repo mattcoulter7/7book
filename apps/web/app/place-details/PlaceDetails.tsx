@@ -92,10 +92,13 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
   const chosen=picked.filter(product=>product!=="maps-activity"||activity);
   const historyPath=`?${new URLSearchParams({return:returnPath,imports:String(historyPage),manage:"1",...(request?{focusReceipt:request}:{}),...(project?{book:project.id}:{})})}${request?`#context-receipt-${request}`:""}`;
   const returnLabel=returnPath.startsWith("/projects/")?"Back to book":returnPath.startsWith("/reports")?"Back to Reports":returnPath.startsWith("/connected-accounts")?"Back to Connected accounts":returnPath.startsWith("/privacy")?"Back to Privacy & data":returnPath.startsWith("/help")?"Back to Help":returnPath.startsWith("/places")?"Back to Your places":"Back to All photos";
-  const historyRows=receipts.slice(0,historyPageSize).map((item,index)=>({item,index,
-    title:item.products.map(product=>contextLabel[product.product]).join(", ")||item.files[0]?.name||"Place details",
-    date:new Date(item.createdAt).toLocaleString("en-AU",{timeZone:timezone,dateStyle:"medium",timeStyle:"short"}),
-    status:item.state==="active"?(item.checking?"Updating places":item.result?.sources.some(source=>source.sourceId)&&item.activeSources?.length===0?"Removed":"Saved"):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"}));
+  const historyRows=receipts.slice(0,historyPageSize).map((item,index)=>{
+    const granted=new Set(item.result?.sources.flatMap(source=>source.sourceId?[source.sourceId]:[])).size;
+    const savedStatus=granted>0&&item.activeSources?.length===0?"Removed":granted>(item.activeSources?.length??granted)?"Some details removed":"Saved";
+    return {item,index,title:item.products.map(product=>contextLabel[product.product]).join(", ")||item.files[0]?.name||"Place details",
+      date:new Date(item.createdAt).toLocaleString("en-AU",{timeZone:timezone,dateStyle:"medium",timeStyle:"short"}),
+      status:item.state==="active"?(item.checking?"Updating places":savedStatus):item.state==="confirmed"?"Updating places":item.state==="inspecting"?"Continue import":"Could not finish"};
+  });
   function rememberHistoryRow(receiptId:string){
     const url=new URL(window.location.href);url.searchParams.set("focusReceipt",receiptId);url.hash=`context-receipt-${receiptId}`;
     window.history.replaceState(window.history.state,"",url);
@@ -349,6 +352,7 @@ export function PlaceDetails({project,returnPath,initial,receipts:initialReceipt
       {error&&<p role="alert">{error}</p>}
     </section>}
     {!request&&!showIntake&&<div className={styles.manageHeader}><h1>Place details</h1>{allowAdd&&<button className="coral" type="button" onClick={()=>{setShowIntake(true);requestAnimationFrame(()=>document.querySelector<HTMLElement>(".context-drop button")?.focus());}}>Add place details</button>}</div>}
+    {!request&&!showIntake&&!allowAdd&&<p role="status">Adding new details is paused. You can still view and remove saved details.</p>}
     {notice&&!request&&!impact&&<p role="status" className={styles.removalNotice}>{notice}</p>}
     {!request&&!showIntake&&error&&!impact&&<p role="alert">{error}</p>}
     {!request&&(sources.length>0||!allowAdd)&&<section className="panel form-stack"><h2 ref={sourcesHeading} tabIndex={-1} className={styles.historyHeading}>Active sources</h2>

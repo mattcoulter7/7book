@@ -36,8 +36,8 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
   return { points, venues, limited: rows.length > limit, limit };
 }
 
-export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all", intent?: string): Promise<(BookPhotos & {
-  receipts: Awaited<ReturnType<typeof import("./upload-review").readProjectUploadReceipts>>; credits?: number;
+export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all", intent?: string, waiting = false): Promise<(BookPhotos & {
+  receipts: Awaited<ReturnType<typeof import("./upload-review").readProjectUploadReceipts>>; credits?: number; readyDraft?: string;
 }) | null> {
   const { rows: [book] } = await pool.query("SELECT id FROM project WHERE id=$1 AND owner=$2 AND NOT historical_archive AND NOT conversion_draft", [project, owner]);
   if (!book) return null;
@@ -99,7 +99,12 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     import("./upload-review").then(({ readProjectUploadReceipts }) => readProjectUploadReceipts(owner, project, intent)),
     import("./credits").then(async ({ hosted, getCreditBalance }) => hosted ? (await getCreditBalance(owner)).available : undefined),
   ]);
-  return { ...result, context, receipts, credits, photos: result.photos.slice(0, photoPageSize),
+  const draft=receipts[0]?.draft;
+  const readyDraft=waiting&&intent&&draft&&receipts.every(entry=>entry.draft===draft&&entry.approved&&!entry.canceled&&!entry.archived
+    && !entry.intentIssue&&!entry.pending&&!entry.preparing&&!entry.failed&&!entry.missingFiles&&!entry.activeFiles
+    && !entry.progress?.scan?.active&&!entry.progress?.processing?.active&&!entry.progress?.processing?.failed)
+    && await import("./books").then(({readInitialBookReady})=>readInitialBookReady(owner,draft,intent,receipts.map(entry=>entry.id))) ? draft : undefined;
+  return { ...result, context, receipts, credits, readyDraft, photos: result.photos.slice(0, photoPageSize),
     next: result.photos.length > photoPageSize ? result.photos[photoPageSize - 1].id : null };
 }
 

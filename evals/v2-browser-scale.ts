@@ -141,6 +141,10 @@ async function main() {
         try {
           await page.getByRole("button", { name: "Select", exact: true }).click();
           await page.getByRole("button", { name: "Cancel selection", exact: true }).waitFor();
+          const emptyToolbar=page.getByRole("toolbar",{name:"Selected photo actions"});
+          await emptyToolbar.getByText("0 selected",{exact:true}).waitFor();
+          assert.equal(await emptyToolbar.getByRole("button",{name:"Set place",exact:true}).count(),0);
+          assert.equal(await emptyToolbar.getByRole("button",{name:"Leave out",exact:true}).count(),0);
           await page.getByRole("button", { name: "Select all 523 results", exact: true }).click();
         } catch (error) {
           await page.screenshot({ path: `${evidence}/bulk-selection-failure.png` });
