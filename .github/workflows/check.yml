@@ -401,7 +401,10 @@ jobs:
           node --import tsx evals/v2-2-ingestion.ts
           node --import tsx evals/refinement-two-upload-report.ts
           node --import tsx evals/v2-2-downloads.ts
-          node --import tsx evals/refinement-intake.ts
+          late_failed=0
+          # The matched intake creates its own owner. Preserve its failure while
+          # continuing the independent board and context regression journeys.
+          if ! node --import tsx evals/refinement-intake.ts; then late_failed=1; fi
           # The interaction matrix uses a stable board revision; the worker
           # convergence and stale-commit cases run in the ingestion/resolver tests.
           kill "$worker_pid"
@@ -418,7 +421,6 @@ jobs:
           kill "$worker_pid"
           wait "$worker_pid" || true
           node --import tsx evals/v2-vision.ts
-          late_failed=0
           for evaluation in v2-browser-scale v2-2-selection-days; do
             if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
           done

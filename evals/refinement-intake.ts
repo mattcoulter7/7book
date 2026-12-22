@@ -208,7 +208,8 @@ async function run() {
       const approve = page.getByRole("button", { name: "Approve processing", exact: true });
       await approve.waitFor();const receipt = page.getByRole("region", { name: "Upload receipt" });
       assert.match(await receipt.innerText(), /9 to process/u);assert.match(await receipt.innerText(), /estimated processing cost/u);
-      assert.match(await receipt.innerText(),/Device photos/u);
+      const deviceSource=receipt.getByText("Device photos",{exact:true});await deviceSource.waitFor();
+      assert.equal(await deviceSource.textContent(),"Device photos");
       const staged = (await pool.query<{ id: string; name:string; selection_order:number }>(`SELECT u.id,u.name,u.selection_order FROM upload_session u JOIN import_batch b ON b.id=u.batch
         WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='staged' ORDER BY u.selection_order`, [owner,intent])).rows;
       assert.equal(staged.length, 9);

@@ -276,9 +276,27 @@ async function main() {
         try{
           if(cdp){await touch("touchStart",x,y);down=true;await page.waitForTimeout(280);await move(x,y+12);} else {await page.mouse.move(x,y);await page.mouse.down();down=true;await move(x+12,y);}
           await page.locator("[data-photo-drag-preview]").waitFor();const heading=page.locator(`[data-memory-card="${destinationMemory.id}"] .board-heading`);
-          for(let index=0;index<30;index++){const destination=await heading.boundingBox();if(destination&&destination.y>140&&destination.y+destination.height<viewport.height-60)break;await move(viewport.width/2,destination&&destination.y<140?10:viewport.height-12);await page.waitForTimeout(130);}
-          const destination=(await heading.boundingBox())!;assert.ok(destination.y>100&&destination.y+destination.height<viewport.height);await move(destination.x+Math.min(120,destination.width/2),destination.y+destination.height/2);
-          const preview=page.locator('[data-memory-card^="new-memory-preview"]');await preview.waitFor();
+          // Lifting a photo reveals the Unplaced tray and animates the existing
+          // cards. Measure the actual settled destination rather than aiming at
+          // a position that belonged to a different visit during that movement.
+          const settleCards=()=>page.waitForFunction(()=>[...document.querySelectorAll("[data-board-shift]")]
+            .every(node=>node.getAnimations().every(animation=>animation.playState!=="running")),undefined,{timeout:4000});
+          await settleCards();
+          const preview=page.locator('[data-memory-card^="new-memory-preview"]').filter({hasText:destinationMemory.location}).filter({hasText:sourceMemory.day!});
+          const approaches:{destination:Awaited<ReturnType<typeof heading.boundingBox>>;target?:{x:number;y:number};visible?:boolean}[]=[];
+          for(let index=0;index<30;index++){
+            if(await preview.isVisible())break;
+            const destination=await heading.boundingBox();
+            if(!destination||destination.y<=140||destination.y+destination.height>=viewport.height-90){
+              approaches.push({destination});
+              await move(viewport.width/2,destination&&destination.y<=140?10:viewport.height-12);await page.waitForTimeout(130);continue;
+            }
+            const target={x:destination.x+Math.min(120,destination.width/2),y:destination.y+destination.height/2};
+            await move(target.x,target.y);await settleCards();
+            approaches.push({destination,target,visible:await preview.isVisible()});
+          }
+          await writeFile(`${path}/41-approaches.json`,JSON.stringify(approaches,null,2));
+          assert.ok(await preview.isVisible(),"The intended cross-day destination must become visible while following its actual moving heading");
           const headerBottom=((await page.locator(".horizontal-header").boundingBox())?.height??0)+8;
           for(let n=0;n<12;n++){
             const provisional=await preview.boundingBox();if(provisional&&provisional.y>=headerBottom&&provisional.y+provisional.height<=viewport.height-12)break;
@@ -292,7 +310,7 @@ async function main() {
           await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.ok((await readBoard(owner,bayside)).memories.find(memory=>memory.id===sourceMemory.id)?.photos.some(photo=>photo.id===asset));
           const restoredScene=(await readBook(owner,bayside))!.scene.pages;await writeFile(`${path}/41-scene.json`,JSON.stringify({before:beforeScene,moved:movedScene,restored:restoredScene},null,2));assert.deepEqual(restoredScene,beforeScene);await capture("41-undo");
         }finally{
-          if(down){if(cdp)await touch("touchCancel");else await page.mouse.up();}
+          if(down){if(cdp)await touch("touchCancel");else{await page.keyboard.press("Escape");await page.mouse.up();}}
           if(moved&&!undone){await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();}
         }
       });

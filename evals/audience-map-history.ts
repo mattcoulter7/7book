@@ -83,8 +83,10 @@ async function main() {
     await page.locator("#book-settings").click();
     const settings = page.getByRole("dialog", { name: "Book settings", exact: true });
     await settings.getByText("Audience", { exact: true }).click();
-    await settings.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
-    await settings.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
+    await settings.getByRole("checkbox", { name: "Me", exact: true }).check();
+    await settings.getByRole("checkbox", { name: "Kate Sample", exact: true }).check();
+    await settings.getByText("Preview ready", { exact: true }).waitFor({ state: "attached" });
+    await capture(page, "audience-settings-1440");
     await settings.getByRole("button", { name: "Apply changes", exact: true }).click();
     await settings.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Change cover", exact: true }).click();
@@ -98,6 +100,7 @@ async function main() {
     await page.getByRole("dialog", { name: "Change cover", exact: true }).getByRole("button", { name: "Cancel", exact: true }).click();
     const selected = await readBook(owner, project);
     assert.ok(selected);
+    assert.deepEqual(new Set(selected.book.audience), new Set([`profile:${owner}`, "person:kate sample"]));
     const maps = selected.scene.pages.filter(({ label }) => label === "Memory map");
     const mapPage = maps[0];
     const directory = selected.scene.pages.filter(({ label }) => label === "Places in this book");
@@ -138,7 +141,10 @@ async function main() {
     if (process.env.GOOGLE_MAPS_BROWSER_KEY) {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(path + "?view=photos");
-      await page.getByRole("button", { name: "Filter photos", exact: true }).click();
+      await page.locator('button[aria-label="Filter photos"]:not([disabled])').waitFor();
+      const filters = page.getByRole("button", { name: "Filter photos", exact: true });
+      if (await filters.getAttribute("aria-expanded") !== "true") await filters.click();
+      await page.locator('button[aria-label="Filter photos"][aria-expanded="true"]').waitFor();
       await page.locator("details.gallery-extra-tools > summary").click();
       await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).click();
       const map = page.getByRole("region", { name: "Photos on Google Maps" });
