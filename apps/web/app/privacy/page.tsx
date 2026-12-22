@@ -29,7 +29,7 @@ export default async function Privacy({ searchParams }: { searchParams: Promise<
   return <ServicePage title="Privacy & data" returnPath={returnPath}>
     <ServiceSection title="Place details">
       <p>Manage exported Calendar, Timeline, reservation and saved-place details 7book can use for your photos and owned books.</p>
-      <p>The files are inspected locally. Only allowed place results appear in a shared book. You choose the scope and can remove it later.</p>
+      <p>7book checks these files in its processing service. Only allowed place results appear in a shared book. You choose the scope and can remove it later.</p>
       <Link className="quiet button" href={`/place-details?${new URLSearchParams({ return: detailsReturn })}`}>Manage place details</Link>
     </ServiceSection>
     <ServiceSection title="Download your data">
