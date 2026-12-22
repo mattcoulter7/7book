@@ -109,6 +109,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [reviewing, setReviewing] = useState(false);
   const [stackOpen, setStackOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(Boolean(initialFilter));
+  const [controlsReady, setControlsReady] = useState(false);
+  // A native select accepts DOM changes before hydration, but React can lose
+  // those early choices. Enable it only once its real change handler is ready.
+  useEffect(() => { setControlsReady(true); }, []);
   const [width, setWidth] = useState(280);
   const [notice, setNotice] = useState("");
   const [reusePhoto, setReusePhoto] = useState<string>();
@@ -711,7 +715,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     finally { setLoadingMore(false); }
   }
 
-  const groupSelect=(!browseCards || accountBrowse || showFilters || groupBy !== null && groupBy !== "all") && (gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping}
+  const groupSelect=(!browseCards || accountBrowse || showFilters || groupBy !== null && groupBy !== "all") && (gallery.total > 0 || hasUploads) && !matches?.visual && (!reuse || hasUploads) && <select className="gallery-grouping" aria-label="Group photos by" value={grouping} disabled={!controlsReady}
     onChange={(event)=>setGroupBy(event.target.value as GalleryGrouping)}>
     {hasUploads&&<option value="upload">Upload batch</option>}<option value="date">{"By day"}</option>
     {!reuse&&<>{!project&&<option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
@@ -791,7 +795,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {gallery.total > 0 && <PhotoSearch project={project} reuse={reuse} batch={batchScope?.id} place={placeScope} details={gallery.truncated} version={gallery.revision} restore={restoreSearch} placeholder={browseCards && project ? "Find a photo or place" : "Find a photo, date or place"}
       visibleCount={matches ? visible.length : undefined} onChange={setMatches} initialDay={initialDay} onBrowse={reuse ? undefined : setMapTarget} />}
     {(showFilters||gallery.total>0) && <div className="photo-actions gallery-filters">
-      <label><span className="gallery-filter-label">Show</span><select aria-label="Filter by photo details" value={filter} onChange={(event) => setFilter(event.target.value)}>
+      <label><span className="gallery-filter-label">Show</span><select aria-label="Filter by photo details" value={filter} disabled={!controlsReady} onChange={(event) => setFilter(event.target.value)}>
         <option value="all">All photos</option><option value="processing">Processing</option>
         <option value="missing-date">{"No date"}</option><option value="missing-place">{"No place"}</option>
         {<option value="unplaced">Unplaced</option>}{occurrences && <><option value="on-page">On a page</option><option value="not-on-page">Not on a page</option></>}
@@ -800,7 +804,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         {!project && <><option value="in-book">In a photo book</option><option value="outside-books">Outside every photo book</option></>}
         <option value="selected">My current selection</option><option value="unpicked">Alternatives</option><option value="standouts">Standouts</option><option value="unpicked-standouts">Unpicked standouts</option>
       </select></label>
-      <label><span className="gallery-filter-label">Sort</span><select aria-label="Sort photos" value={sort} onChange={(event) => {
+      <label><span className="gallery-filter-label">Sort</span><select aria-label="Sort photos" value={sort} disabled={!controlsReady} onChange={(event) => {
         setSort(event.target.value);
 
       }}>
@@ -810,7 +814,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         <option value="highest-score">Highest assessment score</option><option value="lowest-score">Lowest assessment score</option>
       </select></label>
       {(showFilters || browseCards && day)&&<label>Date <input aria-label="Filter by date" type="date" value={day} onChange={(event) => setDay(event.target.value)} /></label>}
-      {!project && books.length > 0 && <label className="gallery-book-filter"><span className="gallery-filter-label">Book</span><select aria-label="Filter by book" value={membership} onChange={(event) => setMembership(event.target.value)}>
+      {!project && books.length > 0 && <label className="gallery-book-filter"><span className="gallery-filter-label">Book</span><select aria-label="Filter by book" value={membership} disabled={!controlsReady} onChange={(event) => setMembership(event.target.value)}>
         <option value="">{"Every book"}</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
       </select></label>}
       {groupSelect}

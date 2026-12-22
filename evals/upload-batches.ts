@@ -146,8 +146,27 @@ async function check() {
         reducedMotion: "reduce", viewport: { width: touch ? 390 : 1440, height: 900 } });
       await authenticate(context, token);
       const page = await context.newPage();
-      await page.goto("/photos");
       const chooser = page.getByRole("combobox", { name: "Group photos by" });
+      if (engine.name() === "chromium") {
+        // Reproduce the cold-load race on the real page. Delay only hydration
+        // scripts; the server-rendered gallery and native selects are real.
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let scripts = 0;
+        const pattern = "**/_next/static/**/*.js*";
+        await page.route(pattern, async route => { scripts++; await gate; await route.continue(); });
+        try {
+          await page.goto("/photos", { waitUntil: "commit" });
+          await chooser.waitFor({ state: "visible" });
+          assert.ok(scripts > 0, "The browser must be waiting for real hydration scripts");
+          for (const name of ["Group photos by", "Filter by book", "Filter by photo details", "Sort photos"]) {
+            assert.equal(await page.getByRole("combobox", { name, exact: true }).isDisabled(), true, `${name} must not accept a lost pre-hydration choice`);
+          }
+          const hydrated = page.waitForResponse(response => response.url().includes("/api/activity?snapshot=1"));
+          release();
+          assert.ok((await hydrated).ok());
+        } finally { release(); await page.unroute(pattern); }
+      } else await page.goto("/photos");
       await chooser.selectOption("upload");
       const group = page.locator(`[data-gallery-group="${first.id}"]`);
       await group.waitFor({ state: "attached" });
