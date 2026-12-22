@@ -22,6 +22,7 @@ import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
+import { consumePlaceGalleryForward } from "./place-gallery-navigation";
 import "./gallery-groups.css";
 import browse from "./BrowseGallery.module.css";
 
@@ -166,6 +167,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     } catch {}
   }, [scopeKey, historyEnabled]);
 
+  useLayoutEffect(() => {
+    if (!placeScope || !accountScope) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        if (consumePlaceGalleryForward(accountScope)) window.scrollTo({ top: 0, behavior: "instant" });
+      });
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [placeScope, accountScope]);
+
   function saveReturn() {
     if (!historyEnabled) return;
     const entry = window.history.state?.sevenGallery;
@@ -265,7 +277,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (!browseCards || !scroll.current) return;
     const top = scroll.current.getBoundingClientRect().top + window.scrollY;
     const previous = previousGrid.current;
-    if (previous && previous.selected !== (selectionCount > 0)) window.scrollBy({ top: top - previous.top, behavior: "instant" });
+    if (previous && previous.selected !== (selectionCount > 0) && window.scrollY > 0) window.scrollBy({ top: top - previous.top, behavior: "instant" });
     previousGrid.current = { selected: selectionCount > 0, top };
   });
   useLayoutEffect(() => {
@@ -379,6 +391,10 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [geographic, similarPhotos]);
   const groups = useMemo(() => layoutGallery(visible, width, grouping, books, membership || project, browseCards),
     [visible, width, grouping, books, membership, project, browseCards]);
+  // The responsive grid can reflow from two to five columns during hydration.
+  // Request a bounded set of leading photos immediately; lower rows and
+  // specialist dense views retain normal lazy loading.
+  const firstViewPhotos = useMemo(() => new Set(groups.flatMap(group => group.photos).slice(0, 12).map(photo => photo.id)), [groups]);
   async function makeBatchBook(batch: string, title: string) {
     if (busy) return;
     const requestKey = batchRequests.current.get(batch) ?? crypto.randomUUID();
@@ -833,7 +849,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {!findingResults && (complete ? complete.truncated : matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing {searchPhotos.length.toLocaleString("en-AU")} of {(complete?.total ?? matches?.gallery?.total ?? gallery.total).toLocaleString("en-AU")} photos.
       {(complete ? complete.next : matches?.gallery?.next || !matches && gallery.next) && <button type="button" className="quiet" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Opening photos…" : "Load more photos"}</button>}</p>}
 
-    {notice && <p role="status">{notice} {undo?.op === "undoAttachment" && <Link onNavigate={saveReturn} href={`/projects/${undo.project}?view=book${reusePhoto ? `&photo=${reusePhoto}&role=interior#book-pages` : ""}`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
+    {notice && <div className={browseCards ? `${browse.feedback}${undo && !selecting ? ` ${browse.feedbackSticky}` : ""}` : "photo-actions"}><span role="status">{notice}</span> {undo?.op === "undoAttachment" && <Link onNavigate={saveReturn} href={`/projects/${undo.project}?view=book${reusePhoto ? `&photo=${reusePhoto}&role=interior#book-pages` : ""}`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
         await libraryMutation(undo);
@@ -845,7 +861,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       }
       catch (error) { setError(error instanceof Error ? error.message : "The book changed."); }
       finally { setBusy(false); }
-    }}>{undo.op === "undoTrash" ? "Restore to library" : "Undo"}</button>}</p>}
+    }}>{undo.op === "undoTrash" ? "Restore to library" : "Undo"}</button>}</div>}
     {error && <p role="alert">{error}</p>}
 
     {visibleOnMap && <p role="status">{visible.length} {visible.length === 1 ? "photo" : "photos"} in this map area</p>}
@@ -966,7 +982,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                     }
                     photoButtons.current.get(target)?.focus();
                   }}>
-                  {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading="lazy" decoding="async" /> : <ImageOff aria-hidden="true" />}
+                  {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading={browseCards && firstViewPhotos.has(photo.id) ? "eager" : "lazy"} decoding="async" /> : <ImageOff aria-hidden="true" />}
                   {photo.keeper && <span className="tile-keeper tile-badge" role="img" aria-label="Picked for the book" title="Picked for the book"><Star size={15} /></span>}
                   {photo.stackSize > 1 && <span className="tile-stack tile-badge" role="img" aria-label={photo.stackSize + " similar shots"}><Layers size={15} />{photo.stackSize}</span>}
                   {status && <span className="tile-progress tile-badge" role="img" aria-label={status.label + " · " + stageText[status.state]}

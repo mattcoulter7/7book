@@ -225,7 +225,7 @@ export function orderedFramePicks(picks: Pick[], order: string[] = []) {
 export async function savePicks(tx: Tx, memory: Memory, picks: Pick[], hero: string | null, source: string, keepAutomatic = source === "automatic") {
   const automatic = keepAutomatic;
   if (automatic) picks = orderedFramePicks(picks, memory.frame_order);
-  if (source === "automatic" && memory.hero && picks.some((pick) => pick.asset === memory.hero && pick.pinned)) hero = memory.hero;
+  if ((source === "automatic" || source === "place-day automatic") && memory.hero && picks.some((pick) => pick.asset === memory.hero && pick.pinned)) hero = memory.hero;
   const { candidates, map } = await reviewData(tx, memory.id, undefined, automatic);
   validateSelection(picks, hero, candidates, memory.pick_count);
   await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
@@ -331,10 +331,10 @@ export async function refreshPlaceDayPicks(tx: Tx, id: string) {
   }
   if (reviewed && protectedPicks.length) {
     const hero = intents.find(({ asset, was_hero }) => was_hero && available.has(asset))?.asset ?? protectedPicks[0].asset;
-    await savePicks(tx, memory, protectedPicks, hero, "reviewed");
+    await savePicks(tx, memory, protectedPicks, hero, "place-day reviewed");
   } else {
     const next = suggest(candidates, protectedPicks.filter(({ pinned }) => pinned), overrides, undefined, memory.pick_count);
-    await savePicks(tx, memory, next.picks, next.hero, "automatic");
+    await savePicks(tx, memory, next.picks, next.hero, "place-day automatic", true);
   }
 }
 

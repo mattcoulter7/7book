@@ -63,14 +63,14 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
   const contextReportPath=(page:number)=>reportPath({imports:String(page)});
   const [rows, batches, price, review, balance, downloads] = await Promise.all([
     invalidDates ? [] : readProcessingReport(user.id, period, user.timezone, from, through), invalidDates ? [] : readUploadReviews(user.id, (uploadPage - 1) * pageSize, pageSize + 1, undefined, range ?? undefined,false,undefined,true), loadAssessmentPrice(user.id),
-    batch ? readUploadReview(user.id, batch).catch((error: unknown) => {
+    batch ? readUploadReview(user.id, batch,{history:true}).catch((error: unknown) => {
       if (error instanceof BookError && error.status === 404) notFound();
       throw error;
     }) : null,
     hosted ? getCreditBalance(user.id) : null,
     range ? readDownloadReport(user.id, range, (downloadPage - 1) * 25) : [],
   ]);
-  const completedReceipt=review&&batch&&!review.quote&&!review.entry.preparing&&!review.progress?.processing?.active&&!review.entry.awaitingFiles
+  const completedReceipt=review&&batch&&(review.entry.archived||!review.quote&&!review.entry.preparing&&!review.progress?.processing?.active&&!review.entry.awaitingFiles)
     ? await readPhotoUploadReceipt(user.id,batch) : null;
   const summaries=await readPhotoUploadSummaries(user.id,batches.slice(0,pageSize).map(entry=>entry.id));
   const photoReceiptPath=batch?reportPath({batch}):undefined;
@@ -112,6 +112,12 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       </dl>
       {!hosted&&completedReceipt.unpriced>0&&<p>{plural(completedReceipt.unpriced,"assessment")} without a recorded price.</p>}
       {review.entry.canceled&&<p>This upload was canceled.</p>}
+      {review.entry.archived&&<><p>The source book is archived. You can still view this upload’s history and available photos.</p>
+        {review.entry.expectedFiles!==null&&<p>{Math.min(review.entry.receivedFiles,review.entry.expectedFiles)} of {review.entry.expectedFiles} selected files received.</p>}
+        {review.entry.reviewPending&&!review.entry.canceled&&<p>Processing approval is pending. Restore the source book to review it.</p>}
+        {review.progress?.scan?.active&&<p>{review.progress.scan.checked} of {review.progress.scan.total} files checked.</p>}
+        {review.progress?.processing?.active&&<p>{review.progress.processing.done} of {review.progress.processing.total} photos processed. Previously approved processing is still running.</p>}
+      </>}
       {completedReceipt.books.length===1&&<Link className="button coral" href={`/projects/${completedReceipt.books[0].id}?view=book`}>View book</Link>}
       {completedReceipt.books.length>1&&<details><summary>View book ({completedReceipt.books.length})</summary><ul className="receipt-books">{completedReceipt.books.map(book=><li key={book.id}><Link href={`/projects/${book.id}?view=book`}>{book.title}</Link></li>)}</ul></details>}
       {completedReceipt.photos>0&&<Link className="button quiet receipt-photos-link" href={`/photos?${new URLSearchParams({batch:completedReceipt.id,return:photoReceiptPath})}`}>View {plural(completedReceipt.photos,"photo")}</Link>}
@@ -194,11 +200,11 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     {<section className="workspace-section report-upload-card">
       <h2>Uploads</h2>
       {!batches.length&&<p>No photo uploads in this period.</p>}
-      <RefreshWhilePending pending={Boolean(batches.some((entry) => entry.preparing || entry.progress?.processing?.active))} timeout={0} />
+      <RefreshWhilePending pending={Boolean(batches.some(entry=>!entry.canceled&&(!entry.archived&&entry.preparing||entry.progress?.processing?.active||entry.progress?.scan?.active||entry.activeFiles>0)))} timeout={0} />
       <ul className="report-uploads">{batches.slice(0, pageSize).map(entry=>{
         const summary=summaries.get(entry.id);
-        const active=Boolean(!entry.canceled&&(entry.preparing||entry.progress?.processing?.active));
-        const action=entry.canceled?"Canceled upload":entry.pending?"Review processing":active?"View progress":entry.failed?"View upload issue":"Upload details";
+        const active=Boolean(!entry.canceled&&(!entry.archived&&entry.preparing||entry.progress?.processing?.active||entry.progress?.scan?.active||entry.activeFiles>0));
+        const action=entry.archived?"Archived upload details":entry.canceled?"Canceled upload":entry.pending?"Review processing":active?"View progress":entry.failed?"View upload issue":"Upload details";
         const cost=summary?(hosted?plural(summary.credits,"credit"):summary.costs.map(cost=>`${money(cost.cost,cost.currency)} ${cost.actual?"reported":"estimated"}`).join(" · ")||
           (summary.assessed?"Price unavailable":"No new charge")):undefined;
         const title=summary?.title??entry.name;
@@ -207,9 +213,9 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
             <span className="report-thumb">{summary?.representative?<img src={`/api/photos/${summary.representative}/thumbnail`} alt="" loading="lazy"/>:<FileImage size={23} aria-hidden="true"/>}</span>
             <span className="report-row-main"><strong>{title}</strong><time dateTime={entry.created_at.toISOString()}>{timestamp.format(entry.created_at)}</time>
               <small>{summary&&summary.recordedPhotos>0?plural(summary.recordedPhotos,"photo"):entry.receivedFiles>0?plural(entry.receivedFiles,"received file"):"No photos received"}{summary&&summary.recordedPhotos!==summary.photos?` · ${plural(summary.photos,"photo")} available`:""}</small></span>
-            <span className="report-row-status"><strong>{entry.pending?"Review estimate":cost??""}</strong>{active&&cost&&!entry.pending&&<small>So far</small>}<small>{action}</small>{!hosted&&Boolean(summary?.unpriced)&&<small>Some prices unavailable</small>}</span><ChevronRight size={18} aria-hidden="true"/>
+            <span className="report-row-status"><strong>{entry.pending&&!entry.archived?"Review estimate":cost??""}</strong>{active&&cost&&!entry.pending&&<small>So far</small>}<small>{action}</small>{entry.archived&&entry.pending>0&&!entry.canceled&&<small>Approval pending</small>}{entry.archived&&entry.missingFiles>0&&!entry.canceled&&<small>{entry.receivedFiles} of {entry.expectedFiles} files received</small>}{!hosted&&Boolean(summary?.unpriced)&&<small>Some prices unavailable</small>}</span><ChevronRight size={18} aria-hidden="true"/>
           </Link>
-          {active&&<UploadBatchProgress progress={entry.progress} pending={entry.pending}/>}
+          {active&&<UploadBatchProgress progress={entry.progress} pending={entry.archived?0:entry.pending}/>}
         </li>;
       })}</ul>
       {(uploadPage > 1 || batches.length > pageSize) && <nav className="photo-actions" aria-label="Upload report pages"><span>Page {uploadPage}</span>

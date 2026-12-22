@@ -296,6 +296,8 @@ jobs:
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
           node --import tsx evals/v2-conversion.ts --render
+          python evals/staged-preview-image.py
+          node --import tsx evals/staged-upload-preview.ts
           node --import tsx apps/worker/main.ts > .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-ingest.ts

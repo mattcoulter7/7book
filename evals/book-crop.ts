@@ -91,6 +91,54 @@ async function run() {
   await editBook(owner, project, { op: "photo_fit", revision: fit.book.revision, fit: "fill" });
   const restoredFill = (await readBook(owner, project))!;
   assert.ok(restoredFill.scene.pages.flatMap(page => page.frames).some(frame => frame.asset === chosen.asset && frame.cropIntent?.zoom === input.zoom));
+
+  // The smallest identifier is deliberately last. Compacted positions from a
+  // temporary destination used to tie with the original first pick on Undo.
+  const order = [...assets].sort().reverse();
+  const reviewed = await readMemory(owner, project, memory);
+  assert.ok(reviewed);
+  await editMemory(owner, project, memory, { op: "selection", fields: { revision: reviewed.memory.revision,
+    picks: order.map((asset, index) => ({ asset, pinned: index === 1 })), hero: order[0] } });
+  const reviewedScene = (await readBook(owner, project))!;
+  const movedAsset = order[2];
+  const cropPage = reviewedScene.scene.pages.find(page => page.memory === memory && page.frames.some(frame => frame.asset === movedAsset))!;
+  const reviewedMemory = (await readMemory(owner, project, memory))!;
+  await editMemory(owner, project, memory, { op: "focal", revision: reviewedMemory.memory.revision,
+    bookRevision: reviewedScene.book.revision, page: cropPage.number, asset: movedAsset, point: { x: .6, y: .4 }, zoom: 1.2 });
+  const savedReview = (await readBook(owner, project))!;
+  const projectionState = async () => ({
+    picks: (await pool.query("SELECT asset,position,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory])).rows,
+    flags: (await pool.query("SELECT hero,automatic_picks,selection_accepted,protected,frame_order FROM memory WHERE id=$1", [memory])).rows[0],
+    crops: (await pool.query("SELECT asset,focal_x,focal_y,crop_zoom,excluded FROM memory_asset WHERE memory=$1 ORDER BY asset", [memory])).rows,
+  });
+  const protectedBefore = await projectionState();
+  const movedPick = await changePhotoPlacement(owner, project, { op: "setPlace", revision: savedReview.book.revision,
+    assets: [movedAsset], place: otherPlace, request: randomUUID() });
+  assert.equal(movedPick.placement[0].local_day, "2025-02-01");
+  const reverted = await changePhotoPlacement(owner, project, { op: "undoPlacement", change: movedPick.change, request: randomUUID() });
+  assert.deepEqual(await projectionState(), protectedBefore, "Placement Undo restores reviewed ordering, hero, partial pins and crops");
+  assert.deepEqual((await readBook(owner, project))!.scene.pages, savedReview.scene.pages, "Placement Undo restores the actual printed frames");
+  await assert.rejects(changePhotoPlacement(owner, project, { op: "undoPlacement", change: movedPick.change, request: randomUUID() }), /changed/i);
+
+  const secondMove = await changePhotoPlacement(owner, project, { op: "setPlace", revision: reverted.revision!,
+    assets: [movedAsset], place: otherPlace, request: randomUUID() });
+  const remaining = (await readMemory(owner, project, memory))!;
+  await editMemory(owner, project, memory, { op: "pickOrder", revision: remaining.memory.revision, asset: order[0], other: order[1] });
+  await changePhotoPlacement(owner, project, { op: "undoPlacement", change: secondMove.change, request: randomUUID() });
+  const afterEdit = await projectionState();
+  assert.deepEqual(afterEdit.picks.map(pick => pick.asset), [order[1], order[0], movedAsset], "A newer explicit order on the source visit survives the return");
+  assert.deepEqual(afterEdit.picks.map(pick => pick.pinned), [true, false, false]);
+  assert.deepEqual(afterEdit.crops, protectedBefore.crops);
+  assert.equal(afterEdit.flags.hero, protectedBefore.flags.hero);
+
+  const reuseBefore = (await readBook(owner, reuse))!;
+  const automaticMove = await changePhotoPlacement(owner, reuse, { op: "setPlace", revision: reuseBefore.book.revision,
+    assets: [movedAsset], place: otherPlace, request: randomUUID() });
+  const automatic = await pool.query("SELECT automatic_picks FROM memory m WHERE project=$1 AND EXISTS(SELECT 1 FROM memory_asset ma WHERE ma.memory=m.id)", [reuse]);
+  assert.equal(automatic.rows.length, 2);
+  assert.ok(automatic.rows.every(row => row.automatic_picks));
+  await changePhotoPlacement(owner, reuse, { op: "undoPlacement", change: automaticMove.change, request: randomUUID() });
+  assert.deepEqual(new Set((await readBook(owner, reuse))!.scene.pages.filter(page => page.memory).flatMap(page => page.frames.map(frame => frame.asset))), new Set(assets));
   console.log("Book crop: real domain preview projection, guarded save, permissions, exact Undo, cross-book isolation, place move/clear/rejoin and Fit preservation passed.");
 }
 

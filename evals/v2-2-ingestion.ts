@@ -110,9 +110,25 @@ async function run() {
     await approve.waitFor({ timeout: 180_000 });
     const receipt = page.getByRole("region", { name: "Upload receipt" });
     assert.match(await receipt.innerText(), /4 to process/);
+    const {rows:staged}=await pool.query<{id:string}>(`SELECT u.id FROM upload_session u JOIN import_batch b ON b.id=u.batch WHERE b.owner=$1 AND b.book_intent=$2 AND u.state='staged' ORDER BY u.id`,[owner,intent]);
+    assert.equal(staged.length,4,"The reload preview must come from the four staged original files before approval");
+    const previewResponses = new Map<string,{mime:string;cache:string}>();
+    page.on("response", response => {
+      const url=new URL(response.url());
+      if(!url.pathname.endsWith("/photos/previews")||!response.ok())return;
+      previewResponses.set(url.searchParams.get("upload")??"",{mime:response.headers()["content-type"]??"",cache:response.headers()["cache-control"]??""});
+    });
     await page.reload();await approve.waitFor();
     assert.equal(await page.locator("#photo-sources").count(),0,"A resumed approval does not open source intake over the quote");
-    await page.locator("[aria-label='Selected photos'] img").first().waitFor();
+    await page.waitForFunction(()=>{
+      const previews=[...document.querySelectorAll<HTMLImageElement>("[aria-label='Selected photos'] img")];
+      return previews.length===4&&previews.every(image=>image.complete&&image.naturalWidth>0&&image.naturalHeight>0&&Math.max(image.naturalWidth,image.naturalHeight)<=192);
+    });
+    assert.deepEqual([...previewResponses.keys()].sort(),staged.map(row=>row.id).sort());
+    for(const response of previewResponses.values()){assert.match(response.mime,/^image\/jpeg/u);assert.match(response.cache,/no-store/u);}
+    assert.match(await receipt.innerText(),/4 to process/);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM import_approval a JOIN import_batch b ON b.id=a.batch WHERE b.owner=$1 AND b.book_intent=$2",[owner,intent])).rows[0].n,0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,0);
     await intakeCapture(page,"04-actual-approval");
     await page.screenshot({ path: `${evidence}/approval.png`, fullPage: true });
     await approve.click();

@@ -6,6 +6,7 @@ import { ArrowLeft, Heart, MapPin, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { changeDirectoryPreference, PlaceDirectoryEntry } from "@7book/domain/personal-places";
 import { PlacePicker } from "./PlacePicker";
+import { consumePlaceDetailForward, rememberPlaceDetailForward, rememberPlaceGalleryForward } from "./place-gallery-navigation";
 
 type Input = Parameters<typeof changeDirectoryPreference>[1];
 
@@ -13,6 +14,10 @@ export function PlaceThumbnail({assets}:{assets:string[]}) {
   const [failed,setFailed]=useState(0);
   const asset=assets[failed];
   return asset?<img src={`/api/photos/${asset}/thumbnail`} loading="lazy" alt="" onError={()=>setFailed(index=>index+1)}/>:<span className="personal-place-empty"><MapPin size={36} aria-hidden="true" /></span>;
+}
+
+export function PlacePhotosLink({owner,href,children,className,label}:{owner:string;href:string;children:ReactNode;className?:string;label?:string}) {
+  return <Link href={href} className={className} aria-label={label} onNavigate={()=>rememberPlaceGalleryForward(owner,href)}>{children}</Link>;
 }
 
 const displayName = (place: PlaceDirectoryEntry) => place.nickname ?? place.name;
@@ -164,7 +169,8 @@ export function PersonalPlaces({ places,owner,canAddDetails=false }: { places: P
     });});
     return ()=>{cancelAnimationFrame(first);cancelAnimationFrame(second);};
   },[returnKey,scopeKey]);
-  function rememberPlace(place:string){
+  function rememberPlace(place:string,href:string){
+    rememberPlaceDetailForward(owner,href);
     try {sessionStorage.setItem(returnKey,JSON.stringify({scope:scopeKey,place,top:window.scrollY}));} catch { /* Browsing still works when storage is unavailable. */ }
   }
   const sortControl=<label><select aria-label="Sort places" value={sort} onChange={(event) => update(query, event.target.value)}>
@@ -185,8 +191,8 @@ export function PersonalPlaces({ places,owner,canAddDetails=false }: { places: P
     </div>
     <p role="status" className={!query&&!savedOnly?"directory-count-idle":undefined}>{visible.length} {visible.length === 1 ? "place" : "places"}{query && ` matching “${query}”`}</p>
     {!entries.length ? <p>Your visits and saved places will appear here.</p> : !visible.length && <p>{savedOnly && !query ? "Save a place to find it here again." : "No matching places."}</p>}
-    <div className="personal-place-grid">{visible.map((place) => {const candidates=[...new Set([...place.visits.flatMap(visit=>visit.asset?[visit.asset]:[]),...place.assets])].slice(0,8);return <article className="personal-place-card" key={place.id} data-place-id={place.id}>
-      <Link href={"/places?" + new URLSearchParams({ place: place.id, ...scope })} className="personal-place-link" onNavigate={()=>rememberPlace(place.id)}>
+    <div className="personal-place-grid">{visible.map((place) => {const candidates=[...new Set([...place.visits.flatMap(visit=>visit.asset?[visit.asset]:[]),...place.assets])].slice(0,8);const href="/places?"+new URLSearchParams({place:place.id,...scope});return <article className="personal-place-card" key={place.id} data-place-id={place.id}>
+      <Link href={href} className="personal-place-link" onNavigate={()=>rememberPlace(place.id,href)}>
         <PlaceThumbnail key={candidates.join(":")} assets={candidates}/>
         <strong>{displayName(place)}</strong>
         <small>{count(visitCount(place), "visit")} · {count(place.assets.length, "photo")} · {count(bookCount(place), "book")}</small>
@@ -204,11 +210,18 @@ export function PersonalPlaces({ places,owner,canAddDetails=false }: { places: P
   </section>;
 }
 
-export function PlaceDetail({ initial, back, children }: { initial: PlaceDirectoryEntry; back: string; children: ReactNode }) {
+export function PlaceDetail({ initial, owner, back, children }: { initial: PlaceDirectoryEntry; owner:string; back: string; children: ReactNode }) {
   const [place, setPlace] = useState<PlaceDirectoryEntry | null>(initial);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(initial.nickname ?? "");
   useEffect(() => setPlace(initial), [initial]);
+  useLayoutEffect(()=>{
+    let second=0;
+    const first=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>{
+      if(consumePlaceDetailForward(owner))window.scrollTo({top:0,behavior:"instant"});
+    });});
+    return ()=>{cancelAnimationFrame(first);cancelAnimationFrame(second);};
+  },[owner,initial.id]);
   const actions = useDirectoryAction((_previous, next) => setPlace(next));
   if (!place) return <section className="workspace-content"><Link className="back-link" href={back}>← Your places</Link><p>This place is no longer saved.</p></section>;
   return <section className="workspace-content place-directory-detail">

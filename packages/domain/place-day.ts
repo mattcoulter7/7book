@@ -109,7 +109,16 @@ export async function rememberEditorialIntent(tx: Tx, project: string, memories:
     FROM memory_asset ma JOIN memory m ON m.id=ma.memory LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
     WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[]) AND m.place_pick_conflict IS NULL
     ON CONFLICT (project,asset) DO UPDATE SET excluded=excluded.excluded,focal_x=excluded.focal_x,focal_y=excluded.focal_y,crop_zoom=excluded.crop_zoom,
-      stack_preferred_at=excluded.stack_preferred_at,pinned=excluded.pinned,reviewed=excluded.reviewed,was_hero=excluded.was_hero,pick_position=excluded.pick_position`, [project, memories]);
+      stack_preferred_at=excluded.stack_preferred_at`, [project, memories]);
+  // Moving a reviewed photo can temporarily compact the old visit's positions
+  // and choose a provisional hero at either place. Remember deliberate picks,
+  // but never promote those projection-only choices into enduring intent.
+  await tx.query(`UPDATE photo_editorial_intent i SET pinned=coalesce(s.pinned,false),reviewed=NOT m.automatic_picks AND s.asset IS NOT NULL,
+    was_hero=m.hero IS NOT DISTINCT FROM ma.asset,pick_position=s.position
+    FROM memory_asset ma JOIN memory m ON m.id=ma.memory LEFT JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
+    LEFT JOIN selection_history h ON h.memory=m.id AND h.revision=m.selection_revision
+    WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[]) AND m.place_pick_conflict IS NULL AND i.project=ma.project AND i.asset=ma.asset
+    AND coalesce(h.snapshot->>'source','') NOT IN ('place-day reviewed','place-day automatic')`, [project, memories]);
   await tx.query(`UPDATE photo_editorial_intent i SET excluded=ma.excluded,focal_x=ma.focal_x,focal_y=ma.focal_y,crop_zoom=ma.crop_zoom,stack_preferred_at=ma.stack_preferred_at
     FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[])
     AND m.place_pick_conflict IS NOT NULL AND i.project=ma.project AND i.asset=ma.asset`, [project, memories]);

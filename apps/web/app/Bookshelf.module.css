@@ -7,7 +7,9 @@
 :global(.book-workspace) .hero img { width: 100%; max-width: 520px; }
 .shelfHeading:global(.dashboard) { background: transparent; border: 0; padding: 0; box-shadow: none; gap: 12px; align-items: center; }
 .shelfHeading h1 { letter-spacing: -.045em; font-size: clamp(25px,3vw,34px); margin: 0; }
-.shelfHeading > a:global(.coral) { gap: 8px; font-weight: 700; }
+.shelfActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.shelfActions > a:global(.coral) { gap: 8px; font-weight: 700; }
+.shelfHeading > :global(.photo-actions) { flex-basis: 100%; justify-content: flex-end; }
 .shelfScope:global(.project-tabs) { width: fit-content; margin: 10px 0; font-size: 13px; padding: 2px; gap: 4px; }
 .shelfScope:global(.project-tabs) a { min-height: 36px; padding: 4px 11px; }
 :global(.book-workspace) .collection > .filters:global(.photo-actions) { margin-block: 10px 22px; }

@@ -10,7 +10,7 @@ import { undoLibraryAttachment } from "@7book/domain/library";
 import { readAccountGallery } from "@7book/domain/account-gallery";
 import { readReuseDestinations } from "@7book/domain/photo-reuse";
 import { undoPhotoOmission } from "@7book/domain/photo-omission";
-import { bookOccurrences } from "@7book/book/occurrences";
+import { bookOccurrences, occurrenceLink } from "@7book/book/occurrences";
 import { authenticate, origin } from "./wave31-fixture";
 
 /** Run only on the isolated matched reference fixture. Images are never bundled. */
@@ -79,13 +79,21 @@ async function main() {
         try {
           const empty=await emptyContext.newPage();await empty.goto("/");await empty.getByRole("heading",{name:/From photos/}).waitFor();await capture("01",empty,"first-run owner");
           await empty.getByRole("link",{name:"Add my photos",exact:true}).click();await empty.getByRole("heading",{name:"Choose your photos",exact:true}).waitFor();await capture("02",empty,"first-run owner");
+          const sheet=(await empty.locator(".photo-import-heading").boundingBox())!;const choice=(await empty.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true}).boundingBox())!;
+          assert.ok(Math.abs(sheet.x+sheet.width/2-viewport.width/2)<=2,"Source chooser must be centred");
+          assert.ok(Math.abs(sheet.width-(viewport.width===1440?610:362))<=4);assert.ok(choice.width>=sheet.width-(viewport.width===1440?66:38),"Source choices must span the task sheet");
           const picker=empty.waitForEvent("filechooser");await empty.locator("#photo-sources").getByRole("button",{name:"Photos",exact:true}).click();await (await picker).setFiles([]);
           await empty.getByRole("heading",{name:"Choose your photos",exact:true}).waitFor();await empty.getByRole("link",{name:"Back",exact:true}).click();await empty.getByRole("heading",{name:/From photos/}).waitFor();
           assert.equal((await pool.query("SELECT count(*)::int AS n FROM project WHERE owner=$1 AND NOT library_import",[sessions[2].actor])).rows[0].n,0);
         }finally{await emptyContext.tracing.stop({path:`${path}/01-02-trace.zip`});await emptyContext.close();}
       });
       await runCase("20",async()=>{
-        await page.goto(`${bookRoute}?view=photos`);await page.locator("[data-gallery-photo]").first().waitFor();await capture("20");
+        await page.goto(`${bookRoute}?view=photos`);await page.locator("[data-gallery-photo]").first().waitFor();
+        await page.waitForFunction(()=>{
+          const tiles=[...document.querySelectorAll("[data-gallery-photo] .tile-image")];
+          const visible=tiles.filter(tile=>{const bounds=tile.getBoundingClientRect();return bounds.width>0&&bounds.height>0&&bounds.bottom>0&&bounds.top<innerHeight});
+          return tiles.length===9&&visible.length>=(innerWidth>1000?9:4)&&visible.every(tile=>{const img=tile.querySelector("img");return img?.complete&&img.naturalWidth>0;});
+        });await capture("20");
         assert.equal(await page.locator("[data-gallery-photo]").count(),9);
         const first=page.locator("[data-gallery-photo]").first();assert.equal(await first.getAttribute("data-gallery-photo"),fixture.photos[0].id);
         const image=(await first.locator(".tile-image").boundingBox())!;
@@ -98,6 +106,7 @@ async function main() {
       await runCase("21",async()=>{
         const asset=fixture.photos[3].id;const before=(await readBook(owner,bayside))!.scene.pages;
         await page.goto(`${bookRoute}?view=photos`);const tile=page.locator(`[data-gallery-photo="${asset}"]`);await tile.waitFor();
+        await page.getByRole("button",{name:"Select",exact:true}).click();
         await tile.getByRole("button",{name:"Select photo",exact:true}).click();const toolbar=page.getByRole("toolbar",{name:"Selected photo actions"});await toolbar.getByText("1 selected",{exact:true}).waitFor();await capture("21");
         await tile.getByRole("button",{name:"Preview",exact:true}).click();const viewer=page.getByRole("dialog",{name:"Photo viewer",exact:true});await viewer.waitFor();await viewer.getByRole("button",{name:"Close photo",exact:true}).click();await toolbar.getByText("1 selected",{exact:true}).waitFor();
         let change:string|undefined,undone=false;
@@ -106,7 +115,9 @@ async function main() {
           await toolbar.getByRole("button",{name:"Leave out",exact:true}).click();const saved=await response;assert.ok(saved.ok());change=(await saved.json()).change;
           await page.getByText("Photos left out of the book.",{exact:true}).waitFor();
           assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.photos.some(photo=>photo.id===asset&&photo.excluded)));await tile.getByRole("button",{name:"Restore",exact:true}).waitFor();await capture("21-left-out");
-          await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.deepEqual((await readBook(owner,bayside))!.scene.pages,before);
+          const undo=page.getByRole("button",{name:"Undo",exact:true});const undoBounds=(await undo.boundingBox())!;const headerBounds=(await page.locator(".horizontal-header").boundingBox())!;
+          assert.ok(undoBounds.y>=headerBounds.y+headerBounds.height&&undoBounds.y+undoBounds.height<=viewport.height,"Undo must remain visible beside the anchored gallery after an edit");
+          await undo.click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.deepEqual((await readBook(owner,bayside))!.scene.pages,before);
         }finally{if(change&&!undone)await undoPhotoOmission(owner,bayside,change);}
       });
       await runCase("22",async()=>{
@@ -142,8 +153,10 @@ async function main() {
         assert.equal(await page.getByRole("link",{name:"Add photos",exact:true}).count(),1);assert.equal(await page.getByRole("button",{name:"Add photos",exact:true}).count(),0);
         await gallery.getByRole("link",{name:"Shared with me",exact:true}).waitFor();await gallery.getByRole("link",{name:"Add place details",exact:true}).waitFor();
         const firstTile=(await gallery.locator("[data-gallery-photo]").first().boundingBox())!;assert.ok(firstTile.y+firstTile.height<=viewport.height,"The first library photo and its actions must fit in the first viewport");
+        const atTop=await page.evaluate(()=>scrollY===0);
         await gallery.getByRole("button",{name:"Select",exact:true}).click();await gallery.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true}).click();
         const toolbar=gallery.getByRole("toolbar",{name:"Selected photo actions"});await toolbar.getByText("1 selected",{exact:true}).waitFor();await capture("24");
+        if(atTop){const heading=(await gallery.getByRole("heading",{name:"All photos",exact:true}).boundingBox())!;const header=(await page.locator(".horizontal-header").boundingBox())!;assert.ok(heading.y>=header.y+header.height,"Selecting from the very top keeps the library heading visible");}
         await toolbar.getByRole("button",{name:"Clear selection",exact:true}).click();await toolbar.waitFor({state:"hidden"});
         const uploadGallery=await readAccountGallery(owner);
         const recordedUpload=uploadGallery.photos.find(photo=>photo.upload)?.upload;assert.ok(recordedUpload);
@@ -173,12 +186,37 @@ async function main() {
         }finally{if(change)await undoLibraryAttachment(owner,tram,change);}
         assert.deepEqual((await readAccountGallery(owner,tram)).photos.map(photo=>photo.id).sort(),original);
       });
+      await runCase("25-26-new",async()=>{
+        const asset=fixture.photos[15].id;const usageBefore=(await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n;
+        await page.goto("/photos");await page.getByRole("button",{name:"Select",exact:true}).click();const tile=page.locator(`[data-gallery-photo="${asset}"]`);await tile.getByRole("button",{name:"Select photo",exact:true}).click();
+        const toolbar=page.getByRole("toolbar",{name:"Selected photo actions"});await toolbar.getByText("1 selected",{exact:true}).waitFor();await toolbar.getByRole("button",{name:"Use in book",exact:true}).click();
+        const dialog=page.getByRole("dialog",{name:"Use 1 photo",exact:true});await dialog.getByRole("button",{name:/Melbourne in spring Already added/}).waitFor();await dialog.getByRole("button",{name:/Bayside weekend Add 1/}).waitFor();await capture("25-matched");
+        let created:string|undefined;
+        try{
+          const pending=page.waitForResponse(response=>response.url().endsWith("/api/library")&&response.request().postDataJSON()?.op==="makeBookFromPhotos");await dialog.getByRole("button",{name:"Make a new book",exact:true}).click();const saved=await pending;assert.ok(saved.ok());created=(await saved.json()).project;assert.ok(created);
+          await page.waitForURL(url=>url.pathname===`/projects/${created}`);const book=(await readBook(owner,created))!;assert.deepEqual((await readAccountGallery(owner,created)).photos.map(photo=>photo.id),[asset]);const printed=bookOccurrences(book.scene).byAsset[asset]?.find(item=>item.role==="interior");assert.ok(printed);
+          const selected=page.locator(`[data-frame-asset="${asset}"][data-frame-page="${printed.page}"][aria-pressed="true"]`);await selected.waitFor();await capture("26-new-default");
+          await page.goBack();await toolbar.getByText("1 selected",{exact:true}).waitFor();assert.equal(await tile.locator(".tile-image").getAttribute("aria-pressed"),"true");await page.goForward();await selected.waitFor();
+          // The reference uses a specific title, square paper and no extra
+          // closing leaf. Match those through actual optional book settings,
+          // after recording the untouched automatically prepared new book.
+          await page.getByRole("button",{name:/^Edit book title,/u}).click();const title=page.getByRole("textbox",{name:"Book title",exact:true});await title.fill("Swanston Street");await title.press("Enter");await page.getByRole("button",{name:"Edit book title, Swanston Street",exact:true}).waitFor();
+          await page.locator("#book-settings").click();const settings=page.getByRole("dialog",{name:"Book settings",exact:true});await settings.getByText("Preview ready",{exact:true}).waitFor();
+          await settings.getByRole("combobox",{name:"Book size",exact:true}).selectOption("21x21");await settings.getByText("Pages and paper",{exact:true}).click();await settings.getByLabel("Include closing page",{exact:true}).uncheck();
+          if(await settings.getByLabel("Include memory map and places",{exact:true}).isChecked())await settings.getByLabel("Include memory map and places",{exact:true}).uncheck();
+          const applied=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().postDataJSON()?.input?.op==="settingsApply");await settings.getByRole("button",{name:/^Apply(?: changes)?$/u}).click();assert.ok((await applied).ok());await settings.waitFor({state:"hidden"});
+          const matched=(await readBook(owner,created))!;assert.equal(matched.book.size,"21x21");assert.equal(matched.scene.pages.length,2);assert.equal(matched.book.title,"Swanston Street");const occurrence=bookOccurrences(matched.scene).byAsset[asset]?.find(item=>item.role==="interior");assert.ok(occurrence);
+          await capture("26-new-edited");
+          const fresh=await context.newPage();try{await fresh.goto(occurrenceLink(created,occurrence));await fresh.locator(`[data-frame-asset="${asset}"][data-frame-page="${occurrence.page}"][aria-pressed="true"]`).waitFor();await capture("26-new-matched",fresh,"owner returning in a fresh tab");}finally{await fresh.close();}
+        }finally{if(created)await archiveProject(owner,created,true);}
+        assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,usageBefore);
+      });
       await runCase("27",async()=>{
         const source=await readAccountGallery(owner,bayside);const priorUsage=(await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n;
         await page.goto("/photos");await page.getByLabel("Filter by book",{exact:true}).selectOption(bayside);const make=page.getByRole("button",{name:`Make book from ${source.total}`,exact:true});await make.waitFor();await capture("27");
         let created:string|undefined;
         try{const pending=page.waitForResponse(response=>response.url().endsWith("/api/library")&&response.request().method()==="POST"&&response.request().postDataJSON()?.op==="snapshotMakeBook");await make.click();const response=await pending;assert.ok(response.ok());created=(await response.json()).project;assert.ok(created);await page.waitForURL(url=>url.pathname.startsWith("/projects/"));
-          assert.deepEqual((await readAccountGallery(owner,created)).photos.map(photo=>photo.id).sort(),source.photos.map(photo=>photo.id).sort());await page.goBack();assert.equal(await page.getByLabel("Filter by book",{exact:true}).inputValue(),bayside);
+          assert.deepEqual((await readAccountGallery(owner,created)).photos.map(photo=>photo.id).sort(),source.photos.map(photo=>photo.id).sort());await page.locator("#book-pages").waitFor();await capture("27-destination");await page.goBack();assert.equal(await page.getByLabel("Filter by book",{exact:true}).inputValue(),bayside);await capture("27-back");
         }finally{if(created)await archiveProject(owner,created,true);}
         assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1",[owner])).rows[0].n,priorUsage);
       });
@@ -188,7 +226,7 @@ async function main() {
         const search=page.getByRole("searchbox",{name:"Find books",exact:true});await search.fill("Brighton Beach");await page.locator(`a[href="/projects/${bayside}"]`).waitFor();await search.fill("");
       });
       await runCase("41",async()=>{
-        const asset=fixture.photos[3].id;const before=await readBoard(owner,bayside);const sourceMemory=before.memories.find(memory=>memory.photos.some(photo=>photo.id===asset))!;const destinationMemory=before.memories.find(memory=>memory.day!==sourceMemory.day&&memory.location!==sourceMemory.location)!;assert.ok(sourceMemory&&destinationMemory);
+        const asset=fixture.photos[3].id;const before=await readBoard(owner,bayside);const beforeScene=(await readBook(owner,bayside))!.scene.pages;const sourceMemory=before.memories.find(memory=>memory.photos.some(photo=>photo.id===asset))!;const destinationMemory=before.memories.find(memory=>memory.day!==sourceMemory.day&&memory.location!==sourceMemory.location)!;assert.ok(sourceMemory&&destinationMemory);
         await page.goto(`${bookRoute}?view=memories`);await page.getByRole("button",{name:"By place",exact:true}).click();await page.getByRole("button",{name:"Organise",exact:true}).click();
         const source=page.locator(`[data-board-photo="${asset}"] .board-picture`);await source.waitFor();await page.reload();await source.waitFor();
         await source.scrollIntoViewIfNeeded();await source.evaluate(node=>node.scrollIntoView({block:"center"}));const bounds=(await source.boundingBox())!;const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
@@ -201,9 +239,19 @@ async function main() {
           await page.locator("[data-photo-drag-preview]").waitFor();const heading=page.locator(`[data-memory-card="${destinationMemory.id}"] .board-heading`);
           for(let index=0;index<30;index++){const destination=await heading.boundingBox();if(destination&&destination.y>140&&destination.y+destination.height<viewport.height-60)break;await move(viewport.width/2,destination&&destination.y<140?10:viewport.height-12);await page.waitForTimeout(130);}
           const destination=(await heading.boundingBox())!;assert.ok(destination.y>100&&destination.y+destination.height<viewport.height);await move(destination.x+Math.min(120,destination.width/2),destination.y+destination.height/2);
-          const preview=page.locator('[data-memory-card^="new-memory-preview"]');await preview.waitFor();assert.ok((await preview.innerText()).includes(sourceMemory.day!));assert.ok((await preview.innerText()).includes(destinationMemory.location));await capture("41",page,"owner",true);
-          if(cdp)await touch("touchEnd");else await page.mouse.up();down=false;await page.getByText("Place updated.",{exact:true}).waitFor();moved=true;assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.day===sourceMemory.day&&memory.location===destinationMemory.location&&memory.photos.some(photo=>photo.id===asset)));await capture("41-after");
+          const preview=page.locator('[data-memory-card^="new-memory-preview"]');await preview.waitFor();
+          const headerBottom=((await page.locator(".horizontal-header").boundingBox())?.height??0)+8;
+          for(let n=0;n<12;n++){
+            const provisional=await preview.boundingBox();if(provisional&&provisional.y>=headerBottom&&provisional.y+provisional.height<=viewport.height-12)break;
+            const delta=provisional&&provisional.y<headerBottom?provisional.y-headerBottom:provisional?provisional.y+provisional.height-viewport.height+30:150;
+            if(cdp){await move(viewport.width/2,delta<0?10:viewport.height-12);}else await page.mouse.wheel(0,delta);
+            await page.waitForTimeout(140);const target=await heading.boundingBox();if(target&&target.y>headerBottom&&target.y+target.height<viewport.height)await move(target.x+Math.min(120,target.width/2),target.y+target.height/2);
+          }
+          const provisional=(await preview.boundingBox())!;assert.ok(provisional.y>=headerBottom&&provisional.y+provisional.height<=viewport.height,"The complete destination must be visible during the actual drag");
+          assert.ok((await preview.innerText()).includes(sourceMemory.day!));assert.ok((await preview.innerText()).includes(destinationMemory.location));await capture("41",page,"owner",true);
+          if(cdp)await touch("touchEnd");else await page.mouse.up();down=false;await page.getByText("Place updated.",{exact:true}).waitFor();moved=true;assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.day===sourceMemory.day&&memory.location===destinationMemory.location&&memory.photos.some(photo=>photo.id===asset)));const movedScene=(await readBook(owner,bayside))!.scene.pages;await capture("41-after");
           await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.ok((await readBoard(owner,bayside)).memories.find(memory=>memory.id===sourceMemory.id)?.photos.some(photo=>photo.id===asset));
+          const restoredScene=(await readBook(owner,bayside))!.scene.pages;await writeFile(`${path}/41-scene.json`,JSON.stringify({before:beforeScene,moved:movedScene,restored:restoredScene},null,2));assert.deepEqual(restoredScene,beforeScene);
         }finally{
           if(down){if(cdp)await touch("touchCancel");else await page.mouse.up();}
           if(moved&&!undone){await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();}

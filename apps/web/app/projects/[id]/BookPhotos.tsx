@@ -54,8 +54,11 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const [canUseFolder, setCanUseFolder] = useState(false);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [localThumbs, setLocalThumbs] = useState<LocalPreview[]>([]);
+  const [stagedThumbs, setStagedThumbs] = useState<LocalPreview[]>([]);
   const [receivedThumbs, setReceivedThumbs] = useState<string[]>([]);
   const localPreviews = useRef<LocalPreview[]>([]);
+  const stagedPreviews = useRef<LocalPreview[]>([]);
+  const stagedBatch = useRef<string | undefined>(undefined);
   const previewFiles = useRef(new WeakSet<File>());
   const previewQueue = useRef(Promise.resolve());
   const previewMounted = useRef(true);
@@ -85,11 +88,15 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
     : Boolean(page.total === 0 || receipts.length || transfers.length || page.transferring || sourcesOpen || library);
   const showUploadPanel = Boolean(bookTask || showUploadChoices || receipts.length || transfers.length || page.transferring || context?.checking || notice || error);
   const receiptId = receipts[0]?.id;
+  const receiptCanceled = Boolean(receipts[0]?.canceled);
+  const stagedUploads = JSON.stringify(receipts[0]?.previewUploads ?? []);
+  const hasStagedUploads = Boolean(receipts[0]?.previewUploads?.length);
   const expected = receipts.reduce((total, entry) => total + (entry.expectedFiles ?? localExpected[entry.id] ?? entry.registeredFiles), 0)
     + Object.entries(localExpected).filter(([batch]) => !receipts.some(entry => entry.id === batch)).reduce((total, [, count]) => total + count, 0);
   const received = receipts.reduce((total, entry) => total + entry.receivedFiles, 0);
-  const previewStrip = (localThumbs.length || receivedThumbs.length) > 0 && <div className={task.previews} role="group" aria-label="Selected photos">
-    {localThumbs.length ? localThumbs.map(preview => preview.url ? <img key={preview.key} src={preview.url} alt="" /> :
+  const thumbnailPreviews = localThumbs.length ? localThumbs : hasStagedUploads || receivedThumbs.length < stagedThumbs.length ? stagedThumbs : [];
+  const previewStrip = (thumbnailPreviews.length || receivedThumbs.length) > 0 && <div className={task.previews} role="group" aria-label="Selected photos">
+    {thumbnailPreviews.length ? thumbnailPreviews.map(preview => preview.url ? <img key={preview.key} src={preview.url} alt="" /> :
       <span key={preview.key} className={task.previewPending} role="img" aria-label={`${preview.unavailable ? "Preview unavailable for" : "Preparing preview for"} ${preview.name}`}><Image size={20} aria-hidden="true" /></span>) :
       receivedThumbs.map(url => <img key={url} src={url} alt="" />)}
   </div>;
@@ -121,17 +128,62 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   }
   useEffect(() => {
     previewMounted.current = true;
-    return () => { previewMounted.current = false; localPreviews.current.forEach(preview => { if (preview.url) URL.revokeObjectURL(preview.url); }); };
+    return () => {
+      previewMounted.current = false;
+      [...localPreviews.current, ...stagedPreviews.current].forEach(preview => { if (preview.url) URL.revokeObjectURL(preview.url); });
+    };
   }, []);
   useEffect(() => {
-    if (!bookTask || localThumbs.length || !receiptId) return;
+    if (stagedBatch.current !== receiptId || receiptCanceled) {
+      stagedPreviews.current.forEach(preview => { if (preview.url) URL.revokeObjectURL(preview.url); });
+      stagedPreviews.current = [];
+      stagedBatch.current = receiptId;
+      setStagedThumbs([]); setReceivedThumbs([]);
+    }
+    if (!bookTask || localThumbs.length || !receiptId || receiptCanceled) return;
+    const stop = new AbortController();
+    const uploads = JSON.parse(stagedUploads) as { id: string; name: string }[];
+    const pending: LocalPreview[] = [];
+    for (const upload of uploads.slice(0, 6)) {
+      let preview = stagedPreviews.current.find(item => item.key === upload.id);
+      if (!preview && stagedPreviews.current.length < 6) {
+        preview = { key: upload.id, name: upload.name }; stagedPreviews.current.push(preview);
+      }
+      if (preview && !preview.url && !preview.unavailable) pending.push(preview);
+    }
+    setStagedThumbs([...stagedPreviews.current]);
+    // Staged files are private, and may not yet be approved or published assets.
+    // Request only the server-authorised receipt's small local previews in order.
+    void (async () => {
+      for (const preview of pending) {
+        if (stop.signal.aborted) return;
+        try {
+          const source = `/api/projects/${project}/photos/previews?${new URLSearchParams({ batch: receiptId, upload: preview.key })}`;
+          let response = await fetch(source, { signal: stop.signal, cache: "no-store" });
+          if (response.status >= 500) response = await fetch(source, { signal: stop.signal, cache: "no-store" });
+          if (!response.ok) throw new Error("Preview unavailable");
+          const image = await response.blob();
+          if (image.type !== "image/jpeg" || image.size === 0) throw new Error("Preview unavailable");
+          if (stop.signal.aborted) return;
+          preview.url = URL.createObjectURL(image);
+        } catch {
+          if (stop.signal.aborted) return;
+          preview.unavailable = true;
+        }
+        if (!stop.signal.aborted) setStagedThumbs([...stagedPreviews.current]);
+      }
+    })();
+    return () => stop.abort();
+  }, [project, bookTask, receiptId, receiptCanceled, stagedUploads, localThumbs.length]);
+  useEffect(() => {
+    if (!bookTask || localThumbs.length || !receiptId || hasStagedUploads || receiptCanceled) return;
     const stop = new AbortController();
     void fetch(`/api/library?batch=${receiptId}`, { signal: stop.signal, cache: "no-store" })
       .then(async response => { if (!response.ok) return; const gallery = await response.json() as Gallery;
         if (!stop.signal.aborted) setReceivedThumbs(gallery.photos.filter(photo => photo.thumbnail).slice(0,6).map(photo=>`/api/photos/${photo.id}/thumbnail`)); })
       .catch(() => {});
     return () => stop.abort();
-  }, [bookTask, receiptId, localThumbs.length, received]);
+  }, [bookTask, receiptId, localThumbs.length, received, hasStagedUploads, receiptCanceled]);
 
   useEffect(() => {
     const openFromLink = (event?: Event) => {
@@ -365,7 +417,7 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
     </div>}
     {(notice || error) && <p role={error ? "alert" : "status"}>{error || notice}</p>}
     {(!bookTask || !transfers.length) && receipts.map((entry) => <section className={`workspace-section form-stack upload-receipt-card${bookTask ? ` ${task.sheet}` : ""}`} key={entry.id} aria-label="Upload receipt">
-      {bookTask ? <><small className={task.eyebrow}>{entry.name}</small><h2>{entry.quote && entry.key ? "Ready to make your book?" : entry.draft ? "Your book is ready to explore" : entry.approved ? "Making your book" : "Checking your photos"}</h2>{previewStrip}</>
+      {bookTask ? <><small className={task.eyebrow}>{entry.name}</small><h2>{entry.quote && entry.key ? "Ready to make your book?" : entry.draft ? "Your book is ready to explore" : entry.approved ? "Making your book" : "Checking your photos"}</h2>{entry.id===receiptId&&previewStrip}</>
         : <div className="section-heading"><h2>Photo upload</h2><Link href={`/reports?batch=${entry.id}`}>Upload details</Link></div>}
       {!bookTask && entry.name !== "Photo upload" && <small>{entry.name}</small>}
       {(!bookTask || !entry.key || entry.preparing > 0) && <UploadBatchProgress progress={entry.progress} pending={entry.preparing ? 0 : entry.pending} approval={Boolean(entry.key && entry.quote)} />}

@@ -56,8 +56,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<Rec
       </section>:<section className={`panel dashboard ${styles.shelfHeading}`}>
         <h1>My books</h1>
         {project === "archived" && <p role="status">Book archived. Its photos are still in your library.</p>}
-        {<Link className="button coral" href={makePath+"#add-photos"}><Plus size={19} />Make a book</Link>}
-        <HowItWorksButton />
+        <div className={styles.shelfActions}><HowItWorksButton />
+          <Link className="button coral" href={makePath+"#add-photos"}><Plus size={19} />Make a book</Link>
+        </div>
         {<ResumeImports owner={user.id} />}
       </section>}
       {!firstRun && <nav className={`project-tabs ${styles.shelfScope}`} aria-label="My books filters">
