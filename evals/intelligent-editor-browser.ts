@@ -81,9 +81,22 @@ async function main(){
               const node=document.querySelector(selector);if(!node)return [key,null];const r=node.getBoundingClientRect();return[key,{x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}];
             }));
             const footer=document.querySelector("dialog.settings-task[open] .settings-apply"),buttons=footer?[...footer.querySelectorAll("button")].map(button=>{const r=button.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return{x:r.x,y:r.y,right:r.right,bottom:r.bottom,height:r.height,hit:!!hit&&button.contains(hit)};}):[];
-            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,fields:boxes.fields,choices:boxes.choices,footer:boxes.footer,buttons,focus:document.activeElement?.id||document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName};
+            const frameBounds=[...document.querySelectorAll<SVGSVGElement>(".size-preview-card > svg, .settings-spread-thumbnail > div > svg")].flatMap(sheet=>{
+              const bounds=sheet.getBoundingClientRect(),transform=sheet.getScreenCTM();if(!bounds.width||!bounds.height||!transform)return[];
+              return [...sheet.querySelectorAll<SVGSVGElement>(":scope > svg[x][y]")].map(frame=>{
+                const x=frame.x.baseVal.value,y=frame.y.baseVal.value,w=Number(frame.getAttribute("width")),h=Number(frame.getAttribute("height"));
+                const expectedTop=new DOMPoint(x,y).matrixTransform(transform),expectedBottom=new DOMPoint(x+w,y+h).matrixTransform(transform);
+                // SVG bounding boxes can include the out-of-crop source image.
+                // Measure the transformed clipping viewport of the real frame.
+                const frameTransform=frame.getScreenCTM()!,view=frame.viewBox.baseVal;
+                const actualTop=new DOMPoint(view.x,view.y).matrixTransform(frameTransform),actualBottom=new DOMPoint(view.x+view.width,view.y+view.height).matrixTransform(frameTransform);
+                return{page:sheet.getAttribute("aria-label"),frame:frame.querySelector("title")?.textContent,expected:[expectedTop.x,expectedTop.y,expectedBottom.x,expectedBottom.y],actual:[actualTop.x,actualTop.y,actualBottom.x,actualBottom.y],delta:Math.max(Math.abs(expectedTop.x-actualTop.x),Math.abs(expectedTop.y-actualTop.y),Math.abs(expectedBottom.x-actualBottom.x),Math.abs(expectedBottom.y-actualBottom.y))};
+              });
+            });
+            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,fields:boxes.fields,choices:boxes.choices,footer:boxes.footer,buttons,frameBounds,focus:document.activeElement?.id||document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName};
           });
           assert.equal(geometry.overflow,0,JSON.stringify(geometry));
+          if(geometry.preview&&geometry.preview.height>0){assert.ok(geometry.frameBounds.length>0,JSON.stringify(geometry));assert.ok(geometry.frameBounds.every(frame=>frame.delta<=1),JSON.stringify(geometry.frameBounds));}
           if(geometry.dialog){assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=width+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=height+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=width&&button.y>=0&&button.bottom<=height&&button.height>=44),JSON.stringify(geometry));const {preview,fields,choices}=geometry;if(width>=761&&preview&&preview.height>0){assert.ok(fields&&choices);assert.ok(preview.y>=fields.y-1&&preview.bottom<=fields.bottom+1&&choices.y>=preview.bottom,JSON.stringify(geometry));}}
           await writeFile(`${dir}/${name}-geometry.json`,JSON.stringify(geometry,null,2));
           if(scan)await checkScreenAccessibility(page,`${dir}/${name}-axe.json`);

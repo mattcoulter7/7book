@@ -8,6 +8,7 @@ import { bookOccurrences } from "@7book/book/occurrences";
 import { pdfMegabyte } from "@7book/book/pdf-size";
 import { pool } from "@7book/db";
 import { editBook, readBook } from "@7book/domain/books";
+import { readBoard } from "@7book/domain/board";
 import { changePhotoPlacement } from "@7book/domain/photo-placement";
 import { createBookFromPhotos } from "@7book/domain/projects";
 import { headBlob } from "@7book/storage";
@@ -36,9 +37,17 @@ async function main() {
   const usage = async () => (await pool.query<{ count: number }>("SELECT count(*)::int FROM photo_assessment_usage WHERE owner=$1", [owner])).rows[0].count;
   if (process.argv.includes("--prepare")) {
     const book = (await readBook(owner, original.project))!;
-    const asset = (original.assets as string[]).find((id) => !bookOccurrences(book.scene).byAsset[id])!;
+    // v2-2-ingestion verifies the asset array against photo-0..3.jpg.
+    // Photo 2 is the walking shot without GPS or venue evidence. An
+    // omitted Museum photo may already have a frozen print derivative.
+    const asset = original.assets[2] as string;
     assert.ok(asset, "Need the fixture's unplaced walking photo");
-    assert.equal(await headBlob(`derivatives/${owner}/${asset}/v${lock.preprocessingVersion}/print.jpg`), null);
+    assert.equal((await pool.query(`SELECT 1 FROM asset WHERE id=$1 AND owner=$2 AND name='photo-2.jpg'
+      AND state='ready' AND deleted_at IS NULL AND NOT original_missing AND visual_transform IS NULL`, [asset, owner])).rowCount, 1);
+    assert.ok((await readBoard(owner, original.project)).tray.some(photo => photo.id === asset), "The walking photo must still be unplaced");
+    assert.equal(bookOccurrences(book.scene).byAsset[asset], undefined);
+    const printKey = `derivatives/${owner}/${asset}/v${lock.preprocessingVersion}/print.jpg`;
+    assert.equal(await headBlob(printKey), null);
     const project = await createBookFromPhotos(owner, [asset], randomUUID());
     await changePhotoPlacement(owner, project, { op: "namePlace", assets: [asset], request: randomUUID(), place: { label: "Recovery fixture" } });
     const deadline = Date.now() + 180_000;
@@ -48,6 +57,8 @@ async function main() {
       proof = (await readBook(owner, project))!;
     }
     assert.equal(proof.blocked, false, `Context publication must finish before testing export failure: ${proof.issues.join("; ")}`);
+    assert.ok(bookOccurrences(proof.scene).byAsset[asset]?.some(item => item.role === "interior"), "The recovery proof must require the uncached walking photo");
+    assert.equal(await headBlob(printKey), null, "No print derivative may exist before the real renderer outage");
     await writeFile(`${evidence}/recovery.json`, JSON.stringify({ project, asset, usage: await usage() }));
     console.log(JSON.stringify({ recoveryProject: project, freshPrintDerivative: true }));
     return;
@@ -58,6 +69,8 @@ async function main() {
     // The isolated image service must actually be stopped by the test runner.
     await assert.rejects(fetch(`${process.env.IMAGE_SERVICE_URL}/health`, { signal: AbortSignal.timeout(10_000) }));
     const proof = (await readBook(owner, project))!;
+    assert.ok(bookOccurrences(proof.scene).byAsset[recovery.asset]?.some(item => item.role === "interior"));
+    assert.equal(await headBlob(`derivatives/${owner}/${recovery.asset}/v${lock.preprocessingVersion}/print.jpg`), null);
     const job = (await editBook(owner, project, { op: "export", revision: proof.book.revision, request: randomUUID(), manualReview: true,
       acceptResolution: true, expectedCover: proof.cover?.id ?? null, expectedPreview: proof.previewHash }))!;
     // Three real 120-second image requests and two 30-second retry delays may elapse.

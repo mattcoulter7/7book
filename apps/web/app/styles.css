@@ -911,7 +911,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task select,.settings-task input[inputmode=numeric] {width:100%;min-width:0;min-height:44px;}
 .settings-task .size-preview-card > .settings-spread-thumbnail {display:flex;justify-content:flex-end;gap:2px;align-items:center;}
 .settings-spread-thumbnail > div {min-width:0;flex:1 1 0;}
-.settings-spread-thumbnail svg {display:block;width:100%;height:auto;max-height:145px;filter:drop-shadow(0 2px 3px #27223820);}
+.settings-spread-thumbnail > div > svg {display:block;width:100%;height:auto;max-height:145px;filter:drop-shadow(0 2px 3px #27223820);}
 .settings-task .settings-detail-link,.settings-task .settings-detail-back {font-size:14px;min-height:44px;border:0;box-shadow:none;background:transparent;padding:0 6px;color:var(--ink);text-decoration:underline;text-underline-offset:3px;}
 .settings-task .settings-change-detail,.settings-task .settings-photo-detail {margin-block:8px 16px;}
 .settings-task .settings-change-detail p {line-height:1.4;}
@@ -937,7 +937,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task .settings-apply button { min-height:44px;font-weight:700; }
 .settings-task .settings-apply button.quiet {border:0;box-shadow:none;background:transparent;padding-inline:8px;}
 @media(max-width:580px){.settings-task .size-preview-card {grid-template-columns:minmax(100px,44%) minmax(0,1fr);padding:12px;gap:12px;}.settings-task .size-preview-card > svg {width:100%;max-height:none;justify-self:start;}.settings-task .settings-pairs {gap:1px 10px;}.settings-task .size-preview-card p {font-size:14px;}.settings-task .settings-pairs label {font-size:12px;}}
-@media(max-width:760px){.settings-spread-thumbnail .settings-facing-page {display:none;}.settings-spread-thumbnail svg {max-height:145px;}}
+@media(max-width:760px){.settings-spread-thumbnail .settings-facing-page {display:none;}.settings-spread-thumbnail > div > svg {max-height:145px;}}
 .book-task-dialog .frame-swap-note { color: var(--muted); font-size: 13px; line-height: 1.4; margin-bottom: 0; }
 @media(max-width: 580px) {
   .book-task-dialog .frame-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
