@@ -3,6 +3,7 @@ import { mkdir,readFile,writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium,firefox,webkit,type Page } from "playwright";
 import { authenticate,origin } from "./wave31-fixture";
+import { openBookPhotoSources } from "./book-ui";
 import { pool } from "@7book/db";
 import { readContextReceipt } from "@7book/domain/account-context-import";
 import { readContextSources } from "@7book/domain/context-source";
@@ -80,16 +81,18 @@ async function main(){
           page.setDefaultTimeout(75_000);
           await Promise.all([page.waitForResponse(response=>response.url().includes("/api/activity?snapshot=1")&&response.ok(),{timeout:60_000}),
             page.goto(bookPath,{waitUntil:"domcontentloaded"})]);
-          const trigger=page.getByRole("button",{name:"Add photos"});
-          await trigger.click();
+          const trigger=await openBookPhotoSources(page);
           const menu=page.locator("#photo-sources");
           const contextEntry=menu.getByRole("link",{name:"Add place details",exact:true});
           await contextEntry.waitFor();
           await assertLayout(page);
           await page.screenshot({path:evidence+"/open-"+label+".png"});
           await page.keyboard.press("Escape");
-          assert.equal(await trigger.getAttribute("aria-expanded"),"false");
-          await trigger.click();
+          await menu.waitFor({state:"hidden"});
+          const triggerHandle=await trigger.elementHandle();assert.ok(triggerHandle);
+          await page.waitForFunction(node=>node===document.activeElement,triggerHandle);
+          await triggerHandle.dispose();
+          await openBookPhotoSources(page);
           await contextEntry.click();
           await page.getByRole("heading",{name:"Add place details",exact:true}).waitFor();
           assert.equal(new URL(page.url()).searchParams.get("book"),fixture.project);
@@ -135,6 +138,12 @@ async function main(){
           const axe=await page.evaluate(async()=> (await (window as any).axe.run()).violations.map(({id,impact,nodes}:any)=>({id,impact,nodes:nodes.map(({target}:any)=>target)})));
           assert.deepEqual(axe,[]);
           if(engine===chromium&&viewport.width===1440){
+            // Reports only carries the receipt and return route. The earlier
+            // owned-book origin still determines the narrower consent option.
+            await page.goto("/reports?period=all");
+            await page.locator(`a[href*="receipt=${receipt}"]`).click();
+            await bookConsent.waitFor();assert.ok(await bookConsent.isEnabled());
+            assert.equal(await sensitive.isChecked(),false);
             await bookConsent.focus();await page.keyboard.press("Enter");
             await page.getByRole("heading",{name:/Updating places|Place details added/}).waitFor();
             const saved=await until(()=>readContextReceipt(fixture.owner,receipt),result=>result.state==="active"&&!result.checking,"Book-only Timeline did not settle");
@@ -176,14 +185,15 @@ async function main(){
             await settle(page);
             await page.screenshot({path:evidence+"/library-scope.png",fullPage:true});
             await source.getByRole("button",{name:"Remove",exact:true}).click();
-            const impact=page.getByRole("group",{name:"Confirm place details removal"});
+            const impact=page.getByRole("dialog",{name:"Confirm place details removal"});
             await impact.getByText(/may change/).waitFor();
             await page.screenshot({path:evidence+"/removal-confirm.png",fullPage:true});
             await impact.getByRole("button",{name:"Keep details",exact:true}).click();
             assert.ok((await sourceIds()).includes(sourceId));
             await source.getByRole("button",{name:"Remove",exact:true}).click();
             await impact.getByText(/may change/).waitFor();
-            await impact.getByRole("button",{name:"Confirm removal",exact:true}).click();
+            await impact.getByRole("heading",{name:"Remove Timeline from Market day?",exact:true}).waitFor();
+            await impact.getByRole("button",{name:"Remove from this book",exact:true}).click();
             await until(sourceIds,ids=>!ids.includes(sourceId),"Timeline source did not retract");
             await until(()=>readBoard(fixture.owner,fixture.project),value=>!value.memories.some(memory=>memory.location==="Market Bakery"),"Book did not retract the automatic placement");
             await assertNoActivation();
@@ -192,11 +202,12 @@ async function main(){
             await page.goto("/connected-accounts");
             await page.getByRole("heading",{name:"Connected accounts",exact:true}).waitFor();
             assert.equal(await page.getByRole("button",{name:/Connect Google Calendar/iu}).count(),0);
-            await page.getByText("Add a Calendar export (.ics)",{exact:false}).waitFor();
+            await page.getByText("Use a Calendar export (.ics)",{exact:false}).waitFor();
+            await page.getByRole("link",{name:"Add place details",exact:true}).waitFor();
             assert.equal((await page.request.get("/api/calendar/google/connection")).status(),404);
             await page.screenshot({path:evidence+"/calendar-import.png",fullPage:true});
             await page.goto(bookPath);
-            await page.getByRole("button",{name:"Add photos",exact:true}).click();
+            await openBookPhotoSources(page);
             await page.locator("#photo-sources").getByRole("button",{name:"Google Photos",exact:true}).click();
             const openPhotos=page.getByRole("button",{name:"Open Google Photos",exact:true});
             if(await openPhotos.count()){

@@ -3,13 +3,10 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { account } from "@7book/domain/auth";
 import { readPlaceDirectory } from "@7book/domain/personal-places";
-import { readAccountGallery } from "@7book/domain/account-gallery";
-import { listProjects } from "@7book/domain/projects";
-import { PersonalPlaces,PlaceThumbnail } from "../PersonalPlaces";
-import { PhotoGallery } from "../PhotoGallery";
+import { PersonalPlaces, PlaceDetail, PlaceThumbnail } from "../PersonalPlaces";
+import { ScopedGalleryLink } from "../ScopedGalleryLink";
 import { readBookOccurrences } from "@7book/domain/books";
 import { occurrenceLink } from "@7book/book/occurrences";
-import { galleryPageSize } from "@7book/contracts/photos";
 import "./places.css";
 
 export default async function Places({ searchParams }: { searchParams: Promise<{ place?: string; q?: string; sort?: string;saved?:string }> }) {
@@ -17,23 +14,45 @@ export default async function Places({ searchParams }: { searchParams: Promise<{
   if (!user?.onboarded) redirect("/");
   const places = await readPlaceDirectory(user.id);
   const { place, q, sort,saved } = await searchParams;
-  const selected = places.find(({ id }) => id === place);
-  if (!selected) return <PersonalPlaces places={places} canAddDetails />;
-  const [gallery, books, scenes] = await Promise.all([readAccountGallery(user.id, undefined, false, selected.assets, { limit: galleryPageSize }), listProjects(user.id),
-    Promise.all([...new Set(selected.visits?.map(({ project }) => project))].map(async (project) => [project, await readBookOccurrences(user.id, project)] as const))]);
+  const selected = places.find(item => item.id === place || place && item.aliasIds.includes(place));
+  if (!selected) return <PersonalPlaces places={places} owner={user.id} canAddDetails />;
+  const scenes = await Promise.all([...new Set(selected.visits.map(({ project }) => project))].map(async project => [project, await readBookOccurrences(user.id, project)] as const));
   const occurrences = new Map(scenes);
-  const date = new Intl.DateTimeFormat("en-AU", { dateStyle: "medium", timeZone: "UTC" });
-  return <section className="workspace-content">
-    <Link href={"/places?" + new URLSearchParams({ ...(q ? { q } : {}), ...(sort ? { sort } : {}),...(saved==="1"?{saved}:{}) })}>← Your places</Link>
-    <h1>{selected.name}</h1>
-    {selected.regions.length > 0 && <p>{selected.regions.join(" · ")}</p>}
-    {selected.visits?.length ? <section className="workspace-section"><h2>Visits in your books</h2>
-      {selected.visits.map((visit) => { const printed = occurrences.get(visit.project)?.byMemory[visit.memory]?.[0]; return <div className="book-visit" key={visit.memory}>
-        {visit.asset && <PlaceThumbnail assets={[visit.asset]}/>}
-        <div><strong>{visit.day ? <time dateTime={visit.day}>{date.format(new Date(visit.day + "T12:00:00Z"))}</time> : "Date unknown"}</strong><p>{visit.photos} {visit.photos === 1 ? "photo" : "photos"} · {visit.book}</p>
-          <Link href={printed ? occurrenceLink(visit.project, printed) : `/projects/${visit.project}?view=memories&memory=${visit.memory}`}>{printed ? `Page ${printed.page} in ${visit.book}` : `Open visit in ${visit.book}`}</Link></div>
-      </div>; })}
-    </section> : selected.saved && <p>Saved place · No book visits yet.</p>}
-    <PhotoGallery key={selected.id} initial={gallery} placeScope={selected.id} accountScope={user.id} books={books.map(({ id, title }) => ({ id, title }))} uploadTimezone={user.timezone} />
-  </section>;
+  const date = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const scope = { ...(q ? { q } : {}), ...(sort ? { sort } : {}), ...(saved === "1" ? { saved } : {}) };
+  const back = `/places?${new URLSearchParams(scope)}`;
+  const path = `/places?${new URLSearchParams({ place: selected.id, ...scope })}`;
+  function photoLink(asset?: string, anchor?: string) {
+    return `/photos?${new URLSearchParams({ place: selected!.id, return: path + (anchor ? `#${anchor}` : ""), ...(asset ? { photo: asset } : {}) })}`;
+  }
+  function bookLink(href: string, anchor: string) {
+    const url = new URL(href, "https://seven.invalid");
+    url.searchParams.set("return", `${path}#${anchor}`);
+    return url.pathname + url.search + url.hash;
+  }
+  return <PlaceDetail initial={selected} owner={user.id} back={back}>
+    {selected.assets.length > 0 && <div className="section-heading"><h2>Visits and photos</h2><ScopedGalleryLink owner={user.id} className="button quiet" href={photoLink()}>View {selected.assets.length} {selected.assets.length === 1 ? "photo" : "photos"}</ScopedGalleryLink></div>}
+    {!selected.days.length && <p>{selected.saved ? "Saved place · No book visits yet." : "No photos or visits yet."}</p>}
+    {selected.days.map(day => {
+      const anchor = `place-day-${day.day ?? "unknown"}`;
+      const groups = Map.groupBy(day.visits, visit => visit.project);
+      const thumbs = [...new Set([...day.visits.flatMap(visit => visit.asset ? [visit.asset] : []), ...day.assets])].slice(0, 6);
+      return <article className="place-day-card" key={anchor} id={anchor} tabIndex={-1}>
+        <div className="section-heading"><h3>{day.day ? <time dateTime={day.day}>{date.format(new Date(`${day.day}T12:00:00Z`))}</time> : "Date unknown"}</h3>
+          <small>{day.assets.length} {day.assets.length === 1 ? "photo" : "photos"}</small></div>
+        <div className="place-day-thumbnails">{thumbs.map((asset, index) => <ScopedGalleryLink owner={user.id} key={asset} href={photoLink(asset, anchor)} label={`View photo ${index + 1}`}><PlaceThumbnail assets={[asset]}/></ScopedGalleryLink>)}</div>
+        {groups.size ? <ul className="place-day-books" aria-label="Books using these visits">
+          {[...groups.entries()].map(([project, visits]) => {
+            const pages = new Map(visits.flatMap(visit => occurrences.get(project)?.byMemory[visit.memory] ?? []).map(entry => [entry.page, entry]));
+            return <li key={project}><strong>{visits[0].book}</strong><div className="photo-actions">
+              {[...pages.values()].sort((a, b) => a.page - b.page).map(entry => <Link className="place-page-link" key={entry.page}
+                href={bookLink(occurrenceLink(project, entry), anchor)} aria-label={`Page ${entry.page} in ${visits[0].book}`}>Page {entry.page}</Link>)}
+              {visits.filter(visit => !(occurrences.get(project)?.byMemory[visit.memory]?.length)).map(visit => <Link key={visit.memory}
+                href={`/projects/${project}?view=memories&memory=${visit.memory}`}>View memory</Link>)}
+            </div></li>;
+          })}
+        </ul> : <small>No book visits for this day</small>}
+      </article>;
+    })}
+  </PlaceDetail>;
 }

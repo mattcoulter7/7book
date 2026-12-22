@@ -1,5 +1,4 @@
 import { headers } from "next/headers";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { id } from "@7book/contracts";
 import { account } from "@7book/domain/auth";
@@ -22,11 +21,11 @@ import { PhotoGallery } from "../../PhotoGallery";
 import { MemoryEditor } from "./MemoryEditor";
 import { BookPreview } from "./BookPreview";
 import { BookPages } from "./BookPages";
-import { ShareProject } from "./ShareProject";
+import { BookUndoNotice } from "./BookUndoNotice";
+import { ProjectHeader } from "./ProjectHeader";
 import { SharedPhotos } from "./SharedPhotos";
 import { WorkspaceRefresh } from "./WorkspaceControls";
-import { ProjectPhotoCount, ProjectPhotoCounts } from "../../ProjectPhotoCount";
-import { InlineBookTitle } from "./InlineMemory";
+import { ProjectPhotoCounts } from "../../ProjectPhotoCount";
 import { PlaceQuestions } from "./PlaceQuestions";
 import { readProofOpportunity } from "@7book/domain/place-questions";
 import { readUploadReviews } from "@7book/domain/upload-review";
@@ -54,7 +53,7 @@ export default async function ProjectPage({ params, searchParams }: {
         view === "memories" && selection.success ? listMemories(user.id, key.data, true) : null,
         view === "memories" && selection.success ? readMemory(user.id, key.data, selection.data, true) : null,
         view === "memories" && !selection.success ? readBoard(user.id, key.data, true) : null,
-        pool.query<{ revision: number }>("SELECT revision FROM project WHERE id=$1 AND owner=$2", [key.data, editor]),
+        pool.query<{ revision: number; title: string }>("SELECT revision,title FROM project WHERE id=$1 AND owner=$2", [key.data, editor]),
       ]);
       if (!book && !memory && !board) {
         if (selection.success) redirect(path + "?view=memories&memoryMissing=1");
@@ -62,18 +61,17 @@ export default async function ProjectPage({ params, searchParams }: {
       }
       const occurrences = view === "memories"
         ? await readBookOccurrences(user.id, key.data, true) : null;
-      const editorProof=book;
-      const editorTabs=<nav className="project-tabs" aria-label="Book workspace">
-        <Link href={path + "?view=memories"} scroll={false} aria-current={view === "memories" ? "page" : undefined}>Memories</Link>
-        <Link href={path + "?view=book"} aria-current={view !== "memories" ? "page" : undefined}>Book</Link>
-      </nav>;
+      const editorProject = version.rows[0];
+      if (!editorProject) notFound();
+      const editorHeader = <ProjectHeader key="editor-project-header" project={key.data} title={editorProject.title} revision={editorProject.revision}
+        role="editor" view={view === "memories" ? "memories" : "book"} />;
       return <section className="workspace-content">
-        {!editorProof&&<><Link href="/" className="back-link">← My books</Link><p>Shared with you · Can edit</p>{editorTabs}</>}
+        {!book && <div className="proof-workspace-header">{editorHeader}</div>}
         {query.memoryMissing === "1" && <p role="status">This visit has changed. Here are the current memories in this book.</p>}
         <WorkspaceRefresh enabled project={key.data} revision={version.rows[0]?.revision} />
-        {book && <><BookPreview project={key.data} book={book} requested={query.page}
+        {book && <><BookPreview actor={user.id} project={key.data} book={book} requested={query.page}
           memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} collaborator
-          header={editorProof?<section className="project-head"><div><h1>{book.book.title}</h1><div className="project-summary-row"><p className="summary">Shared with you · Can edit</p></div></div>{editorTabs}</section>:undefined} /></>}
+          header={editorHeader} /></>}
         {memory && collection && <MemoryEditor key={memory.memory.id} project={key.data} initial={memory}
           initialPhoto={photo.success ? photo.data : undefined} returnPage={query.page} occurrences={occurrences ?? undefined} collaborator />}
         {board && <MemoryBoard project={key.data} initial={board} occurrences={occurrences ?? undefined} collaborator />}
@@ -83,7 +81,8 @@ export default async function ProjectPage({ params, searchParams }: {
     if (!shared) notFound();
     const photos = await sharedPhotos(user.id, key.data);
     return <section className="workspace-content">
-      <section className="project-head"><div><h1>{shared.scene.title}</h1><p className="summary">{shared.migrationReviewRequired ? "Shared with you. The owner is reviewing an update." : "Shared with you · Can view"}</p></div></section>
+      <div className="proof-workspace-header"><ProjectHeader project={key.data} title={shared.scene.title} revision={shared.scene.revision}
+        view="book" role="viewer" migrationReviewRequired={shared.migrationReviewRequired} /></div>
       <BookPages scene={shared.scene} visits={shared.visits} project={key.data} requested={query.page} zoom={query.zoom === "1"} shared />
       <SharedPhotos project={key.data} photos={photos} />
     </section>;
@@ -133,28 +132,27 @@ export default async function ProjectPage({ params, searchParams }: {
     occurrences={workspaceOccurrences?.byAsset ?? {}}
     initialPhoto={photo.success && (targetPhoto || gallery.photos.some(({ id }) => id === photo.data)) ? photo.data : undefined} />;
   const proofHeader = view === "book";
-  const projectActions = <div key="project-actions" className="photo-actions project-actions">
-    <ShareProject project={project.id} initial={recipients} />
-    {view !== "photos" && <Link className={proofHeader ? "quiet button" : "button coral"} href={path + "?view=photos" + "#add-photos"}>Add photos</Link>}
-  </div>;
-  const projectHeader = <section key="project-header" className="project-head">
-      <div>
-        {!proofHeader && <Link href="/" className="back-link">← My books</Link>}
-        <InlineBookTitle project={project.id} title={project.title} revision={project.revision} />
-        <div className="project-summary-row"><p className="summary">{proofHeader && book ? <>{project.memories} {project.memories === 1 ? "memory" : "memories"} · {book.scene.pages.length} {book.scene.pages.length === 1 ? "page" : "pages"}{project.processing > 0 && ` · ${project.processing} processing`}</> : <><ProjectPhotoCount />{` · ${project.placed} placed`} · {project.memories} {project.memories === 1 ? "memory" : "memories"}{project.processing > 0 && ` · ${project.processing} processing`}</>}</p>
-          {proofHeader && <details className="book-action-menu"><summary>Book actions</summary>{projectActions}</details>}</div>
-      </div>
-      {!proofHeader && projectActions}
-      <nav className="project-tabs" aria-label="Book workspace">
-        {(["photos", "memories", "book"] as const).map((tab) => <Link key={tab} href={path + "?view=" + tab} scroll={tab !== "memories"}
-          aria-current={view === tab ? "page" : undefined}>
-          {tab === "photos" ? proofHeader ? "Photos" : <ProjectPhotoCount tab /> : tab === "memories" ? proofHeader ? "Memories" : `Memories · ${project.memories}` : "Book"}</Link>)}
-      </nav>
-    </section>;
+  // Browse tabs link into the real, guarded export flow. Reading a gallery
+  // must not trigger the proof's pick repair or map-artwork generation.
+  const browseExports = proofHeader ? [] : (await pool.query<{ state: string; revision: number }>(`SELECT e.state,s.revision
+    FROM export_job e JOIN book_snapshot s ON s.id=e.snapshot
+    WHERE e.project=$1 AND e.owner=$2 AND e.expires_at>now() ORDER BY e.created_at DESC LIMIT 15`, [project.id, user.id])).rows;
+  const currentBrowseExport = browseExports.find(job => job.revision === project.revision);
+  const hasPrintableVisits = Boolean(workspaceOccurrences && Object.keys(workspaceOccurrences.byMemory).length);
+  const browsePrimary = proofHeader ? undefined
+    : currentBrowseExport?.state === "done" ? "Downloads"
+    : currentBrowseExport?.state === "running" || currentBrowseExport?.state === "pending" ? "Making files"
+    : currentBrowseExport?.state === "failed" ? "Export status"
+    : hasPrintableVisits ? browseExports.some(job => job.state === "done") && !migrationReview?.reviewRequired ? "Export changes" : "Review & export"
+    : browseExports.some(job => job.state === "done") ? "Downloads" : undefined;
+  const projectHeader = <ProjectHeader key="owner-project-header" project={project.id} title={project.title} revision={project.revision} role="owner"
+    view={view === "memories" ? "memories" : view === "book" ? "book" : "photos"}
+    memories={project.memories} pages={book?.scene.pages.length} recipients={recipients} primary={browsePrimary} />;
   return <ProjectPhotoCounts key={project.id} initial={{ total: gallery?.total ?? project.photos, revision: gallery?.revision ?? project.revision }}>
-    {!proofHeader && projectHeader}
+    {!proofHeader && <div className="proof-workspace-header">{projectHeader}</div>}
+    {!proofHeader && <BookUndoNotice actor={user.id} project={project.id} revision={project.revision}/>}
     {!proofHeader && migrationReview && <MigrationReview project={project.id} review={migrationReview} onProof={false} proofBlocked={false} />}
-    <WorkspaceRefresh enabled project={project.id} revision={project.revision} exporting={exporting} />
+    <WorkspaceRefresh enabled project={project.id} revision={project.revision} exporting={exporting || browseExports.some(job => job.state === "pending" || job.state === "running")} />
     {query.memoryMissing === "1" && <p role="status">This visit has changed. Here are the current memories in this book.</p>}
     {view === "photos" && photos && <BookPhotos project={project.id} initial={photos} external={process.env.AI_PRIVACY_MODE === "external"} allowReuse credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()}>
       {galleryView}
@@ -164,9 +162,9 @@ export default async function ProjectPage({ params, searchParams }: {
     {view === "memories" && board && <>
       <MemoryBoard project={project.id} initial={board} occurrences={workspaceOccurrences ?? undefined} />
     </>}
-    {view === "book" && book && <BookPreview project={project.id} book={book} requested={query.page}
+    {view === "book" && book && <BookPreview actor={user.id} project={project.id} book={book} requested={query.page}
       memory={selection.success ? selection.data : undefined} zoom={query.zoom === "1"} migrationReviewRequired={migrationReview?.reviewRequired}
-      migrationReview={migrationReview && <MigrationReview project={project.id} review={migrationReview} onProof proofBlocked={book.blocked} />} header={proofHeader ? projectHeader : undefined} />}
+      migrationReview={migrationReview && <MigrationReview key="migration-review" project={project.id} review={migrationReview} onProof proofBlocked={book.blocked} />} header={proofHeader ? projectHeader : undefined} />}
     {view === "book" && book && <PlaceQuestions project={project.id} groups={opportunity ? [opportunity.group] : []} proofKey={opportunity?.key} />}
   </ProjectPhotoCounts>;
 }

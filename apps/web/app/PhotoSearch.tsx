@@ -23,11 +23,11 @@ function keepSearchFocusVisible(target: HTMLElement) {
   }
 }
 
-export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange, restore,placeholder }: {
+export function PhotoSearch({ project, memory, reuse, details, shared, sharedLibrary, ready, version, visibleCount, compact, initialDay, onBrowse, onChange, restore,placeholder, batch, place }: {
   project?: string; memory?: string; reuse?: boolean; details?: boolean; shared?: boolean; ready?: boolean; version?: number | null;
   visibleCount?: number; compact?: boolean; sharedLibrary?: boolean;
   placeholder?:string;
-  initialDay?: string; onBrowse?: (target: PhotoMapTarget) => void;
+  initialDay?: string; batch?: string; place?: string; onBrowse?: (target: PhotoMapTarget) => void;
   onChange: (matches: PhotoMatches | null) => void;
   restore?: PhotoSearchQuery;
 }) {
@@ -95,7 +95,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
     setPending(true);
     const timer = window.setTimeout(async () => {
       try {
-        const query = { project, memory, reuse, ready, details: active && details, text: description ?? text, visual: Boolean(description), facets, peopleMode, me, sharedLibrary, area: area?.value };
+        const query = { project, memory, reuse, ready, batch, place, details: active && details, text: description ?? text, visual: Boolean(description), facets, peopleMode, me, sharedLibrary, area: area?.value };
         const response = await fetch("/api/photo-search", { method: "POST", signal: abort.signal,
           headers: { "content-type": "application/json" }, body: JSON.stringify(query),
         });
@@ -115,7 +115,7 @@ export function PhotoSearch({ project, memory, reuse, details, shared, sharedLib
       } finally { if (!abort.signal.aborted) setPending(false); }
     }, description ? 0 : 260);
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [active, activity, area, description, details, facets, me, memory, peopleMode, project, ready, reuse, sharedLibrary, text, version]);
+  }, [active, activity, area, batch, place, description, details, facets, me, memory, peopleMode, project, ready, reuse, sharedLibrary, text, version]);
 
   function clear() {
     setText(""); setFacets([]); setArea(undefined); setDescription(undefined); setSuggestions([]); setShowMap(false);

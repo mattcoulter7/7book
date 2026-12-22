@@ -1,0 +1,58 @@
+:global(.horizontal-header) .profile {
+  position: static;
+  flex: 0 0 auto;
+}
+
+:global(.horizontal-header) .profile .trigger {
+  max-width: none;
+  padding-inline: 7px;
+}
+
+:global(.horizontal-header) .profile .menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: max(3.5%, calc((100vw - 1180px) / 2));
+  width: min(300px, calc(100vw - 28px));
+  min-width: 0;
+  max-height: min(70dvh, 660px);
+  overflow: auto;
+  display: grid;
+  gap: 2px;
+  padding: 10px;
+  border: 1px solid var(--ink);
+  border-radius: 14px;
+  background: var(--cream);
+  color: var(--ink);
+  box-shadow: 0 4px 0 var(--ink);
+}
+
+.menu p { margin: 6px 9px 8px; overflow-wrap: anywhere; font-weight: 800; }
+
+:global(.horizontal-header) .profile .menu > :is(a, button),
+:global(.horizontal-header) .profile .menu :global(.signout) > button {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  min-height: 44px;
+  width: 100%;
+  padding: 9px;
+  color: var(--ink);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  text-align: left;
+  text-decoration: none;
+}
+
+:global(.horizontal-header) .profile .menu > :is(a, button):hover,
+:global(.horizontal-header) .profile .menu :global(.signout) > button:hover { transform: none; background: var(--lilac); }
+.menu :global(.signout) { border-top: 1px solid var(--border); padding-top: 5px; margin-top: 5px; }
+.menu :global(.signout) p { font-size: 14px; font-weight: 400; }
+
+@media (max-width: 800px) {
+  :global(.horizontal-header) .profile .menu { max-height: min(calc(100dvh - 124px), 660px); }
+}

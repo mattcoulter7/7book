@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { ProfilePhotoCrop } from "./ProfilePhotoCrop";
+import { profileInitials } from "./profile-initials";
+import styles from "./ProfilePhoto.module.css";
 
 export function ProfilePhoto({ version, name }: { version?: number; name: string }) {
   const router = useRouter();
@@ -62,10 +64,12 @@ export function ProfilePhoto({ version, name }: { version?: number; name: string
   }
 
   return <div className="profile-photo">
-    <button ref={trigger} type="button" className="avatar profile-avatar" title="Change profile photo" aria-label="Change profile photo"
+    <button ref={trigger} type="button" className={styles.changePhoto} title="Change profile photo" aria-label="Change profile photo"
       aria-expanded={open} aria-controls={open ? controls : undefined} disabled={busy} onClick={() => { if (open) setSource(undefined); setOpen(!open); }}>
-      {version ? <img src={`/api/profile/avatar?v=${version}`} alt="" /> : <span>{name.trim().slice(0, 1).toUpperCase()}</span>}
-      <span className="profile-camera"><Camera size={16} /></span>
+      <span className={`avatar profile-avatar ${styles.avatar}`} aria-hidden="true">
+        {version ? <img src={`/api/profile/avatar?v=${version}`} alt="" /> : <span>{profileInitials(name)}</span>}
+      </span>
+      <span className={styles.label}><Camera size={17} aria-hidden="true" />Change photo</span>
     </button>
     {open && <div id={controls} className="profile-photo-menu">
       {source ? <ProfilePhotoCrop key={source} source={source} busy={busy} cancel={() => { setSource(undefined); trigger.current?.focus(); }}

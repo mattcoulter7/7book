@@ -36,12 +36,12 @@ export async function readPhotoMap(owner: string, project?: string, memory?: str
   return { points, venues, limited: rows.length > limit, limit };
 }
 
-export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all", intent?: string): Promise<(BookPhotos & {
-  receipts: Awaited<ReturnType<typeof import("./upload-review").readProjectUploadReceipts>>; credits?: number;
+export async function readBookPhotos(owner: string, project: string, after?: string, filter: PhotoFilter = "all", intent?: string, waiting = false): Promise<(BookPhotos & {
+  receipts: Awaited<ReturnType<typeof import("./upload-review").readProjectUploadReceipts>>; credits?: number; readyDraft?: string;
 }) | null> {
   const { rows: [book] } = await pool.query("SELECT id FROM project WHERE id=$1 AND owner=$2 AND NOT historical_archive AND NOT conversion_draft", [project, owner]);
   if (!book) return null;
-  const { rows: [result] } = await pool.query<Omit<BookPhotos, "next" | "transfers">>(`WITH gallery AS (
+  const { rows: [result] } = await pool.query<Omit<BookPhotos, "next">>(`WITH gallery AS (
     SELECT a.id,a.name,a.state,pa.imported_at,(d.asset IS NOT NULL) AS thumbnail,ma.memory,
       (CASE WHEN md.asset IS NULL THEN 0 ELSE 15 END + CASE WHEN d.asset IS NULL THEN 0 ELSE 15 END
         + CASE WHEN ae.asset IS NULL THEN 0 ELSE 25 END + CASE WHEN aa.asset IS NULL THEN 0 ELSE 45 END)::int AS progress,
@@ -78,24 +78,33 @@ export async function readBookPhotos(owner: string, project: string, after?: str
     SELECT * FROM gallery WHERE ($9='all' OR status=$9 OR ($9='unassigned' AND state='ready' AND memory IS NULL))
       AND ($3::uuid IS NULL OR (imported_at,id)<(SELECT imported_at,asset FROM project_asset WHERE project=$1 AND owner=$2 AND asset=$3))
     ORDER BY imported_at DESC,id DESC LIMIT $4
+  ), resumable AS (
+    SELECT u.id,u.name,u.created_at,coalesce(t.state='failed',false) AS failed
+    FROM upload_session u LEFT JOIN processing_task t ON t.kind='complete' AND t.input_key=u.id::text
+    WHERE u.project=$1 AND u.owner=$2 AND u.state='transferring'
+      AND (u.approval IS NULL OR t.state='failed')
+      AND u.created_at>now()-($10::bigint * interval '1 millisecond')
+      AND ($12::uuid IS NULL OR EXISTS(SELECT 1 FROM import_batch b WHERE b.id=u.batch AND b.owner=$2 AND b.book_intent=$12))
   )
   SELECT count(*)::int AS total, count(*) FILTER(WHERE status='ready')::int AS ready,
     count(*) FILTER(WHERE status='processing')::int AS queued, count(*) FILTER(WHERE status='failed')::int AS failed,
-    (SELECT count(*)::int FROM upload_session WHERE project=$1 AND owner=$2 AND state='transferring'
-      AND created_at>now()-($10::bigint * interval '1 millisecond')) AS transferring,
+    (SELECT count(*)::int FROM resumable) AS transferring,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'failed',r.failed) ORDER BY r.failed DESC,r.created_at DESC,r.id)
+      FROM (SELECT * FROM resumable ORDER BY failed DESC,created_at DESC,id LIMIT 12) r),'[]') AS transfers,
     coalesce((SELECT jsonb_agg(to_jsonb(w) ORDER BY w.imported_at DESC,w.id DESC) FROM windowed w),'[]') AS photos
   FROM gallery`,
-  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs, readableEditorialVersions]);
-  const { rows: transfers } = await pool.query<BookPhotos["transfers"][number]>(`SELECT s.id,s.name,t.state='failed' AS failed
-    FROM upload_session s JOIN processing_task t ON t.kind='complete' AND t.input_key=s.id::text
-    WHERE s.project=$1 AND s.owner=$2 AND s.state='transferring' AND s.created_at>now()-interval '7 days'
-    ORDER BY t.state='failed' DESC,s.created_at DESC LIMIT 12`, [project, owner]);
+  [project, owner, after ?? null, photoPageSize + 1, lock.preprocessingVersion, editorialVersion, embeddingSpace, rubric, filter, uploadLifetimeMs, readableEditorialVersions, intent ?? null]);
   const [context, receipts, credits] = await Promise.all([
     import("./context-source").then(({ readContextOverview }) => readContextOverview(owner, project)),
     import("./upload-review").then(({ readProjectUploadReceipts }) => readProjectUploadReceipts(owner, project, intent)),
     import("./credits").then(async ({ hosted, getCreditBalance }) => hosted ? (await getCreditBalance(owner)).available : undefined),
   ]);
-  return { ...result, transfers, context, receipts, credits, photos: result.photos.slice(0, photoPageSize),
+  const draft=receipts[0]?.draft;
+  const readyDraft=waiting&&intent&&draft&&receipts.every(entry=>entry.draft===draft&&entry.approved&&!entry.canceled&&!entry.archived
+    && !entry.intentIssue&&!entry.pending&&!entry.preparing&&!entry.failed&&!entry.missingFiles&&!entry.activeFiles
+    && !entry.progress?.scan?.active&&!entry.progress?.processing?.active&&!entry.progress?.processing?.failed)
+    && await import("./books").then(({readInitialBookReady})=>readInitialBookReady(owner,draft,intent,receipts.map(entry=>entry.id))) ? draft : undefined;
+  return { ...result, context, receipts, credits, readyDraft, photos: result.photos.slice(0, photoPageSize),
     next: result.photos.length > photoPageSize ? result.photos[photoPageSize - 1].id : null };
 }
 

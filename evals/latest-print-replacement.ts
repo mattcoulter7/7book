@@ -11,7 +11,7 @@ import { auditPlaceDayMemories } from "@7book/domain/place-day";
 
 async function main() {
   const database=new URL(process.env.DATABASE_URL!).pathname;
-  assert.ok(["/seven_latest_upgrade_browser","/seven_programme_upgrade_browser","/seven_v2_test"].includes(database));
+  assert.ok(["/seven_latest_upgrade_browser","/seven_programme_upgrade_browser","/seven_v2_test","/seven_programme_crop"].includes(database));
   const owner=randomUUID(), outsider=randomUUID();
   const photos=[
     {id:randomUUID(),day:"2025:02:01",width:1200,height:900},
@@ -52,7 +52,10 @@ async function main() {
   await editMemory(owner,project,memory,{op:"photoPreference",revision:start.memory.revision,asset:original.id,mode:"keep"});
   const chosen=await readMemory(owner,project,memory);
   assert.ok(chosen);
-  await editMemory(owner,project,memory,{op:"focal",revision:chosen.memory.revision,asset:original.id,point:{x:0.73,y:0.22}});
+  const choice=await readBook(owner,project);
+  assert.ok(choice);
+  const page=choice.scene.pages.find(page=>page.memory===memory&&page.frames.some(frame=>frame.asset===original.id))!;
+  await editMemory(owner,project,memory,{op:"focal",revision:chosen.memory.revision,bookRevision:choice.book.revision,page:page.number,asset:original.id,point:{x:0.73,y:0.22},zoom:1.6});
   const before=await readBook(owner,project);
   assert.ok(before);
   assert.equal((await readReplacement(owner,transfers.get(better.id)!)).state,"ready");
@@ -74,7 +77,7 @@ async function main() {
   assert.equal(final.visits.length,1);
   assert.equal(final.visits[0].id,memory);
   assert.equal(final.visits[0].day,before.visits[0].day);
-  assert.deepEqual((await pool.query("SELECT focal_x,focal_y FROM memory_asset WHERE memory=$1 AND asset=$2",[memory,better.id])).rows[0],{focal_x:0.73,focal_y:0.22});
+  assert.deepEqual((await pool.query("SELECT focal_x,focal_y,crop_zoom FROM memory_asset WHERE memory=$1 AND asset=$2",[memory,better.id])).rows[0],{focal_x:0.73,focal_y:0.22,crop_zoom:1.6});
   assert.equal((await pool.query("SELECT pinned FROM selection_item WHERE memory=$1 AND asset=$2",[memory,better.id])).rows[0]?.pinned,true);
   assert.equal((await pool.query("SELECT deleted_at FROM asset WHERE id=$1",[original.id])).rows[0]?.deleted_at,null);
   assert.deepEqual(await transaction(tx=>auditPlaceDayMemories(tx,project)),[]);

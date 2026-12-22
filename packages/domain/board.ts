@@ -98,7 +98,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
             result->>'memoryRevision' IS NULL AND after_revision=$4 OR EXISTS(SELECT 1 FROM memory m WHERE m.id=(result->>'memory')::uuid AND m.project=$2
               AND m.revision=(result->>'memoryRevision')::int))
           AND jsonb_array_length(before_state->'memories')=1 AND jsonb_array_length(before_state->'photos')=0
-          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'venueSplit' OR before_state ? 'venueMerge' OR before_state ? 'parent')
+          AND before_state->>'kind' IS DISTINCT FROM 'photoOmission'
+          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'venueSplit' OR before_state ? 'venueMerge' OR before_state ? 'parent' OR before_state ? 'bookSettings')
           FOR UPDATE`, [action.change, project, owner, current.revision]);
         if (editorial) {
           const prior = editorial.before_state;
@@ -108,10 +109,22 @@ export async function editBoard(owner: string, project: string, action: z.infer<
             UNION ALL (SELECT asset FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb) EXCEPT SELECT asset FROM memory_asset WHERE memory=$1)
           ) AS same`, [memory.id, JSON.stringify(prior.items)]);
           if (!valid.same) throw new BookError("UNDO_STALE", "The photos in this memory changed.", 409);
+          if (prior.crop) {
+            const restored = await tx.query(`UPDATE memory_asset ma SET focal_x=old.focal_x,focal_y=old.focal_y,crop_zoom=coalesce(old.crop_zoom,1)
+              FROM jsonb_populate_recordset(NULL::memory_asset,$3::jsonb) old,asset a
+              WHERE ma.memory=$1 AND ma.asset=$2 AND old.asset=ma.asset AND a.id=ma.asset AND a.deleted_at IS NULL`,
+            [memory.id, prior.crop.asset, JSON.stringify(prior.items)]);
+            if (!restored.rowCount) throw new BookError("UNDO_STALE", "This photo is no longer available.", 409);
+            await tx.query("UPDATE memory SET revision=revision+1 WHERE id=$1", [memory.id]);
+            await rememberEditorialIntent(tx, project, [memory.id]);
+            await tx.query("UPDATE board_change SET undone=true WHERE id=$1", [action.change]);
+            await touchBook(tx, project);
+            return { revision: current.revision + 1, message: "Crop undone." };
+          }
           await tx.query("UPDATE memory SET hero=NULL WHERE id=$1", [memory.id]);
           await tx.query("DELETE FROM selection_item WHERE memory=$1", [memory.id]);
           await tx.query("DELETE FROM stack_override WHERE memory=$1", [memory.id]);
-          await tx.query(`UPDATE memory_asset ma SET stack=old.stack,excluded=old.excluded,focal_x=old.focal_x,focal_y=old.focal_y,
+          await tx.query(`UPDATE memory_asset ma SET stack=old.stack,excluded=old.excluded,focal_x=old.focal_x,focal_y=old.focal_y,crop_zoom=coalesce(old.crop_zoom,1),
             stack_preferred_at=old.stack_preferred_at FROM jsonb_populate_recordset(NULL::memory_asset,$2::jsonb) old
             WHERE ma.memory=$1 AND ma.asset=old.asset`, [memory.id, JSON.stringify(prior.items)]);
           await tx.query("INSERT INTO selection_item SELECT * FROM jsonb_populate_recordset(NULL::selection_item,$1::jsonb)", [JSON.stringify(prior.picks)]);
@@ -127,7 +140,8 @@ export async function editBoard(owner: string, project: string, action: z.infer<
         }
         const ordering = await tx.query(`SELECT 1 FROM board_change WHERE id=$1 AND project=$2
           AND jsonb_array_length(before_state->'memories')=0 AND jsonb_array_length(before_state->'items')=0
-          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'parent')`, [action.change, project]);
+          AND before_state->>'kind' IS DISTINCT FROM 'photoOmission'
+          AND NOT (before_state ? 'created' OR before_state ? 'attachments' OR before_state ? 'parent' OR before_state ? 'bookSettings')`, [action.change, project]);
         if (!ordering.rowCount) throw new BookError("UNDO_STALE", "This change cannot be undone on this book.", 409);
       } else if (action.op === "move") {
         const { rows: [replay] } = await tx.query<{ result: { change: string; revision: number; assets: string[]; boardResponse?: { change: string; revision: number; memory: string | null; message: string } }; same: boolean }>(

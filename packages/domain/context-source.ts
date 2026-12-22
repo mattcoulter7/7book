@@ -1,4 +1,5 @@
 import { BookError } from "@7book/contracts";
+import { lock } from "@7book/ai";
 import type { ContextOverview, ContextProduct, ContextScope } from "@7book/contracts/takeout";
 import { pool, transaction, type Tx } from "@7book/db";
 import { contextHash, contextParserVersion, type ContextObservation, type ParsedContext } from "./context-types";
@@ -269,8 +270,11 @@ export async function contextRemovalImpact(db: Pick<Tx,"query">, owner: string, 
   const { rows: projects } = await db.query<{ id: string; revision: number }>(`SELECT DISTINCT p.id,p.revision FROM project p JOIN project_asset pa ON pa.project=p.id AND pa.owner=p.owner AND pa.included
     JOIN jsonb_to_recordset($2::jsonb) d(asset uuid,project uuid) ON d.asset=pa.asset AND (d.project IS NULL OR d.project=p.id)
     WHERE p.owner=$1 AND p.historical_archive=false AND p.archived_at IS NULL AND NOT p.library_import AND NOT p.conversion_draft ORDER BY p.id`,[owner,JSON.stringify(decisions)]);
-  return { key: contextHash([grants, removing.map((grant)=>grant.id),decisions,projects]), photos:new Set(decisions.map((decision)=>decision.asset)).size, books:projects.length,
-    remaining:grants.length-removing.length, grants:removing.map((grant)=>grant.id) };
+  const assets=[...new Set(decisions.map(decision=>decision.asset))];
+  const {rows:examples}=await db.query<{id:string}>(`SELECT a.id FROM asset a WHERE a.owner=$1 AND a.id=ANY($2::uuid[]) AND a.state='ready' AND a.deleted_at IS NULL
+    AND EXISTS(SELECT 1 FROM asset_derivative d WHERE d.asset=a.id AND d.purpose='thumb' AND d.preprocess_version=$3) ORDER BY a.id LIMIT 3`,[owner,assets,lock.preprocessingVersion]);
+  return { key: contextHash([grants, removing.map((grant)=>grant.id),decisions,projects]), photos:assets.length, books:projects.length,
+    remaining:grants.length-removing.length, grants:removing.map((grant)=>grant.id),examples:examples.map(({id})=>id) };
 }
 
 export async function removeContextGrants(owner: string, id: string, everywhere: boolean, impact: string) {
@@ -279,7 +283,7 @@ export async function removeContextGrants(owner: string, id: string, everywhere:
     const current=await contextRemovalImpact(tx,owner,id,everywhere);
     if(current.key!==impact)throw new BookError("CONTEXT_CHANGED","The affected photos or books changed. Check the removal again.",409);
     if(everywhere)await tx.query(`INSERT INTO context_everywhere_revocation(owner,product,source_key,fingerprint)
-      SELECT owner,product,source_key,fingerprint FROM context_import WHERE owner=$1 AND id=ANY($2::uuid[])
+      SELECT DISTINCT owner,product,source_key,fingerprint FROM context_import WHERE owner=$1 AND id=ANY($2::uuid[])
       ON CONFLICT(owner,product,source_key,fingerprint) DO UPDATE SET removed_at=now()`,[owner,current.grants]);
     for(const source of current.grants)await removeContextSourceInTransaction(tx,owner,source);
     return {removed:true};

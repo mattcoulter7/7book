@@ -29,8 +29,11 @@ export const photoStaging = "uploads";
 
 export async function registerPhotoUpload(input: {
   upload: string; project: string; owner: string; batch: string; name: string; bytes: number; relative?: string; archive?: string;
-  device?: boolean; review?: boolean; context?: ContextConsent; bookIntent?: string; expectedFiles?: number;
+  device?: boolean; review?: boolean; context?: ContextConsent; bookIntent?: string; expectedFiles?: number; selectionOrder?: number;
 }) {
+  if (input.selectionOrder !== undefined && (!input.device || !Number.isInteger(input.selectionOrder) || input.selectionOrder < 0 || input.selectionOrder >= 50000)) {
+    throw new BookError("INVALID_UPLOAD", "Choose a smaller group of files.", 400);
+  }
   await transaction(async (tx) => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["uploads:" + input.owner]);
     const parent = input.archive ? (await tx.query<{ review_required: boolean; approval: string | null }>(
@@ -68,11 +71,11 @@ export async function registerPhotoUpload(input: {
       RETURNING id`, [input.project, input.owner, input.batch, archiveNames, takeoutMetadataGroup(input.name), input.bookIntent ?? null, input.expectedFiles ?? null]);
     if (!batch) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     const scope = input.context ? await validateContextConsent(tx, input.owner, input.project, batch.id, input.context) : null;
-    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval,context_scope,context_target,context_activity,counted_device_file)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+    await tx.query(`INSERT INTO upload_session(id,owner,project,batch,name,bytes,relative_dir,review_required,approval,context_scope,context_target,context_activity,counted_device_file,selection_order)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [input.upload, input.owner, input.project, batch.id, input.name, input.bytes,
       input.relative ? directoryName(input.relative, input.name) : "", Boolean(parent?.review_required || input.device || input.review), parent?.approval ?? null,
-      scope?.scope ?? null, scope?.batch ?? scope?.project ?? null, input.context?.activity ?? false, Boolean(input.device && input.expectedFiles !== undefined && !input.archive)]);
+      scope?.scope ?? null, scope?.batch ?? scope?.project ?? null, input.context?.activity ?? false, Boolean(input.device && input.expectedFiles !== undefined && !input.archive), input.selectionOrder ?? null]);
     // Persist reconciliation before accepting any bytes. A lost last PATCH still gets processed.
     await tx.query(`INSERT INTO processing_task(kind,input_key,payload,available_at)
       VALUES ('complete',$1,$2,now()+interval '30 seconds')`, [input.upload, { upload: input.upload }]);

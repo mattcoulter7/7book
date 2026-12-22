@@ -16,7 +16,7 @@
   min-width: 0;
 }
 
-.gallery-upload-heading h3 {
+.gallery-upload-heading :is(h2,h3) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;

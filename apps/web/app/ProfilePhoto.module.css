@@ -1,0 +1,33 @@
+.changePhoto {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  text-align: left;
+}
+.changePhoto:hover { transform: none; background: transparent; }
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 84px;
+  flex: none;
+  font-size: 25px;
+  overflow: hidden;
+  border: 1px solid var(--ink);
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-weight: 700;
+}

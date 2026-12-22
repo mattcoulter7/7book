@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { pool } from "@7book/db";
+import { readBook } from "@7book/domain/books";
+import { editBoard, readBoard } from "@7book/domain/board";
+import { createBookFromPhotos, renameBook } from "@7book/domain/projects";
+import { editPhotoOmission, undoPhotoOmission } from "@7book/domain/photo-omission";
+import { readReuseDestinations } from "@7book/domain/photo-reuse";
+import { bookOccurrences } from "@7book/book/occurrences";
+
+async function main() {
+  assert.ok(["/seven_v2_e2e", "/seven_stage1_omission"].includes(new URL(process.env.DATABASE_URL!).pathname));
+  const { owner, project: source } = JSON.parse(await readFile(process.env.OMISSION_FIXTURE ?? ".local/v2-ingestion-evidence/rendered-39.json", "utf8"));
+  const sourceBoard = await readBoard(owner, source);
+  const assets = sourceBoard.memories.flatMap(memory => memory.photos.map(photo => photo.id));
+  const book = await createBookFromPhotos(owner, assets, randomUUID());
+  const before = (await readBook(owner, book))!;
+  const board = await readBoard(owner, book);
+  const visits = board.memories.filter(memory => memory.photos.filter(photo => !photo.excluded).length > 1).slice(0, 2);
+  assert.equal(visits.length, 2, "Use the actual multi-visit ingestion fixture");
+  const chosen = visits.map(memory => memory.photos.find(photo => photo.position !== null && !photo.excluded)!.id);
+  assert.equal(new Set(chosen).size, 2);
+  const request = { project: book, assets: chosen, excluded: true, revision: before.book.revision, request: randomUUID() };
+  const omitted = await editPhotoOmission(owner, request);
+  assert.equal(omitted.revision, before.book.revision + 1);
+  assert.ok(omitted.change);
+  const replay = await editPhotoOmission(owner, request);
+  assert.equal(replay.change, omitted.change);
+  assert.equal(replay.revision, omitted.revision);
+  const after = (await readBook(owner, book))!;
+  const currentBoard = await readBoard(owner, book);
+  const occurrences = bookOccurrences(after.scene);
+  assert.equal(currentBoard.memories.length, board.memories.length);
+  assert.deepEqual(currentBoard.memories.flatMap(memory => memory.photos.map(photo => photo.id)).sort(), assets.sort());
+  for (const asset of chosen) {
+    assert.ok(currentBoard.memories.some(memory => memory.photos.some(photo => photo.id === asset && photo.excluded)));
+    assert.equal(occurrences.byAsset[asset], undefined);
+  }
+  for (const memory of currentBoard.memories.filter(memory => memory.included)) assert.ok(occurrences.byMemory[memory.id]?.length, "Visit coverage survives omission");
+  await assert.rejects(() => editPhotoOmission(owner, { ...request, request: randomUUID() }), /book changed/i);
+  await assert.rejects(() => editPhotoOmission(randomUUID(), { ...request, revision: after.book.revision, request: randomUUID() }), /not found/i);
+  const undo = await undoPhotoOmission(owner, book, omitted.change!);
+  assert.equal(undo.revision, after.book.revision + 1);
+  const restored = (await readBook(owner, book))!;
+  assert.deepEqual(restored.scene.pages, before.scene.pages, "Undo restores the actual composition");
+  const last = board.memories.find(memory => memory.id === visits[0].id)!;
+  const allInVisit = last.photos.filter(photo => !photo.excluded).map(photo => photo.id);
+  await assert.rejects(() => editPhotoOmission(owner, { project: book, assets: allInVisit, revision: restored.book.revision, excluded: true, request: randomUUID() }), /entire memory/i);
+  assert.equal((await readBook(owner, book))!.book.revision, restored.book.revision);
+  const single = await editPhotoOmission(owner, { project: book, assets: [chosen[0]], revision: restored.book.revision, excluded: true, request: randomUUID() });
+  await assert.rejects(() => editBoard(owner, book, { op:"undo",change:single.change! }), /cannot be undone/i);
+  const undoSingle=await undoPhotoOmission(owner,book,single.change!);
+  assert.deepEqual((await readBook(owner,book))!.scene.pages,before.scene.pages);
+  const second = await editPhotoOmission(owner, { project: book, assets: chosen, revision: undoSingle.revision, excluded: true, request: randomUUID() });
+  await renameBook(owner, book, restored.book.title, restored.book.title + " edited");
+  await assert.rejects(() => undoPhotoOmission(owner, book, second.change!), /newer changes/i);
+  const exact = await readReuseDestinations(owner, chosen);
+  assert.equal(exact.find(item => item.project === book)?.already, chosen.length);
+  assert.equal(exact.find(item => item.project === source)?.add, 0);
+  await assert.rejects(() => readReuseDestinations(randomUUID(), chosen), /unavailable/i);
+  await assert.rejects(() => readReuseDestinations(owner, [...chosen, randomUUID()]), /unavailable/i);
+  console.log("Atomic omission and exact reuse destinations: coverage, membership, idempotency, undo, stale/foreign denial passed.");
+}
+main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

@@ -72,14 +72,16 @@ async function main() {
   assert.ok(process.argv.includes("--retry"));
   assert.ok((await fetch(`${process.env.IMAGE_SERVICE_URL}/health`, { signal: AbortSignal.timeout(10_000) })).ok);
   const browser = await chromium.launch();
+  const context = await browser.newContext({ baseURL: origin, viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
   try {
-    const context = await browser.newContext({ baseURL: origin, viewport: { width: 1440, height: 900 }, acceptDownloads: true });
     await authenticate(context, token);
     const page = await context.newPage();
     await page.goto(`/projects/${project}?view=book`);
     const unavailable = await context.request.get(`/api/projects/${project}/exports/${recovery.job}/book.pdf`);
     assert.equal(unavailable.status(), 404);
     await unavailable.dispose();
+    await page.getByRole("button",{name:"Export status",exact:true}).click();
     const retryButton = page.getByRole("button", { name: "Retry export", exact: true });
     await retryButton.waitFor();
     await retryButton.scrollIntoViewIfNeeded();
@@ -97,17 +99,26 @@ async function main() {
     await download.saveAs(`${evidence}/recovered.pdf`);
     assert.ok((await readFile(`${evidence}/recovered.pdf`)).subarray(0, 5).equals(Buffer.from("%PDF-")));
     await page.goto(`/projects/${project}?view=book`);
+    await page.getByRole("button",{name:"Print options",exact:true}).click();
+    const printOptions = page.locator("#download-details > summary");
+    await printOptions.waitFor();
+    assert.match(await printOptions.innerText(), /^Print options(?: and earlier downloads)?$/u);
+    if (!await page.locator("#download-details").evaluate(node => (node as HTMLDetailsElement).open)) await printOptions.click();
     await page.getByText("Download options", { exact: true }).click();
     const limit = page.getByLabel("Maximum PDF size (MB)", { exact: true });
+    await limit.waitFor();
+    await page.screenshot({ path: `${evidence}/download-options.png` });
     await limit.fill("1");
     const [saved] = await Promise.all([page.waitForResponse((response) => response.url().includes("/workspace") && response.request().method() === "POST"), limit.press("Tab")]);
     assert.ok(saved.ok());
     const limited = (await readBook(owner, project))!;
     assert.equal(limited.book.pdf_limit_mb, 1);
+    const exportButton = page.getByRole("button", { name: "Export book", exact: true });
+    await exportButton.waitFor();
     const review = page.getByRole("checkbox", { name: /reviewed the preview/ });
     if (await review.count()) await review.check();
     const [exported] = await Promise.all([page.waitForResponse((response) => response.url().includes("/workspace") && response.request().method() === "POST"),
-      page.getByRole("button", { name: "Export book", exact: true }).click()]);
+      exportButton.click()]);
     assert.ok(exported.ok());
     const { job: limitedId } = await exported.json();
     assert.ok(limitedId);
@@ -124,14 +135,20 @@ async function main() {
       assert.match(limitedJob.issue ?? "", /size limit/);
       await assert.rejects(editBook(owner, project, { op: "retryExport", job: limitedId }), { code: "EXPORT_UNAVAILABLE" });
       await page.goto(`/projects/${project}?view=book`);
+      await page.getByRole("button", { name: "Export status", exact: true }).click();
       await page.getByRole("button", { name: "Change PDF size limit" }).click();
       assert.ok(await page.getByLabel("Maximum PDF size (MB)").isVisible());
     }
     const earlier = await context.request.get(`/api/projects/${original.project}/exports/${original.job}/book.pdf`);
     assert.ok(earlier.ok()); assert.equal(hash(await earlier.body()), prior); await earlier.dispose();
     assert.equal(await usage(), recovery.usage);
-    console.log(JSON.stringify({ retryJob: recovery.job, sameSnapshot: true, previousPdfUnchanged: true, assessmentRows: recovery.usage, pdfLimitState: limitedJob.state }));
-  } finally { await browser.close(); }
+    const result = { retryJob: recovery.job, sameSnapshot: true, previousPdfUnchanged: true, assessmentRows: recovery.usage, pdfLimitState: limitedJob.state, recoveredHash: hash(await readFile(`${evidence}/recovered.pdf`)) };
+    await writeFile(`${evidence}/export-recovery-results.json`, JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(result));
+  } finally {
+    await context.tracing.stop({ path: `${evidence}/export-recovery-trace.zip` });
+    await browser.close();
+  }
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => pool.end());

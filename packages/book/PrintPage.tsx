@@ -27,6 +27,7 @@ export function PrintPage({ page, source, fallback, id, dimensions = { width: WI
     </svg>)}
     {page.overlays?.filter((rect) => !artwork || !rect.mapDetail).map((rect, index) => <rect key={index} x={rect.x} y={rect.y} width={rect.w} height={rect.h} fill={rect.fill} />)}
     {page.text.filter((line) => !artwork || !line.mapDetail).map((line, index) => <text key={index} x={line.x} y={line.y} fill={line.color ?? INK} fontSize={line.size}
-      fontFamily={(line.font === "title" ? "'7book Title', 'Titan One'" : "'7book Body', 'DM Sans'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}
+      fontWeight={line.font === "story" ? 700 : undefined}
+      fontFamily={(line.font === "title" ? "'7book Title', 'Titan One'" : line.font === "story" ? "'7book Story', 'Fraunces'" : "'7book Body', 'DM Sans'") + ", 'Noto Sans CJK SC', sans-serif"}>{line.text}</text>)}
   </svg>;
 }

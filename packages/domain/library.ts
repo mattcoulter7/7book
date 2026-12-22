@@ -29,7 +29,7 @@ export const libraryAction = z.discriminatedUnion("op", [
 // assessment and selection elsewhere in the book do not invalidate this undo.
 async function attachmentIntent(tx: Tx, owner: string, project: string, assets: string[], included = true) {
   return (await tx.query(`SELECT pa.asset,pa.imported_at::text AS attached,pa.overrides,pa.board_position,
-    coalesce(ma.excluded,i.excluded,false) AS excluded,coalesce(ma.focal_x,i.focal_x,.5) AS focal_x,coalesce(ma.focal_y,i.focal_y,.5) AS focal_y,
+    coalesce(ma.excluded,i.excluded,false) AS excluded,coalesce(ma.focal_x,i.focal_x,.5) AS focal_x,coalesce(ma.focal_y,i.focal_y,.5) AS focal_y,coalesce(ma.crop_zoom,i.crop_zoom,1) AS crop_zoom,
     coalesce(ma.stack_preferred_at,i.stack_preferred_at)::text AS preferred,coalesce(s.pinned,i.pinned,false) AS pinned,
     coalesce(NOT m.automatic_picks AND s.asset IS NOT NULL,i.reviewed,false) AS reviewed,
     coalesce(pa.asset=ANY(m.frame_order),false) AS ordered,coalesce(p.cover_asset=pa.asset,false) AS cover,

@@ -3,15 +3,25 @@ import { BookError } from "../contracts";
 import { distanceKm } from "../clustering";
 import { lineMetrics, measure } from "./fonts";
 import { bookFormats, type BookDimensions, type BookSize } from "./formats";
-import { ACCENTS, INK, PAPER, STYLE, type AssetGeometry, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
+import { ACCENTS, INK, PAPER, STYLE, type AssetGeometry, type CoverColor, type PageLayout, type PaperStyle, type PrintFont, type Page, type Rect, type Scene, type Story, type Warning } from "./types";
+import { cropRegion, projectCropTransform } from "./occurrences";
 
 const albumPaper = "#fffcf6";
+const warmPaper = "#fffcf5";
+const coverColors: Record<CoverColor, string> = { paper: "#fff4dc", plum: INK, butter: ACCENTS[1], coral: ACCENTS[0] };
 const memoryPapers = ["#fff0e9", "#fff5d8", "#f3edff", "#eaf6ef"];
 const memoryPaper = (accent: number) => memoryPapers[accent % memoryPapers.length] ?? albumPaper;
 
-function pageMargins({ width, height }: BookDimensions, side: Page["side"]) {
-  const edge = Math.min(32, Math.min(width, height) * .048);
-  const binding = edge + Math.min(12, edge * .4);
+function printedDate(day: string, includeYear: boolean) {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) return day;
+  const date = new Date(day + "T12:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return day;
+  return new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", ...(includeYear ? { year: "numeric" } : {}), timeZone: "UTC" }).format(date);
+}
+
+function pageMargins({ width, height }: BookDimensions, side: Page["side"], warm = false) {
+  const edge = warm ? Math.min(width, height) * .052 : Math.min(32, Math.min(width, height) * .048);
+  const binding = warm ? Math.min(width, height) * .072 : edge + Math.min(12, edge * .4);
   return { x: side === "right" ? binding : edge, w: width - binding - edge, edge };
 }
 
@@ -19,7 +29,7 @@ function blank(number: number, label: string, background = PAPER): Page {
   return { number, side: number % 2 === 0 ? "left" : "right", label, background, text: [], frames: [], rectangles: [] };
 }
 
-function lines(text: string, width: number, size: number, font: "title" | "body") {
+function lines(text: string, width: number, size: number, font: PrintFont) {
   const result: string[] = [];
   const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const paragraph of text.split("\n")) {
@@ -45,7 +55,7 @@ function lines(text: string, width: number, size: number, font: "title" | "body"
   return result;
 }
 
-function ellipsise(text: string, width: number, size: number, font: "title" | "body") {
+function ellipsise(text: string, width: number, size: number, font: PrintFont) {
   const segments = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map(({ segment }) => segment);
   while (segments.length && measure(segments.join("").trimEnd() + "…", size, font) > width) segments.pop();
   return segments.join("").trimEnd() + "…";
@@ -55,7 +65,7 @@ function ellipsiseIfNeeded(text: string, width: number, size: number) {
   return measure(text, size, "body") > width ? ellipsise(text, width, size, "body") : text;
 }
 
-function printNote(story: Story, page: Page, photos: AssetGeometry[], includeMemoryNote: boolean, dimensions: BookDimensions) {
+function printNote(story: Story, page: Page, photos: AssetGeometry[], includeMemoryNote: boolean, dimensions: BookDimensions, caption?: Rect) {
   const notes = photos.flatMap((photo) => photo.note?.trim() ? [{ key: photo.id, text: photo.note.trim() }] : []);
   if (includeMemoryNote && story.note?.trim()) notes.push({ key: story.id, text: story.note.trim() });
   // Keep the same note when an earlier page changes the facing side.
@@ -66,13 +76,15 @@ function printNote(story: Story, page: Page, photos: AssetGeometry[], includeMem
   }
   const selected = notes.sort((a, b) => rank(a.key) - rank(b.key))[0]?.text;
   if (!selected) return;
-  const { x, w, edge } = pageMargins(dimensions, page.side);
+  const warm = story.paperStyle === "warm";
+  const { x, w, edge } = pageMargins(dimensions, page.side, warm);
   const size = Math.min(11, Math.max(8, dimensions.height * .023));
   const wrapped = lines(selected.replace(/\s+/gu, " "), w, size, "body");
   const { ascent, descent } = lineMetrics(size, "body");
   const height = ascent + descent;
   const displayed = wrapped.slice(0, 2);
-  const start = dimensions.height - edge - displayed.length * height;
+  const bottom = warm && caption ? caption.y - edge * .35 : dimensions.height - edge;
+  const start = bottom - displayed.length * height;
   displayed.forEach((line, index) => {
     const y = start + index * height;
     const text = index === 1 && wrapped.length > 2 ? ellipsise(line, w, size, "body") : ellipsiseIfNeeded(line, w, size);
@@ -110,13 +122,33 @@ function singleFrame(photo: AssetGeometry, bounds: Rect, retention = collageRete
   return { x: bounds.x + (bounds.w - w) / 2, y: bounds.y + (bounds.h - h) / 2, w, h };
 }
 
-function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) {
+function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"], warm = false) {
   const gap = Math.max(4, Math.min(9, Math.min(bounds.w, bounds.h) * .016));
   const area = bounds.w * bounds.h;
   const priorities = photos.flatMap((photo, index) => photos.flatMap((other, lower) =>
     grade(photo) - grade(other) >= 20 ? [[index, lower] as const] : []));
   let best: { frames: ReturnType<typeof frame>[]; usable: boolean } | undefined;
   let highest = -Infinity;
+  function consider(frames: ReturnType<typeof frame>[], leading: boolean, preserveWarnings = false) {
+    const used = frames.map((image) => image.w * image.h);
+    const balance = Math.min(...used) / (area / photos.length);
+    const weightTotal = photos.reduce((sum, photo) => sum + prominence(photo), 0);
+    const areaTotal = used.reduce((sum, value) => sum + value, 0);
+    const mismatch = used.reduce((sum, value, index) =>
+      sum + Math.abs(value / areaTotal - prominence(photos[index]) / weightTotal), 0);
+    const inversions = priorities.filter(([high, low]) => used[high] <= used[low] * 1.02).length;
+    const crop = frames.reduce((sum, image, index) => sum + 1 - retained(image, photos[index]), 0) / photos.length;
+    const usable = areaTotal / area >= .56 && balance >= .26 &&
+      frames.every((image, index) => Math.min(image.w, image.h) >= Math.min(bounds.w, bounds.h) * .1 &&
+        retained(image, photos[index]) >= .48);
+    const lead = leading && frames[0].h >= bounds.h * .95 && used[0] >= Math.max(...used) * .95 ? .12 : 0;
+    const score = areaTotal / area + .18 * balance - .8 * crop - .5 * mismatch - .35 * inversions + lead;
+    if (preserveWarnings && best?.usable && frames.some((image, index) => resolutionTier(image.ppi) > resolutionTier(best!.frames[index].ppi))) return;
+    if (!best || usable && !best.usable || usable === best.usable && score > highest) {
+      best = { frames, usable };
+      highest = score;
+    }
+  }
   for (const rows of [true, false]) {
     const crossSize = rows ? bounds.w : bounds.h;
     const mainSize = rows ? bounds.h : bounds.w;
@@ -151,22 +183,22 @@ function collage(photos: AssetGeometry[], bounds: Rect, fit: Story["photoFit"]) 
         offset += size + gap;
         return result;
       });
-      const used = frames.map((image) => image.w * image.h);
-      const balance = Math.min(...used) / (area / photos.length);
-      const weightTotal = photos.reduce((sum, photo) => sum + prominence(photo), 0);
-      const areaTotal = used.reduce((sum, value) => sum + value, 0);
-      const mismatch = used.reduce((sum, value, index) =>
-        sum + Math.abs(value / areaTotal - prominence(photos[index]) / weightTotal), 0);
-      const inversions = priorities.filter(([high, low]) => used[high] <= used[low] * 1.02).length;
-      const crop = frames.reduce((sum, image, index) => sum + 1 - retained(image, photos[index]), 0) / photos.length;
-      const usable = areaTotal / area >= .56 && balance >= .26 &&
-        frames.every((image, index) => Math.min(image.w, image.h) >= Math.min(bounds.w, bounds.h) * .1 &&
-          retained(image, photos[index]) >= .48);
-      const score = areaTotal / area + .18 * balance - .8 * crop - .5 * mismatch - .35 * inversions;
-      if (!best || usable && !best.usable || usable === best.usable && score > highest) {
-        best = { frames, usable };
-        highest = score;
-      }
+      consider(frames, warm && photos.length === 3 && !rows);
+    }
+  }
+  if (warm && photos.length === 3) {
+    // The paper layout can give two nearly equal columns to a lead image and
+    // a pair of companions. Aspect-weighted strips alone cannot express that
+    // option for square images; evaluate it with the same retention and quality
+    // criteria, without introducing a worse print-resolution tier.
+    for (const fraction of [.52, .5, .55]) {
+      const left = (bounds.w - gap) * fraction;
+      const right = bounds.w - left - gap;
+      const half = (bounds.h - gap) / 2;
+      const x = bounds.x + left + gap;
+      const cells = [{ x: bounds.x, y: bounds.y, w: left, h: bounds.h },
+        { x, y: bounds.y, w: right, h: half }, { x, y: bounds.y + half + gap, w: right, h: half }];
+      consider(cells.map((cell, index) => frame(photos[index], cell, fit)), true, true);
     }
   }
   return best!;
@@ -182,10 +214,10 @@ function featuredFrame(photo: AssetGeometry, dimensions: BookDimensions, spread 
   if (full.ppi >= 240 && retained(full, photo) >= (spread ? .85 : .82)) return full;
 }
 
-function photoArea(page: Page, dimensions: BookDimensions, caption?: Rect, note?: number) {
-  const { x, w, edge } = pageMargins(dimensions, page.side);
-  const top = caption ? caption.y + caption.h + edge * .5 : edge;
-  const bottom = note === undefined ? dimensions.height - edge : note - edge * .5;
+function photoArea(page: Page, dimensions: BookDimensions, caption?: Rect, note?: number, warm = false) {
+  const { x, w, edge } = pageMargins(dimensions, page.side, warm);
+  const top = !warm && caption ? caption.y + caption.h + edge * .5 : edge;
+  const bottom = note === undefined ? warm && caption ? caption.y - edge * .35 : dimensions.height - edge : note - edge * .5;
   return { x, y: top, w, h: bottom - top };
 }
 
@@ -199,10 +231,45 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
   }));
 }
 
-function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
-  if (!first) return undefined;
+function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false, singlePhoto = edgeToEdge) {
   const place = story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || "";
-  const content = [...new Set((place ? [place, story.chapter, story.dates, story.captionTitle, story.placeAttribution]
+  if (story.paperStyle === "warm") {
+    const { x, w, edge } = pageMargins(dimensions, page.side, true);
+    const short = Math.min(dimensions.width, dimensions.height);
+    const size = Math.min(16, Math.max(9, short * .027));
+    const small = Math.min(12, Math.max(8, short * .024));
+    const baseline = dimensions.height - short * .028;
+    const gap = edge * .8;
+    const pageNumber = String(page.number);
+    const numberWidth = measure(pageNumber, small, "body");
+    const date = story.captions === false ? "" : printedDate(story.dates, story.captionYear !== false);
+    const dateLabel = measure(date, small, "body") <= w * .36 ? date : ellipsise(date, w * .36, small, "body");
+    const dateWidth = measure(dateLabel, small, "body");
+    const name = story.captions === false ? "" : place;
+    const placeWidth = w - numberWidth - dateWidth - gap * (Number(Boolean(name)) + Number(Boolean(dateLabel)));
+    const label = measure(name, size, "story") <= placeWidth ? name : ellipsise(name, placeWidth, size, "story");
+    const labelWidth = measure(label, size, "story");
+    function line(text: string, left: number, y: number, font: PrintFont, fontSize: number) {
+      if (!text) return;
+      const { ascent, descent } = lineMetrics(fontSize, font);
+      page.text.push({ x: left, y, size: fontSize, font, text, bounds: { x: left, y: y - ascent, w: measure(text, fontSize, font), h: ascent + descent } });
+    }
+    line(label, x, baseline, "story", size);
+    const rightNumber = x + w - numberWidth;
+    const dateX = singlePhoto ? rightNumber - gap - dateWidth : x + labelWidth + (label ? gap : 0);
+    line(dateLabel, dateX, baseline, "body", small);
+    const numberX = singlePhoto || !(label || dateLabel) ? rightNumber : dateX + dateWidth + (dateLabel ? gap : 0);
+    line(pageNumber, numberX, baseline, "body", small);
+    const details = first ? [...new Set([story.captionTitle, story.placeAttribution].filter((value): value is string => Boolean(value && value !== place)))] : [];
+    const { ascent, descent } = lineMetrics(size, "story");
+    const detailSize = Math.min(9, small);
+    const detailHeight = lineMetrics(detailSize, "body").ascent + lineMetrics(detailSize, "body").descent;
+    details.forEach((detail, index) => line(ellipsiseIfNeeded(detail, w, detailSize), x, baseline - ascent - edge * .4 - detailHeight * index, "body", detailSize));
+    const y = Math.min(...page.text.flatMap(text => text.bounds ? [text.bounds.y] : []));
+    return { x, y, w, h: baseline + descent - y };
+  }
+  if (!first) return undefined;
+  const content = [...new Set((story.captions === false ? [story.captionTitle, story.placeAttribution] : place ? [place, story.chapter, story.dates, story.captionTitle, story.placeAttribution]
     : [story.chapter, story.dates, story.captionTitle, story.placeAttribution]).filter(Boolean))].join(" · ");
   if (!content) return undefined;
   const { x, w, edge } = pageMargins(dimensions, page.side);
@@ -236,11 +303,12 @@ export function layoutMemory(story: Story, number: number, _strict = false,
   }
   const pages: Page[] = [];
   const remaining = story.photos.slice();
-  const limit = Math.min(dimensions.width, dimensions.height) < 425 ? 3 : 4;
+  const warm = story.paperStyle === "warm";
+  const limit = story.pageLayout === "single" ? 1 : Math.min(dimensions.width, dimensions.height) < 425 ? 3 : 4;
   const featured = (photo: AssetGeometry, spread = false) =>
     story.photoFit === "fit" || photo.note?.trim() ? undefined : featuredFrame(photo, dimensions, spread);
   function newPage(): Page {
-    const page = blank(number + pages.length, story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || story.title, memoryPaper(story.accent));
+    const page = blank(number + pages.length, story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || story.title, warm ? warmPaper : memoryPaper(story.accent));
     page.side = pages.length % 2 === 0 ? firstSide : firstSide === "left" ? "right" : "left";
     page.memory = story.id;
     if (story.googlePlaceId) page.googlePlaceId = story.googlePlaceId;
@@ -269,6 +337,7 @@ export function layoutMemory(story: Story, number: number, _strict = false,
       pages.push(page);
       const facing = newPage();
       facing.frames = [{ ...page.frames[0], crop: { ...page.frames[0].crop, x: panorama.crop.x + half } }];
+      if (warm) fullCaption(facing, false);
       pages.push(facing);
       remaining.shift();
       continue;
@@ -287,19 +356,28 @@ export function layoutMemory(story: Story, number: number, _strict = false,
     let used = 1;
     for (let count = maximum; count >= 1; count--) {
       page.text.length = captionLines;
-      const note = printNote(story, page, remaining.slice(0, count), opening, dimensions);
-      const area = photoArea(page, dimensions, caption, note);
+      let currentCaption = caption;
+      if (warm && count === 1) {
+        page.text.length = 0;
+        currentCaption = memoryCaption(story, page, opening, dimensions, false, true);
+      }
+      const note = printNote(story, page, remaining.slice(0, count), opening, dimensions, currentCaption);
+      const area = photoArea(page, dimensions, currentCaption, note, warm);
       if (count > 1) {
-        const candidate = collage(remaining.slice(0, count), area, story.photoFit);
+        const candidate = collage(remaining.slice(0, count), area, story.photoFit, warm);
         if (!candidate.usable) continue;
         page.frames = story.photoFit === "fit" ? centreCollage(candidate.frames, area) : candidate.frames;
         used = count;
         break;
       }
-      if (story.photoFit !== "fit" && note === undefined) {
+      if (!warm && story.photoFit !== "fit" && note === undefined) {
         page.text.length = 0;
         page.frames = [frame(first, { x: 0, y: 0, w: dimensions.width, h: dimensions.height })];
         fullCaption(page, opening);
+        break;
+      }
+      if (warm) {
+        page.frames = [frame(first, area, story.photoFit)];
         break;
       }
       const ratio = Math.min(1, .62 + grade(first) / 200);
@@ -308,6 +386,18 @@ export function layoutMemory(story: Story, number: number, _strict = false,
     }
     remaining.splice(0, used);
     pages.push(page);
+  }
+  // Choose the actual layout using the original Fill geometry. A deliberate
+  // zoom is applied to those frames afterwards, preserving neighbouring photos,
+  // page partitions and panoramic treatment while reporting the true print PPI.
+  if (story.photoFit !== "fit") {
+    const photos = new Map(story.photos.map(photo => [photo.id, photo]));
+    return pages.map(page => ({ ...page, frames: page.frames.map(image => {
+      const photo = photos.get(image.asset)!;
+      const cropIntent = { x: photo.focalX, y: photo.focalY, zoom: photo.cropZoom ?? 1 };
+      const projected = cropIntent.zoom === 1 ? image : { ...image, ...projectCropTransform(image, cropRegion(pages, page, image), cropIntent) };
+      return { ...projected, cropIntent };
+    }) }));
   }
   return pages;
 }
@@ -525,8 +615,46 @@ function mapSpread(stories: Story[], regions: MapRegion[], dimensions: BookDimen
 }
 
 export function layoutCover(title: string, cover?: AssetGeometry, strict = false, fit?: "fill" | "fit",
-  dimensions: BookDimensions = bookFormats.legacy): Page {
-  const front = blank(1, "Title", ACCENTS[0]);
+  dimensions: BookDimensions = bookFormats.legacy, options: { color?: CoverColor; paperStyle?: PaperStyle; dates?: string[] } = {}): Page {
+  const color = options.color ?? "coral";
+  const tint = color === "plum" ? "#fff5e0" : INK;
+  const front = blank(1, "Title", coverColors[color]);
+  if (options.paperStyle === "warm") {
+    const short = Math.min(dimensions.width, dimensions.height);
+    const edge = short * .055;
+    const width = dimensions.width - edge * 2;
+    const size = Math.min(42, Math.max(16, short * .078));
+    const { ascent, descent } = lineMetrics(size, "story");
+    const lineHeight = ascent + descent;
+    const titleLines = lines(title, width, size, "story");
+    const maximum = 3;
+    if (strict && titleLines.length > maximum) throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
+    const displayed = titleLines.slice(0, maximum).map((line, index) => index === maximum - 1 && titleLines.length > maximum ? ellipsise(line, width, size, "story") : line);
+    const dates = [...new Set(options.dates?.filter(Boolean) ?? [])].sort();
+    const first = dates[0], last = dates.at(-1);
+    const dateText = first && last ? dates.length > 1
+      ? printedDate(first, first.slice(0, 4) !== last.slice(0, 4)) + " – " + printedDate(last, true)
+      : printedDate(first, true) : undefined;
+    const small = Math.min(12, Math.max(8, short * .028));
+    const date = dateText ? ellipsiseIfNeeded(dateText, width, small) : undefined;
+    const dateMetrics = lineMetrics(small, "body");
+    const dateY = dimensions.height - short * .076;
+    const titleBottom = date ? dateY - dateMetrics.ascent - edge * .35 : dimensions.height - edge;
+    const titleTop = titleBottom - displayed.length * lineHeight;
+    if (cover) front.frames.push(frame(cover, { x: edge, y: edge, w: width, h: Math.max(short * .2, titleTop - edge * 2) }, fit));
+    displayed.forEach((text, index) => {
+      const w = measure(text, size, "story");
+      const x = (dimensions.width - w) / 2;
+      const y = titleTop + index * lineHeight;
+      front.text.push({ x, y: y + ascent, size, font: "story", color: tint, text, bounds: { x, y, w, h: lineHeight } });
+    });
+    if (date) {
+      const w = measure(date, small, "body"), x = (dimensions.width - w) / 2;
+      front.text.push({ x, y: dateY, size: small, font: "body", text: date, color: tint,
+        bounds: { x, y: dateY - dateMetrics.ascent, w, h: dateMetrics.ascent + dateMetrics.descent } });
+    }
+    return front;
+  }
   const { x, w: width, edge } = pageMargins(dimensions, "right");
   const size = Math.min(32, Math.max(15, Math.min(dimensions.width, dimensions.height) * .049));
   const { ascent, descent } = lineMetrics(size, "title");
@@ -537,41 +665,47 @@ export function layoutCover(title: string, cover?: AssetGeometry, strict = false
     throw new BookError("TEXT_OVERFLOW", "Shorten the book title to fit its cover.", 409);
   }
   const top = cover ? edge : dimensions.height * .18;
-  front.rectangles.push({ x, y: top, w: Math.min(40, width * .18), h: 4, fill: INK });
+  front.rectangles.push({ x, y: top, w: Math.min(40, width * .18), h: 4, fill: tint });
   for (const [index, original] of titleLines.slice(0, maximum).entries()) {
     const text = (index === maximum - 1 && titleLines.length > maximum) || measure(original, size, "title") > width
       ? ellipsise(original, width, size, "title") : original;
     const y = top + 12 + index * height;
-    front.text.push({ x, y: y + ascent, text, size, font: "title", color: INK,
+    front.text.push({ x, y: y + ascent, text, size, font: "title", color: tint,
       bounds: { x, y, w: measure(text, size, "title"), h: height } });
   }
   if (cover) {
     const y = top + 12 + height * Math.min(titleLines.length, maximum) + edge * .68;
     front.frames.push(frame(cover, { x, y, w: width, h: dimensions.height - edge - y }, fit));
   } else {
-    front.text.push({ x, y: dimensions.height - edge - 7, text: "7book", size: 12, font: "title" });
+    front.text.push({ x, y: dimensions.height - edge - 7, text: "7book", size: 12, font: "title", ...(color === "plum" ? { color: tint } : {}) });
   }
   return front;
 }
 
 export function layoutBook(title: string, revision: number, stories: Story[], withMap: boolean, strict = false,
   cover?: AssetGeometry, regions = [localMap],
-  ends: { cover: boolean; closing: boolean; photoFit?: "fill" | "fit"; size?: BookSize } = { cover: true, closing: true }): Scene {
+  ends: { cover: boolean; closing: boolean; photoFit?: "fill" | "fit"; size?: BookSize; paperStyle?: PaperStyle; coverColor?: CoverColor; pageLayout?: PageLayout; captions?: boolean } = { cover: true, closing: true }): Scene {
   const format = ends.size ?? "legacy";
   const { width, height } = bookFormats[format];
   const dimensions = { width, height };
-  const pages = ends.cover ? [layoutCover(title, cover, strict, ends.photoFit, dimensions)] : [];
+  const pages = ends.cover ? [layoutCover(title, cover, strict, ends.photoFit, dimensions,
+    { color: ends.coverColor, paperStyle: ends.paperStyle, dates: stories.map(story => story.dates) })] : [];
   const side = (index: number) => (index + Number(ends.cover)) % 2 ? "right" as const : "left" as const;
   if (withMap) pages.push(...mapSpread(stories, regions, dimensions, side(pages.length)).map((page, index) => ({ ...page, number: pages.length + index + 1 })));
-  for (const story of stories) pages.push(...layoutMemory(story, pages.length + 1, strict, dimensions, side(pages.length)));
+  const years = new Set(stories.map(story => /^\d{4}-\d{2}-\d{2}$/u.test(story.dates) ? story.dates.slice(0, 4) : null));
+  const captionYear = !ends.cover || years.size !== 1 || years.has(null);
+  for (const story of stories) pages.push(...layoutMemory({ ...story, paperStyle: ends.paperStyle ?? story.paperStyle,
+    pageLayout: ends.pageLayout ?? story.pageLayout, captions: ends.captions ?? story.captions, captionYear }, pages.length + 1, strict, dimensions, side(pages.length)));
   if (ends.closing) {
     const closing = blank(pages.length + 1, "Closing", ACCENTS[2]);
     closing.rectangles.push({ x: width / 2 - 21, y: height / 2 - 20, w: 42, h: 5, fill: INK });
     closing.text.push({ x: (width - measure("7book", 26, "title")) / 2, y: height / 2 + 16, text: "7book", size: 26, font: "title" });
     pages.push(closing);
   }
-  return { title, revision, style: STYLE, width, height, format, pages: pages.map((page, index) => ({ ...page, side: side(index) })) };
+  return { title, revision, style: ends.paperStyle === "warm" ? "7book-warm-paper1" : STYLE, width, height, format, pages: pages.map((page, index) => ({ ...page, side: side(index) })) };
 }
+
+function resolutionTier(ppi: number) { return ppi < 150 ? 3 : ppi < 200 ? 2 : ppi < 300 ? 1 : 0; }
 
 export function resolutionWarnings(scene: Scene): Warning[] {
   return scene.pages.flatMap((page) => page.frames.filter((frame) => frame.ppi < 300).map((frame) => ({

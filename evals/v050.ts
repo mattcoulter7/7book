@@ -10,6 +10,8 @@ import { editorialVersion, previousEditorialVersion, rubric } from "@7book/ai/ed
 import { regenerateNames, runStory } from "@7book/domain/stories";
 import { runPhotoAnalysis } from "@7book/domain/photo-analysis";
 import { applyPlacement } from "@7book/domain/photo-placement";
+import { editMemory,readMemory as readMemoryDomain } from "@7book/domain/memories";
+import { readBook } from "@7book/domain/books";
 import type { IngestionTask } from "@7book/domain/task-state";
 
 const evidence = ".local/v050-evidence";
@@ -92,6 +94,7 @@ async function main() {
     const post = (tab: Page, data: unknown) => tab.request.post(origin + endpoint, { headers: { origin }, data });
     const readMemory = async (tab: Page) => (await tab.request.get(origin + endpoint + `?memory=${memory}`)).json();
     await page.goto(origin + memoryPath);
+    await page.locator('summary[aria-label="Book actions"]').click();
     await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByRole("combobox", { name: "Find someone" }).fill(email);
     await page.getByRole("option", { name: "Garden editor", exact: true }).click();
@@ -116,8 +119,25 @@ async function main() {
 
     await page.keyboard.press("Escape");
     await page.goto(origin + bookPath + "?view=book");
-    await page.locator("#book-settings > summary").click();
-    await page.getByLabel("Photos per memory").selectOption("2");
+    await page.locator("#book-settings").click();await page.getByRole("dialog",{name:"Book settings"}).waitFor();
+    const beforeLimit = (await readBook(owner,fixture.project))!;
+    await page.getByLabel("Max photos per memory").selectOption("2");
+    await page.getByText("Preview ready",{exact:true}).waitFor();
+    await page.getByText(/photos you kept. Choose a higher maximum/).first().waitFor();
+    assert.equal(await page.getByRole("button",{name:"Apply changes",exact:true}).isEnabled(),false);
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+    assert.equal((await readBook(owner,fixture.project))!.book.revision,beforeLimit.book.revision);
+    // This fixture also contains deliberately reviewed sets of up to seven.
+    // Make a separate explicit editorial decision before changing the book-wide limit.
+    for(const visit of fixture.memories){
+      const detail=await readMemoryDomain(owner,fixture.project,visit);
+      if(!detail||detail.memory.automatic_picks||detail.picks.length<=2)continue;
+      const picks=detail.picks.slice(0,2);
+      await editMemory(owner,fixture.project,visit,{op:"selection",fields:{revision:detail.memory.revision,picks,hero:picks.some(pick=>pick.asset===detail.memory.hero)?detail.memory.hero:picks[0].asset}});
+    }
+    await page.reload();
+    await page.locator("#book-settings").click();await page.getByRole("dialog",{name:"Book settings"}).waitFor();
+    await page.getByLabel("Max photos per memory").selectOption("2");await page.getByText("Preview ready",{exact:true}).waitFor();await page.getByRole("button",{name:"Apply changes",exact:true}).click();
     await page.waitForFunction((url) => fetch(url).then((response) => response.json()).then((data) => data.memory.pick_count === 2),
       origin + endpoint + "?memory=" + memory);
     await page.goto(origin + memoryPath);
@@ -187,6 +207,7 @@ async function main() {
     assert.equal((await readMemory(editor)).memory.location, venue);
     await editor.getByRole("heading", { name: "Our garden day", exact: true }).waitFor();
     await page.reload();
+    await page.locator('summary[aria-label="Book actions"]').click();
     await page.getByRole("button", { name: "Manage access", exact: true }).click();
     await page.getByLabel("Access for Garden editor", { exact: true }).selectOption("view");
     await page.getByText("Access updated.").waitFor();
@@ -202,7 +223,10 @@ async function main() {
     await page.keyboard.press("Escape");
     const tile = page.locator(`[data-gallery-photo="${assets[0]}"]`);
     await tile.hover();
-    await tile.getByRole("button", { name: "Select photo" }).click();
+    const check=tile.getByRole("button", { name: "Select photo" });
+    assert.deepEqual(await check.evaluate(button=>({opacity:getComputedStyle(button).opacity,pointerEvents:getComputedStyle(button).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+    await check.click();
+    await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').click();
     await page.getByRole("button", { name: "Reassess photos", exact: true }).click();
     await page.getByRole("button", { name: "Reassess 1 photo", exact: true }).click();
     await page.getByText("1 queued for a new assessment.").waitFor();

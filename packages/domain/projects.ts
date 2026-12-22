@@ -179,7 +179,11 @@ export async function registerBookIntent(tx: Tx, owner: string, library: string,
     throw new BookError("PROJECT_REQUEST_CONFLICT", "Start a new book from My books.", 409);
 }
 
-/** Reconcile only recognised originals, after preparation and any required approval. */
+/** Reconcile only recognised originals, after preparation and any required approval.
+ * A completion can race the initial source link: each transaction may miss the
+ * other's uncommitted row. Recheck linked batches for missing attachments as
+ * well. An existing project_asset row (including an explicit removal) is a
+ * settled membership decision and must never be replaced by reconciliation. */
 export async function reconcileBookImportIntents() {
   let target: { owner: string; request_key: string } | undefined;
   try {
@@ -189,18 +193,24 @@ export async function reconcileBookImportIntents() {
         WHERE i.retry_at<=now() AND (NOT i.completed OR EXISTS(SELECT 1 FROM project p WHERE p.id=i.project AND p.owner=i.owner AND p.archived_at IS NULL))
         AND EXISTS(SELECT 1 FROM import_batch b JOIN imported_photo_name n ON n.batch=b.id JOIN asset photo ON photo.id=n.asset AND photo.owner=b.owner
           WHERE b.owner=i.owner AND b.book_intent=i.request_key AND b.canceled_at IS NULL AND photo.state='ready' AND photo.deleted_at IS NULL
-          AND photo.processing_canceled_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=i.project AND s.batch=b.id))
+          AND photo.processing_canceled_at IS NULL AND (
+            NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=i.project AND s.batch=b.id)
+            OR NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=i.project AND pa.owner=i.owner AND pa.asset=photo.id)))
         ORDER BY i.created_at,i.request_key LIMIT 1 FOR UPDATE OF i SKIP LOCKED`);
       if (!intent) return false;
       target = intent;
       const { rows: batches } = await tx.query<{ id: string }>(`SELECT b.id FROM import_batch b WHERE b.owner=$1 AND b.book_intent=$2 AND b.canceled_at IS NULL
-        AND EXISTS(SELECT 1 FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=b.owner WHERE n.batch=b.id AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL)
-        AND NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$3 AND s.batch=b.id) ORDER BY b.id LIMIT 100`, [intent.owner, intent.request_key, intent.project]);
+        AND EXISTS(SELECT 1 FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=b.owner
+          WHERE n.batch=b.id AND a.state='ready' AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL AND (
+            NOT EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$3 AND s.batch=b.id)
+            OR NOT EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=$3 AND pa.owner=b.owner AND pa.asset=a.id)))
+        ORDER BY b.id LIMIT 100`, [intent.owner, intent.request_key, intent.project]);
       if (!batches.length) return false;
       if (intent.project) {
         const locked = await tx.query("SELECT 1 FROM project WHERE id=$1 AND owner=$2 AND archived_at IS NULL FOR UPDATE", [intent.project, intent.owner]);
         if (!locked.rowCount) return false;
         for (const batch of batches) await attachSourceBatch(tx, intent.owner, intent.project, batch.id);
+        await tx.query("UPDATE book_import_intent SET issue=NULL WHERE owner=$1 AND request_key=$2", [intent.owner, intent.request_key]);
       } else {
         const project = await createProjectInTransaction(tx, intent.owner, { title: "My photo book", requestKey: intent.request_key, batches: batches.map(({ id }) => id) });
         await tx.query("UPDATE book_import_intent SET project=$3,completed=true,issue=NULL WHERE owner=$1 AND request_key=$2", [intent.owner, intent.request_key, project]);

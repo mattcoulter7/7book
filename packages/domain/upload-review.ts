@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { BookError } from "@7book/contracts";
+import { hasPhotoExtension, maxPhotoBytes } from "@7book/contracts/photos";
 import { pool, transaction, type Tx } from "@7book/db";
 import { hosted } from "./credits";
 import { assessmentModel, estimateAssessmentCost, estimateAssessmentTokens, loadAssessmentPrice, type AssessmentPrice } from "./assessment-cost";
@@ -79,9 +80,9 @@ export async function readBatchProgress(owner: string, batches: string[]) {
   return result;
 }
 
-export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string) {
-  const { rows } = await pool.query<{ id: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
-    SELECT b.id,b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
+export async function readUploadReviews(owner: string, offset = 0, limit = 100, project?: string, range?: { first: Date | null; last: Date | null }, activeOnly = false, intent?: string, history = false) {
+  const { rows } = await pool.query<{ id: string; clientKey: string; name: string; created_at: Date; pending: number; preparing: number; approved: boolean; canceled:boolean; archived:boolean; failed: number; intent: string | null; draft: string | null; intentIssue: string | null; total: number; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; missingFiles: number; activeFiles: number }>(`
+    SELECT b.id,b.client_key AS "clientKey",b.book_intent AS intent,i.project AS draft,i.issue AS "intentIssue",count(*) OVER ()::int AS total,coalesce(nullif(array_to_string(b.archive_names,', '),''),min(u.name),
       (SELECT a.quote->'fileNames'->>0 FROM import_approval a WHERE a.batch=b.id ORDER BY a.approved_at LIMIT 1),'Photo upload') AS name,b.created_at,
       count(u.id) FILTER (WHERE u.state='staged')::int + (SELECT count(*)::int FROM asset a JOIN import_approval p ON p.id=a.assessment_approval
         WHERE p.batch=b.id AND a.awaiting_assessment_approval AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL) AS pending,
@@ -94,10 +95,11 @@ export async function readUploadReviews(owner: string, offset = 0, limit = 100, 
         + (SELECT count(*)::int FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
           WHERE d.batch=b.id AND (i.state='failed' OR d.state='failed' AND i.state='pending')
           AND NOT EXISTS (SELECT 1 FROM upload_session s WHERE s.id=i.upload AND s.photo_hashes=ARRAY[]::text[]))) AS failed,
-      EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) AS approved
+      EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) AS approved,b.canceled_at IS NOT NULL AS canceled,
+      EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.owner=b.owner AND p.archived_at IS NOT NULL) AS archived
     FROM import_batch b LEFT JOIN upload_session u ON u.batch=b.id AND u.review_required
     LEFT JOIN book_import_intent i ON i.owner=b.owner AND i.request_key=b.book_intent
-    WHERE b.owner=$1 AND b.canceled_at IS NULL AND EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.archived_at IS NULL)
+    WHERE b.owner=$1 AND ($9 OR b.canceled_at IS NULL) AND ($9 OR EXISTS (SELECT 1 FROM project p WHERE p.id=b.project AND p.archived_at IS NULL))
     AND ($4::uuid IS NULL OR b.project=$4 OR i.project=$4 OR EXISTS(SELECT 1 FROM project_source_batch s WHERE s.project=$4 AND s.owner=$1 AND s.batch=b.id))
     AND ($5::timestamptz IS NULL OR b.created_at>=$5) AND ($6::timestamptz IS NULL OR b.created_at<$6)
     AND ($8::uuid IS NULL OR b.book_intent=$8)
@@ -110,14 +112,18 @@ export async function readUploadReviews(owner: string, offset = 0, limit = 100, 
             WHERE t.kind IN ('vision','embedding','orientation') AND t.payload->>'asset'=a.id::text AND t.state IN ('pending','running','blocked','credit')))))
     GROUP BY b.id,i.project,i.issue
     HAVING b.book_intent IS NOT NULL OR b.expected_files>b.received_files OR count(u.id) FILTER (WHERE u.state IN ('staged','transferring') OR u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))>0 OR EXISTS (SELECT 1 FROM import_approval WHERE batch=b.id) OR EXISTS (SELECT 1 FROM google_drive_import WHERE batch=b.id)
-    ORDER BY pending DESC,preparing DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit, project ?? null, range?.first ?? null, range?.last ?? null, activeOnly, intent ?? null]);
+      OR $9 AND EXISTS (SELECT 1 FROM imported_photo_name n WHERE n.batch=b.id)
+    ORDER BY pending DESC,preparing DESC,b.created_at DESC,b.id DESC OFFSET $2 LIMIT $3`, [owner, offset, limit, project ?? null, range?.first ?? null, range?.last ?? null, activeOnly, intent ?? null,history]);
   const progress = await readBatchProgress(owner, rows.map(({ id }) => id));
   return rows.map((row) => ({ ...row, progress: progress.get(row.id) }));
 }
 
-async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
-  const { rows: [entry] } = await tx.query<{ name: string[]; created_at: Date; importing: boolean; preparing: boolean; canceled: boolean; failed: number; awaitingFiles: boolean; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; activeFiles: number }>(`
-    SELECT b.archive_names AS name,b.created_at,b.canceled_at IS NOT NULL AS canceled,
+async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string, history=false) {
+  const { rows: [entry] } = await tx.query<{ name: string[]; created_at: Date; importing: boolean; preparing: boolean; canceled: boolean; archived:boolean; reviewPending:boolean; failed: number; awaitingFiles: boolean; expectedFiles: number | null; registeredFiles: number; receivedFiles: number; activeFiles: number }>(`
+    SELECT b.archive_names AS name,b.created_at,b.canceled_at IS NOT NULL AS canceled,p.archived_at IS NOT NULL AS archived,
+      (EXISTS (SELECT 1 FROM upload_session u WHERE u.batch=b.id AND u.owner=b.owner AND u.state='staged')
+        OR EXISTS (SELECT 1 FROM asset a JOIN import_approval i ON i.id=a.assessment_approval WHERE i.batch=b.id AND a.owner=b.owner
+          AND a.awaiting_assessment_approval AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL)) AS "reviewPending",
       (EXISTS (SELECT 1 FROM google_drive_import d WHERE d.batch=b.id AND d.state='importing')) AS importing,
       ((SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.state='excluded' AND (u.photo_hashes=ARRAY[]::text[] OR u.counted_device_file AND NOT u.received_device_file))
         + (SELECT count(*)::int FROM google_drive_import d JOIN google_drive_item i ON i.import=d.id
@@ -132,11 +138,13 @@ async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
       (SELECT count(*)::int FROM upload_session u WHERE u.batch=b.id AND u.review_required AND u.approval IS NULL AND u.state='transferring') AS "activeFiles",
       (b.expected_files IS NOT NULL AND (b.expected_files>b.received_files
        OR EXISTS(SELECT 1 FROM upload_session u WHERE u.batch=b.id AND u.review_required AND u.approval IS NULL AND u.state='transferring'))) AS "awaitingFiles"
-    FROM import_batch b JOIN project p ON p.id=b.project
-    WHERE b.id=$1 AND b.owner=$2 AND p.archived_at IS NULL`, [batch, owner]);
+    FROM import_batch b JOIN project p ON p.id=b.project AND p.owner=b.owner
+    WHERE b.id=$1 AND b.owner=$2 AND ($3 OR p.archived_at IS NULL)`, [batch, owner,history]);
   if (!entry) throw new BookError("UPLOAD_NOT_FOUND", "Upload not found.", 404);
-  const { rows: staged } = await tx.query<{ id: string; name: string; photo_hashes: string[]; updated_at: Date }>(`
-    SELECT id,name,photo_hashes,updated_at FROM upload_session WHERE batch=$1 AND owner=$2 AND state='staged' ORDER BY id`, [batch, owner]);
+  // Reports retain the owner's receipt after archiving its source. Archived uploads cannot generate a new approval.
+  if(entry.archived)return { entry,quote:null,key:null,staged:[],paused:[] };
+  const { rows: staged } = await tx.query<{ id: string; name: string; bytes: string; photo_hashes: string[]; updated_at: Date; selection_order: number | null }>(`
+    SELECT id,name,bytes,photo_hashes,updated_at,selection_order FROM upload_session WHERE batch=$1 AND owner=$2 AND state='staged' ORDER BY id`, [batch, owner]);
   const { rows: paused } = await tx.query<{ id: string; sha256: string; name: string; checksum: string }>(`
     SELECT a.id,a.sha256,a.name,d.checksum FROM asset a
     JOIN import_approval b ON b.id=a.assessment_approval
@@ -165,26 +173,52 @@ async function draftQuote(tx: Tx | typeof pool, owner: string, batch: string) {
 
 export type UploadQuote = NonNullable<Awaited<ReturnType<typeof draftQuote>>["quote"]>;
 
-export async function readUploadReview(owner: string, batch: string) {
-  const { entry, quote, key } = await draftQuote(pool, owner, batch);
+export async function readUploadReview(owner: string, batch: string,options?:{history?:boolean}) {
+  const { entry, quote, key, staged } = await draftQuote(pool, owner, batch,options?.history);
   const { rows: history } = await pool.query<{ approved_at: Date; quote: UploadQuote }>(`
     SELECT a.approved_at,a.quote-'newHashes' AS quote FROM import_approval a JOIN import_batch b ON b.id=a.batch
     WHERE b.owner=$1 AND b.id=$2 ORDER BY a.approved_at DESC`, [owner, batch]);
   const progress = (await readBatchProgress(owner, [batch])).get(batch);
-  return { entry, quote, key, history, progress };
+  const previewUploads = staged.filter(file => hasPhotoExtension(file.name) && file.photo_hashes.length === 1 && Number(file.bytes) <= maxPhotoBytes)
+    .sort((a,b) => (a.selection_order ?? Infinity) - (b.selection_order ?? Infinity) || a.id.localeCompare(b.id))
+    .slice(0, 6).map(({ id, name }) => ({ id, name }));
+  return { entry, quote, key, history, progress, previewUploads };
+}
+
+export type IntakePreview = { id: string; name: string; order: number | null; state: "waiting" | "staged" | "ready"; asset: string | null };
+
+// An intake keeps the same direct upload identities across approval. A staged
+// photograph is only available through its private preview endpoint, and a
+// published photograph through the ordinary owner-authorised thumbnail route.
+async function readIntakePreviews(owner: string, batch: string) {
+  const { rows } = await pool.query<IntakePreview>(`SELECT u.id,u.name,u.selection_order AS "order",
+    CASE WHEN a.id IS NOT NULL AND d.asset IS NOT NULL THEN 'ready'
+      WHEN u.state='staged' AND u.approval IS NULL AND cardinality(u.photo_hashes)=1 THEN 'staged' ELSE 'waiting' END AS state,
+    CASE WHEN d.asset IS NOT NULL THEN a.id ELSE NULL END AS asset
+    FROM upload_session u JOIN import_batch b ON b.id=u.batch AND b.owner=u.owner
+    JOIN project p ON p.id=b.project AND p.owner=b.owner
+    LEFT JOIN asset a ON a.id=u.asset AND a.owner=u.owner AND a.deleted_at IS NULL AND a.processing_canceled_at IS NULL
+    LEFT JOIN asset_derivative d ON d.asset=a.id AND a.state='ready' AND d.purpose='thumb' AND d.preprocess_version=$3
+    WHERE u.owner=$1 AND u.batch=$2 AND b.canceled_at IS NULL AND p.archived_at IS NULL AND u.review_required
+      AND u.state IN ('transferring','staged','uploaded') AND (u.asset IS NULL OR a.id IS NOT NULL)
+      AND u.bytes<=$4 AND lower(u.name) ~ '\\.(jpg|jpeg|png|webp|heic|heif)$'
+    ORDER BY u.selection_order NULLS LAST,u.relative_dir COLLATE "C",u.name COLLATE "C",u.id LIMIT 6`, [owner,batch,lock.preprocessingVersion,maxPhotoBytes]);
+  return rows;
 }
 
 export async function readProjectUploadReceipts(owner: string, project: string, intent?: string) {
   const rows = await readUploadReviews(owner, 0, intent ? 100 : 25, project, undefined, false, intent);
   return Promise.all(rows.map(async (row) => {
     const review = row.pending ? await readUploadReview(owner, row.id) : null;
-    return { ...row, quote: review?.quote ?? null, key: review?.key ?? null };
+    const intakePreviews = intent ? await readIntakePreviews(owner,row.id) : [];
+    return { ...row, quote: review?.quote ?? null, key: review?.key ?? null, previewUploads: review?.previewUploads ?? [], intakePreviews };
   }));
 }
 
 export async function finishPartialUpload(owner: string, batch: string) {
   return transaction(async (tx) => {
-    const locked = await tx.query<{ received_files: number }>(`SELECT received_files FROM import_batch WHERE id=$1 AND owner=$2 AND canceled_at IS NULL AND expected_files IS NOT NULL FOR NO KEY UPDATE`, [batch, owner]);
+    const locked = await tx.query<{ received_files: number }>(`SELECT b.received_files FROM import_batch b JOIN project p ON p.id=b.project AND p.owner=b.owner
+      WHERE b.id=$1 AND b.owner=$2 AND b.canceled_at IS NULL AND b.expected_files IS NOT NULL AND p.archived_at IS NULL FOR NO KEY UPDATE OF b FOR SHARE OF p`, [batch, owner]);
     if (!locked.rowCount) throw new BookError("UPLOAD_NOT_FOUND", "Upload not found.", 404);
     const { rows: [count] } = await tx.query<{ active: number }>(`SELECT count(*) FILTER(WHERE state='transferring' AND approval IS NULL)::int AS active FROM upload_session WHERE batch=$1 AND owner=$2 AND review_required`, [batch, owner]);
     const files = locked.rows[0].received_files;

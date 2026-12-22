@@ -176,7 +176,8 @@ export async function readContextReceipt(owner: string, receipt: string,after?:s
     FROM context_receipt_delta WHERE receipt=$1`, [receipt,record.consent?.scope==="book"?record.origin_project:null]);
   if(after&&outcomes.checking)throw new BookError("CONTEXT_CHANGED","Places are still updating. Open changes when the import finishes.",409);
   const cursor=after?.split(":");
-  const { rows: changeRows } = includeChanges?await pool.query<{ asset: string; project: string | null; title:string|null;unused:boolean;outcome: string }>(`SELECT d.asset,d.project,p.title,
+  const { rows: changeRows } = includeChanges?await pool.query<{ asset: string; project: string | null; title:string|null;unused:boolean;attached:boolean;outcome: string }>(`SELECT d.asset,d.project,p.title,
+    EXISTS(SELECT 1 FROM project_asset pa WHERE pa.project=d.project AND pa.asset=d.asset AND pa.owner=$2 AND pa.included) AS attached,
     NOT EXISTS(SELECT 1 FROM project_asset pa JOIN project b ON b.id=pa.project AND b.owner=$2 AND NOT b.library_import AND b.archived_at IS NULL
       WHERE pa.asset=d.asset AND pa.owner=$2 AND pa.included) AS unused,
     CASE WHEN d.before_place IS NULL THEN 'placed' WHEN d.after_place IS NULL THEN 'unplaced' ELSE 'moved' END AS outcome
@@ -187,13 +188,15 @@ export async function readContextReceipt(owner: string, receipt: string,after?:s
     ORDER BY coalesce(d.project::text,''),d.asset::text LIMIT 81`, [receipt,owner,cursor?cursor[0]==="library"?"":cursor[0]:null,cursor?.[1]??null]):{rows:[]};
   const changes=changeRows.slice(0,80),lastChange=changes.at(-1);
   const nextChanges=!outcomes.checking&&changeRows.length>80&&lastChange?`${lastChange.project??"library"}:${lastChange.asset}`:null;
-  const {rows:[photo]}=await pool.query<{pending:boolean;batch:string|null}>(`SELECT EXISTS(SELECT 1 FROM context_import_file f WHERE f.receipt=$1 AND f.photo_upload IS NOT NULL AND f.photo_handed_at IS NULL) AS pending,
-    (SELECT b.id FROM import_batch b WHERE b.owner=$2 AND b.client_key=$1::uuid::text LIMIT 1) AS batch`,[receipt,owner]);
+  const grantIds=record.result?.sources.flatMap(source=>source.sourceId?[source.sourceId]:[])??[];
+  const {rows:[photo]}=await pool.query<{pending:boolean;batch:string|null;activeSources:string[]}>(`SELECT EXISTS(SELECT 1 FROM context_import_file f WHERE f.receipt=$1 AND f.photo_upload IS NOT NULL AND f.photo_handed_at IS NULL) AS pending,
+    (SELECT b.id FROM import_batch b WHERE b.owner=$2 AND b.client_key=$1::uuid::text LIMIT 1) AS batch,
+    ARRAY(SELECT c.id FROM context_import c WHERE c.owner=$2 AND c.id=ANY($3::uuid[]) AND c.state='active' ORDER BY c.id) AS "activeSources"`,[receipt,owner,grantIds]);
   return { id: record.id, project: record.origin_project, expectedFiles: record.expected_files, state: record.state, scope: record.consent?.scope ?? null,
     mixed:record.allow_photos,photos:files.reduce((sum,file)=>sum+(file.summary?.ignoredPhotos??0),0),addingPhotos:photo.pending,photoBatch:photo.batch,
     createdAt: record.created_at.toISOString(), confirmedAt: record.confirmed_at?.toISOString() ?? null,
     files: files.map(({ id,name,bytes,state,summary,photo_issue }) => ({ id,name,bytes:Number(bytes),state,summary,photoIssue:photo_issue })), products: previewProducts(files), inspection: inspectionKey(files),
-    result: record.result, ...outcomes, changes,nextChanges, credits: 0 };
+    result: record.result, activeSources:photo.activeSources, ...outcomes, changes,nextChanges, credits: 0 };
 }
 
 export const contextHistoryPageSize=24;

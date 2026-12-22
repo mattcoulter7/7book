@@ -80,11 +80,35 @@ async function main() {
     await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
     await page.reload();
     await page.getByRole("heading", { name: /Coast and country with Kate/ }).waitFor();
-    await page.locator("#book-settings > summary").click();
-    await page.getByText("Audience", { exact: true }).click();
-    await page.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
-    await page.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
-    await page.locator(".cover-picker > summary").click();
+    await page.locator("#book-settings").click();
+    const settings = page.getByRole("dialog", { name: "Book settings", exact: true });
+    await settings.getByText("Audience", { exact: true }).click();
+    await settings.getByRole("checkbox", { name: "Me", exact: true }).check();
+    await settings.getByRole("checkbox", { name: "Kate Sample", exact: true }).check();
+    await settings.getByText("Preview ready", { exact: true }).waitFor({ state: "attached" });
+    await capture(page, "audience-settings-1440");
+    const refreshPath = (url: URL) => url.pathname === `/projects/${project}` && url.searchParams.has("_rsc");
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    await page.route(refreshPath, async route => { await refreshGate; await route.continue(); });
+    const refreshing = page.waitForRequest(request => refreshPath(new URL(request.url())));
+    const changeCover = page.getByRole("button", { name: "Change cover", exact: true });
+    try {
+      await settings.getByRole("button", { name: "Apply changes", exact: true }).click();
+      await settings.waitFor({ state: "hidden" });
+      await refreshing;
+      // The guarded settings command has committed, while the browser still
+      // holds its earlier candidate list. The cover action must await that refresh.
+      assert.equal(await changeCover.isDisabled(), true);
+      const saved = await readBook(owner, project);
+      assert.ok(saved);
+      assert.deepEqual(new Set(saved.book.audience), new Set([`profile:${owner}`, "person:kate sample"]));
+      assert.deepEqual(saved.coverPhotos.map(photo => photo.id), [cover]);
+      await capture(page, "audience-refresh-pending-1440");
+    } finally {
+      releaseRefresh();
+    }
+    await changeCover.click();
     const candidates = page.locator(".cover-option img");
     await candidates.first().waitFor();
     assert.equal(await candidates.count(), 1);
@@ -92,8 +116,10 @@ async function main() {
     assert.equal((await readBook(owner, project))?.cover?.id, cover);
     await candidates.first().scrollIntoViewIfNeeded();
     await capture(page, "audience-cover-1440");
+    await page.getByRole("dialog", { name: "Change cover", exact: true }).getByRole("button", { name: "Cancel", exact: true }).click();
     const selected = await readBook(owner, project);
     assert.ok(selected);
+    assert.deepEqual(new Set(selected.book.audience), new Set([`profile:${owner}`, "person:kate sample"]));
     const maps = selected.scene.pages.filter(({ label }) => label === "Memory map");
     const mapPage = maps[0];
     const directory = selected.scene.pages.filter(({ label }) => label === "Places in this book");
@@ -134,6 +160,10 @@ async function main() {
     if (process.env.GOOGLE_MAPS_BROWSER_KEY) {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(path + "?view=photos");
+      await page.locator('button[aria-label="Filter photos"]:not([disabled])').waitFor();
+      const filters = page.getByRole("button", { name: "Filter photos", exact: true });
+      if (await filters.getAttribute("aria-expanded") !== "true") await filters.click();
+      await page.locator('button[aria-label="Filter photos"][aria-expanded="true"]').waitFor();
       await page.locator("details.gallery-extra-tools > summary").click();
       await page.getByRole("button", { name: "Photo map with Google Maps", exact: true }).click();
       const map = page.getByRole("region", { name: "Photos on Google Maps" });

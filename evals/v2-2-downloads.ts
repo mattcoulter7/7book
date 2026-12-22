@@ -37,6 +37,7 @@ async function main() {
       const page = await context.newPage();
       try {
         await page.goto(`/projects/${project}?view=book`, { waitUntil: "domcontentloaded" });
+        await page.getByRole("button",{name:"Downloads",exact:true}).click();
         const link = page.locator("#export").getByRole("link", { name: "Download PDF", exact: true });
         await link.waitFor({ timeout: 60_000 });
         assert.match(await link.getAttribute("href") ?? "", new RegExp(`/exports/${expected.job}/book.pdf$`));
@@ -51,6 +52,11 @@ async function main() {
         await page.screenshot({ path: `${base}/download-ready.png` });
         const history = page.getByText(/^Earlier downloads · /, { exact: false });
         if (await history.count()) {
+          const printOptions = page.locator("#download-details > summary");
+          if (!await history.isVisible()) {
+            await printOptions.click();
+            await history.waitFor();
+          }
           await history.click();
           await page.getByRole("link", { name: "All downloads in Reports", exact: true }).waitFor();
           await history.click();
@@ -91,7 +97,7 @@ async function main() {
       }
       const { rows: [frozen] } = await pool.query("SELECT s.preview_hash,s.scene FROM book_snapshot s JOIN export_job e ON e.snapshot=s.id WHERE e.id=$1", [job]);
       assert.equal(frozen.preview_hash, book.previewHash);
-      assert.deepEqual(frozen.scene.pages, book.scene.pages);
+      assert.deepEqual(frozen.scene.pages, JSON.parse(JSON.stringify(book.scene.pages.map(page=>({...page,frames:page.frames.map(({cropIntent:_intent,...frame})=>frame)})))));
       const folder = `${base}/downloads/${size}`;
       await mkdir(folder, { recursive: true });
       for (const file of ["book.pdf", "pages.zip", "page-images.zip", "page-1.pdf", "page-1.png"]) await writeFile(`${folder}/${file}`, await download(job, file));

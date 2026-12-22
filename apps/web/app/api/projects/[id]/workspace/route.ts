@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BookError, bookTitle, id, revision } from "@7book/contracts";
 import { requireAccount, requireOrigin } from "@7book/domain/auth";
-import { bookAction, editBook,readBookSizePreview } from "@7book/domain/books";
+import { bookAction, bookSettingsPreviewSchema, editBook, readBookSettingsPreview, readBookSizePreview } from "@7book/domain/books";
 import {isBookSize,type BookSize} from "@7book/book/formats";
 import { editLibrary, libraryAction, readLibrary } from "@7book/domain/library";
 import { editMemory, editMemorySchema, readMemory, readReplacement, replacePrintPhoto } from "@7book/domain/memories";
@@ -18,6 +18,7 @@ import { decidePlaceGroup, groupPlaceAction } from "@7book/domain/place-question
 
 type Context = { params: Promise<{ id: string }> };
 const operation = z.discriminatedUnion("type", [
+  bookSettingsPreviewSchema.extend({ type: z.literal("previewBookSettings") }),
   z.object({ type: z.literal("preparePrintReplacement") }),
   z.object({ type: z.literal("replacePhoto"), input: z.object({ revision, transfer: id, asset: id }) }),
   z.object({ type: z.literal("reviewMigration"), revision, reportHash: z.string().regex(/^[a-f0-9]{64}$/u) }),
@@ -96,6 +97,7 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
+    if (data.type === "previewBookSettings") return Response.json(await readBookSettingsPreview(user.id, project, data), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "preparePrintReplacement") {
       if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       return Response.json({ library: await libraryImport(user.id) });
@@ -116,7 +118,10 @@ export async function POST(request: Request, { params }: Context) {
     if (data.type === "memory") return Response.json(await editMemory(user.id, project, data.memory, data.input));
     if (data.type === "story") return Response.json(await editStory(user.id, project, data.memory, data.input) ?? { ok: true });
     if (data.type === "storyBatch") return Response.json(await regenerateNames(user.id, project, data.memories));
-    if (data.type === "book") return Response.json({ job: await editBook(user.id, project, data.input) });
+    if (data.type === "book") {
+      if (data.input.op === "settingsApply" || data.input.op === "settingsUndo") return Response.json(await editBook(user.id, project, data.input), { headers: { "cache-control": "private, no-store" } });
+      return Response.json({ job: await editBook(user.id, project, data.input) });
+    }
     if (data.type === "library") await editLibrary(user.id, project, data.input);
     if (data.type === "analysis") await retryPhoto(user.id, project, data.asset, data.mode);
     return Response.json({ ok: true });

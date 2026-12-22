@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import hashlib
 import io
@@ -11,6 +12,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
 from threading import BoundedSemaphore, Lock
 from typing import Literal
 
@@ -37,6 +39,8 @@ encoder_lock = Lock()
 text_encoding_slot = BoundedSemaphore(1)
 place_lookup_slots = BoundedSemaphore(2)
 place_lookup_pool = ProcessPoolExecutor(max_workers=2)
+staged_preview_slots = asyncio.Semaphore(2)
+maximum_staged_photo_bytes = 100 * 1024 * 1024
 
 
 class PlaceLookup(BaseModel):
@@ -376,3 +380,48 @@ async def avatar(request: Request, preview: bool = False):
             raise HTTPException(413, "Choose a photo under 5 MB")
         data.extend(chunk)
     return await run_in_threadpool(avatar_jpeg, data, preview)
+
+
+def staged_preview_jpeg(source):
+    try:
+        with Image.open(source) as raw:
+            if raw.format not in FORMATS or getattr(raw, "n_frames", 1) != 1 or raw.width * raw.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError()
+            # A decoder-level JPEG reduction avoids expanding a high-resolution
+            # original merely to display a small, temporary upload thumbnail.
+            if raw.format == "JPEG":
+                raw.draft("RGB", (384, 384))
+            elif raw.width * raw.height > 25_000_000:
+                raise ValueError()
+            raw.thumbnail((192, 192), Image.Resampling.LANCZOS)
+            photo = upright_rgb(raw)
+            output = io.BytesIO()
+            photo.save(output, "JPEG", quality=82, optimize=True)
+            return Response(output.getvalue(), media_type="image/jpeg")
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(422, "A preview is unavailable for this photo") from error
+
+
+@app.post("/staged-preview")
+async def staged_preview(request: Request):
+    # The authenticated web service streams a complete staged direct photo.
+    # Never create a permanent derivative or call assessment/model services here.
+    declared_size = request.headers.get("content-length")
+    if declared_size and (not declared_size.isdecimal() or int(declared_size) > maximum_staged_photo_bytes):
+        raise HTTPException(413, "Photo preview is unavailable")
+    try:
+        await asyncio.wait_for(staged_preview_slots.acquire(), timeout=15)
+    except TimeoutError as error:
+        raise HTTPException(503, "Photo previews are busy") from error
+    try:
+        with SpooledTemporaryFile(max_size=1024 * 1024) as source:
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > maximum_staged_photo_bytes:
+                    raise HTTPException(413, "Photo preview is unavailable")
+                source.write(chunk)
+            source.seek(0)
+            return await run_in_threadpool(staged_preview_jpeg, source)
+    finally:
+        staged_preview_slots.release()

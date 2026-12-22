@@ -32,3 +32,8 @@ Deliberately add a temporary overlapping date/header fixture, assert geometry te
 
 ## Required merge policy
 CI runs actual build/test/browser checks in isolated seeded environment. Configure required status and review approval for baseline updates; validate branch rules separately. CI should fail on missing required fixture, missing browser evidence or skipped mandatory checks; a skipped check is not green. A human or authorized reviewer decides design quality; machine gates cover repeatable invariants. If branch protections cannot be configured, document missing enforcement. Do not use Codex review as the sole guard. Report status PASS, BLOCKED or FAIL plus explicit exceptions approved by owner. No “production-ready” claim with outstanding P0/P1 or unverified gate.
+
+
+### Screen comparison verdicts
+
+For every required reference case at each width record separate verdicts for correct matched state, visual fidelity, interaction, accessibility and persisted result. Inspect the compared screenshots and traces. Missing evidence is BLOCKED. Material unexplained visual differences are FAIL even when the route or geometry assertion works. Record actual output dimensions and bytes when print content changes, plus preserved earlier editions. Retain prior baselines and document production adaptations.

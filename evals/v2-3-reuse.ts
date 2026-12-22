@@ -27,8 +27,9 @@ async function main(){
       const page=await context.newPage();page.setDefaultTimeout(90_000);
       await page.goto("/photos");
       const tile=page.locator(`[data-gallery-photo="${asset}"]`).first();
+      await page.getByRole("button",{name:"Select",exact:true}).click();
       await tile.getByRole("button",{name:"Select photo",exact:true}).click();
-      const opener=page.getByRole("button",{name:"Add to book",exact:true});
+      const opener=page.getByRole("button",{name:"Use in book",exact:true});
       const dialog=page.getByRole("dialog",{name:"Use 1 photo",exact:true});
       await opener.click();await dialog.waitFor();
       const bounds=(await dialog.boundingBox())!;
@@ -47,7 +48,7 @@ async function main(){
       await page.getByRole("button",{name:"Undo",exact:true}).click();
       await page.getByText("Added photos removed from the book.",{exact:false}).waitFor();
       assert.equal((await readAccountGallery(owner,book)).photos.length,0);
-      await tile.getByRole("button",{name:"Select photo",exact:true}).click();await opener.click();await destination.click();
+      await page.getByRole("button",{name:"Select",exact:true}).click();await tile.getByRole("button",{name:"Select photo",exact:true}).click();await opener.click();await destination.click();
       await page.getByRole("link",{name:"View book",exact:true}).click();
       const newProof=(await readBook(owner,book))!;
       const interior=bookOccurrences(newProof.scene).byAsset[asset].find(item=>item.role==="interior")!;

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, useDraggable, useSensor, useSensors, type DragStartEvent } from "@dnd-kit/core";
-import { ArrowDownUp, Check, GripVertical, Images, Layers, MapPin, Move, Plus, Search, Sparkles, Star, X } from "lucide-react";
+import { ArrowDownUp, ArrowLeft, BookOpen, Check, GripVertical, Images, Layers, MapPin, Move, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -29,21 +29,24 @@ import { MemoryScrubber } from "./MemoryScrubber";
 import { occurrenceLabel, occurrenceLink, type OccurrenceIndex } from "@7book/book/occurrences";
 import "./memory-timeline.css";
 import "../../photo-search.css";
+import browse from "./MemoryBrowse.module.css";
 
 type Session = { base: Board; source: Source; spot: Spot | null; input: "pointer" | "keyboard" };
 const titleFor = (board: Board, id: string | null) => board.memories.find((memory) => memory.id === id)?.title ?? "Unplaced";
 const sameSpot = (left: Spot | null, right: Spot | null) => JSON.stringify(left) === JSON.stringify(right);
 const distanceFormat = new Intl.NumberFormat("en-AU", { style: "unit", unit: "kilometer", maximumFractionDigits: 1 });
 const searchWords = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+const memoryDateFormat = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const memoryDate = (day: string | null) => day ? memoryDateFormat.format(new Date(day + "T12:00:00Z")) : "Date unknown";
 
-function MemorySearch({ query, change, disabled }: { query: string; change: (value: string) => void; disabled: boolean; }) {
+function MemorySearch({ query, change, disabled, browsing = false }: { query: string; change: (value: string) => void; disabled: boolean; browsing?: boolean; }) {
   const input = useRef<HTMLInputElement>(null);
   return <div className="photo-search photo-search-compact memory-search">
     <div className="photo-search-panel"><div className="photo-search-entry">
       <Search size={17} aria-hidden="true" />
       <div className="photo-search-field">
         <input ref={input} type="text" inputMode="search" aria-label={"Search memories"}
-          placeholder={"Search memories"} autoComplete="off" maxLength={160} disabled={disabled}
+          placeholder={browsing ? "Find a place or date" : "Search memories"} autoComplete="off" maxLength={160} disabled={disabled}
           value={query} onChange={(event) => change(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Escape" && query) { event.stopPropagation(); change(""); } }} />
       </div>
@@ -51,6 +54,40 @@ function MemorySearch({ query, change, disabled }: { query: string; change: (val
         onClick={() => { change(""); input.current?.focus({ preventScroll: true }); }}><X size={18} /></button>}
     </div></div>
   </div>;
+}
+
+function BrowseVisit({ memory, project, collaborator, occurrences, remember }: {
+  memory: BoardMemory; project: string; collaborator?: boolean; occurrences: OccurrenceIndex; remember: (key: string) => void;
+}) {
+  const location = useMemoryPlaces(memory.destinations ?? []);
+  const title = memory.titleManual ? memory.title : location.text || memory.location || memory.captionTitle || (location.hasUnnamed ? "Saved place" : memory.title);
+  const photo = memory.photos.find(item => item.id === memory.hero) ?? memory.photos.find(item => item.position !== null) ?? memory.photos[0];
+  const visit = `/projects/${project}?view=memories&memory=${memory.id}`;
+  const pages = occurrences.byMemory[memory.id] ?? [];
+  const firstPage = pages[0];
+  const finalPage = pages.at(-1);
+  const place = memory.placeId ? `/projects/${project}?view=book&place=${memory.placeId}` : visit;
+  function save(key: string) {
+    remember(`${memory.id}:${key}`);
+    rememberMemoryNavigation(project, memory.id, "detail", document.getElementById("memory-" + memory.id)?.querySelector("img") ?? null);
+  }
+  return <article id={`memory-${memory.id}`} className={browse.visit} data-memory-card={memory.id}>
+    {photo && <Link href={visit} aria-label={`View ${title}, ${memoryDate(memory.day)}`} className={browse.visitImage} data-visit-focus={`${memory.id}:photo`} onNavigate={() => save("photo")}>
+      <img alt="" src={collaborator ? `/api/projects/${project}/shared-photo/${photo.id}` : `/api/photos/${photo.id}/thumbnail`} loading="lazy" />
+    </Link>}
+    <div className={browse.visitText}>
+      <h3><Link className="board-title" data-visit-focus={`${memory.id}:place`} onNavigate={() => save("place")} href={place}><MapPin size={19} /><span ref={location.ref}>{title}</span></Link></h3>
+      {location.fromGoogle && <MapsAttribution />}
+      <small>{memoryDate(memory.day)} · {photoTotal(memory.photos.length)}{!memory.included && " · Left out"}</small>
+    </div>
+    <div className={browse.visitActions}>
+      <Link className={browse.viewLink} href={visit} onNavigate={() => save("memory")} data-visit-focus={`${memory.id}:memory`}>View memory</Link>
+      {firstPage && finalPage ? <Link href={occurrenceLink(project, firstPage)} onNavigate={() => save("page")} data-visit-focus={`${memory.id}:page`} className={browse.pageLink}>
+        <BookOpen size={18} />{firstPage.page === finalPage.page ? occurrenceLabel(firstPage) : `Pages ${firstPage.page}–${finalPage.page}`}
+      </Link> : <small>{memory.included ? "No page yet" : "Left out"}</small>}
+      {memory.placePickConflict && <Link className={browse.viewLink} href={visit} onNavigate={() => save("memory")}>Review saved picks</Link>}
+    </div>
+  </article>;
 }
 
 function BoardTile({ photo, beforePhoto, selected, selecting, incoming, hero, muted, stackSize, source, toggle, open, openStack, onKey }: {
@@ -145,11 +182,11 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
   const selection = [...selected];
   const [selectedMemories, setSelectedMemories] = useState<string[] | null>(null);
   const [byPlace, setByPlace] = useState(false);
+  const [organising, setOrganising] = useState(false);
+  const beforeOrganise = useRef<{ byPlace: boolean; sort: string; query: string; scroll: number } | undefined>(undefined);
+  const [advancedBrowse, setAdvancedBrowse] = useState(false);
   const [orderEditing, setOrderEditing] = useState(false);
-  const [browseSort, setBrowseSort] = useState("book");
-  useEffect(() => {
-    try { setByPlace(sessionStorage.getItem(`7book-memory-view:${project}`) === "place"); } catch {}
-  }, [project]);
+  const [browseSort, setBrowseSort] = useState("oldest");
   const [viewStack, setViewStack] = useState<string[] | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
@@ -160,6 +197,30 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
   const [viewing, setViewing] = useState<string | null>(null);
   const [matches, setMatches] = useState<PhotoMatches | null>(null);
   const [memoryQuery, setMemoryQuery] = useState("");
+  const [proofReturn, setProofReturn] = useState(`/projects/${project}?view=book`);
+  const restoredBrowseFocus = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    try {
+      const previous = sessionStorage.getItem(`7book-proof-tab:${project}`);
+      if (previous?.startsWith(`/projects/${project}?view=book`)) setProofReturn(previous);
+      if (new URLSearchParams(location.search).get("organise") === "1") {
+        setOrganising(true); setByPlace(sessionStorage.getItem(`7book-organise-view:${project}`) === "place"); setBrowseSort("book");
+        beforeOrganise.current = JSON.parse(sessionStorage.getItem(`7book-organise-return:${project}`) ?? "null") ?? undefined;
+        return;
+      }
+      setOrganising(false);
+      const saved = JSON.parse(sessionStorage.getItem(`7book-memory-browse:${project}`) ?? "null");
+      if (saved) {
+        setMemoryQuery(saved.query); setBrowseSort(saved.sort);
+        setByPlace(saved.byPlace);
+        restoredBrowseFocus.current = saved.focus;
+        sessionStorage.removeItem(`7book-memory-browse:${project}`);
+      } else setByPlace(sessionStorage.getItem(`7book-memory-view:${project}`) === "place");
+    } catch {}
+  }, [project]);
+  function rememberBrowse(focus: string) {
+    try { sessionStorage.setItem(`7book-memory-browse:${project}`, JSON.stringify({ query: memoryQuery, sort: browseSort, byPlace, focus })); } catch {}
+  }
   const [notice, setNotice] = useState<{ message: string; change?: string; memory?: string; before?: Board } | null>(null);
   useEffect(() => {
     const key = "7book-placement-undo-" + project;
@@ -189,7 +250,7 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
   const matchingAssets = useMemo(() => matches && new Set(matches.ids), [matches]);
   const visibleMemories = useMemo(() => {
     const textMatches = (value: string) => terms.every((term) => searchWords(value).includes(term));
-    const visible = rendered.memories.filter(memory => textMatches([memory.title, memory.location, memory.captionTitle, ...(memory.destinations ?? []).flatMap(({ name }) => name ?? [])].filter(Boolean).join(" "))
+    const visible = rendered.memories.filter(memory => textMatches([memory.title, memory.location, memory.captionTitle, memory.day, memoryDate(memory.day), ...(memory.destinations ?? []).flatMap(({ name }) => name ?? [])].filter(Boolean).join(" "))
       && (!matchingAssets || memory.photos.some(({ id }) => matchingAssets.has(id))));
     if (!orderEditing && !session && browseSort !== "book") visible.sort((a,b) => browseSort === "name" ? a.title.localeCompare(b.title) : browseSort === "photos" ? b.photos.length - a.photos.length
       : browseSort === "oldest" ? (a.day ?? "9999").localeCompare(b.day ?? "9999") : (b.day ?? "").localeCompare(a.day ?? ""));
@@ -241,6 +302,11 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
     if (destination) setJumpTarget({ anchor: destination, focus: true });
     const frame = requestAnimationFrame(() => {
       if (!destination) window.scrollTo({ top: last, behavior: "instant" });
+      if (restoredBrowseFocus.current) {
+        const link = [...(board.current?.querySelectorAll<HTMLElement>("[data-visit-focus]") ?? [])].find(element => element.dataset.visitFocus === restoredBrowseFocus.current);
+        link?.focus({ preventScroll: true });
+        restoredBrowseFocus.current = undefined;
+      }
       restored = true;
     });
     function save() {
@@ -559,6 +625,34 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
       (movingDays.includes(null) ? " · Missing dates stay in Photos" : "")
     : session?.spot?.kind === "order" ? (session.spot.before ? "Before " + titleFor(data, session.spot.before) : "End of the board")
     : session?.spot?.kind === "strip" ? titleFor(data, session.spot.memory) : "";
+  function changeOrganising() {
+    const url = new URL(location.href);
+    if (organising) {
+      setOrderEditing(false); setSelectedMemories(null); setRangeSelection(emptySelection()); setPlacePhotos(null); setBulkPlace(undefined); setSortPanel(null);
+      setLibrary(null);
+      const prior = beforeOrganise.current;
+      setBrowseSort(prior?.sort ?? "oldest"); setByPlace(prior?.byPlace ?? false);
+      if (prior) setMemoryQuery(prior.query);
+      beforeOrganise.current = undefined;
+      sessionStorage.removeItem(`7book-organise-return:${project}`);
+      sessionStorage.removeItem(`7book-organise-view:${project}`);
+      url.searchParams.delete("organise");
+      requestAnimationFrame(() => { if (prior) window.scrollTo({ top: prior.scroll, behavior: "instant" }); board.current?.querySelector<HTMLElement>(`button.${browse.organise}`)?.focus({ preventScroll: true }); });
+    } else {
+      beforeOrganise.current = { byPlace, sort: browseSort, query: memoryQuery, scroll: window.scrollY };
+      sessionStorage.setItem(`7book-organise-return:${project}`, JSON.stringify(beforeOrganise.current));
+      sessionStorage.removeItem(`7book-organise-view:${project}`);
+      setByPlace(false); setBrowseSort("book");
+      url.searchParams.set("organise", "1");
+    }
+    window.history.replaceState(window.history.state, "", url);
+    setOrganising(!organising);
+  }
+  const modeSwitch = <div className={browse.segmented} aria-label="Browse memories by">
+    <button type="button" aria-pressed={!byPlace} onClick={() => { setByPlace(false); sessionStorage.setItem(`7book-memory-view:${project}`, "day"); }}>By day</button>
+    <button type="button" aria-pressed={byPlace} onClick={() => { setByPlace(true); sessionStorage.setItem(`7book-memory-view:${project}`, "place"); }}>By place</button>
+  </div>;
+  const places = [...Map.groupBy(visibleMemories, (item) => item.placeId ?? item.id)];
   return <DndContext sensors={sensors} autoScroll={false} onDragStart={pickup} onDragCancel={() => finish(false)} onDragEnd={() => finish(true)}>
     <div className={library ? "board-with-library" : undefined}>
       {library && <PhotoGallery initial={library} project={project} reuse  consumed={consumedLibrary} assign={async (ids) => {
@@ -567,7 +661,7 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
         router.refresh();
         return true;
       }} />}
-      <section ref={board} tabIndex={-1} data-board-view="expanded" className={"workspace-section board" + (selection.length ? " is-selecting" : "")+(" memory-board")}
+      <section ref={board} tabIndex={-1} data-board-view={organising ? "expanded" : "browse"} className={"workspace-section board" + (selection.length ? " is-selecting" : "")+(" memory-board") + (!organising ? ` ${browse.board}` : "")}
         aria-label="Memory board" onKeyDown={(event) => {
           if (current.current?.input === "keyboard" && !event.defaultPrevented) { keyboard(current.current.source, event); return; }
           if (event.key !== "Escape") return;
@@ -576,9 +670,33 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
           else if (placePhotos || bulkPlace) { event.stopPropagation(); setPlacePhotos(null); setBulkPlace(undefined); }
           else { setRangeSelection(emptySelection()); setPlacePhotos(null); setSelectedMemories(null); }
         }}>
-        <div className="section-heading"><h2>Memories</h2><div className="photo-actions">
-          {<><button className="quiet" type="button" aria-pressed={!byPlace} onClick={() => { setByPlace(false); sessionStorage.setItem(`7book-memory-view:${project}`, "day"); }}>By day</button>
-            <button className="quiet" type="button" aria-pressed={byPlace} disabled={Boolean(session || placePhotos || orderEditing)} onClick={() => { setByPlace(true); sessionStorage.setItem(`7book-memory-view:${project}`, "place"); }}>By place</button>
+        {!organising ? <>
+          <div className={browse.heading}>
+            <Link className={browse.back} href={proofReturn}><ArrowLeft size={18} />Back</Link>
+            <h2>{byPlace ? `${places.length} ${places.length === 1 ? "place" : "places"}` : `${data.memories.length} ${data.memories.length === 1 ? "memory" : "memories"}`}</h2>
+            {modeSwitch}
+            <button type="button" className={browse.organise} onClick={changeOrganising}>Organise</button>
+          </div>
+          <div className={browse.filters}>
+            <MemorySearch query={memoryQuery} disabled={false} change={setMemoryQuery} browsing />
+            <select aria-label="Sort memories for browsing" value={browseSort} onChange={(event) => setBrowseSort(event.target.value)}>
+              <option value="oldest">Oldest first</option><option value="latest">Latest first</option><option value="book">Book order</option><option value="name">Place A–Z</option><option value="photos">Most photos</option>
+            </select>
+          </div>
+          <div className={browse.secondary}>
+            {data.tray.length > 0 && (collaborator ? <button className="quiet" type="button" onClick={changeOrganising}>{data.tray.length} unplaced {data.tray.length === 1 ? "photo" : "photos"}</button>
+              : <Link href={`/projects/${project}?view=photos&unplaced=1`}>{data.tray.length} unplaced {data.tray.length === 1 ? "photo" : "photos"}</Link>)}
+            <button className="quiet" type="button" aria-expanded={advancedBrowse} onClick={() => { setAdvancedBrowse(!advancedBrowse); if (advancedBrowse) setMatches(null); }}>Photo filters</button>
+          </div>
+          {advancedBrowse && <div className="photo-view-tools">
+            {!!ordered.length && <PhotoSearch project={project} ready shared={collaborator} version={data.revision} visibleCount={matches ? matched.length : undefined} onChange={setMatches} />}
+            {!collaborator && <PhotoMap project={project} assets={visiblePhotoIds} openPhoto={(id, opener) => { opener.focus({ preventScroll: true }); setViewing(id); }} />}
+            <SimilarityView assets={visiblePhotoIds} project={project} openPhoto={(id, opener) => { opener.focus(); setViewing(id); }} />
+          </div>}
+        </> : <><div className="section-heading"><h2>Organise memories</h2><div className="photo-actions">
+          <button className="quiet" type="button" disabled={Boolean(session || placePhotos || busy)} onClick={changeOrganising}>Done</button>
+          {<><button className="quiet" type="button" aria-pressed={!byPlace} onClick={() => { setByPlace(false); sessionStorage.setItem(`7book-organise-view:${project}`, "day"); }}>By day</button>
+            <button className="quiet" type="button" aria-pressed={byPlace} disabled={Boolean(session || placePhotos || orderEditing)} onClick={() => { setByPlace(true); sessionStorage.setItem(`7book-organise-view:${project}`, "place"); }}>By place</button>
             {!byPlace && <><select aria-label="Sort memories for browsing" value={browseSort} disabled={orderEditing} onChange={(event) => setBrowseSort(event.target.value)}>
               <option value="book">Book order</option><option value="oldest">Oldest</option><option value="latest">Latest</option><option value="name">Place A–Z</option><option value="photos">Most photos</option>
             </select><button className="quiet" type="button" aria-pressed={orderEditing} onClick={() => { setOrderEditing(!orderEditing); setSortPanel(null); setBrowseSort("book"); }}>{orderEditing ? "Done ordering" : "Edit order"}</button></>}
@@ -640,7 +758,7 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
           <SimilarityView assets={visiblePhotoIds} project={project} openPhoto={(id, opener) => {
             opener.focus(); setViewing(id);
           }} />
-        </div>
+        </div></>}
         {error && <p role="alert" className="board-feedback">{error}</p>}
         {notice && !session && !placePhotos && <div className="board-toast photo-actions" role="status"><span>{notice.message}</span>
           {notice.change && <button className="quiet" disabled={busy} onClick={() => void mutate({ type: "board",
@@ -653,7 +771,7 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
           <button className="icon-button" aria-label="Dismiss move message" title="Dismiss" onClick={() => setNotice(null)}><X size={17} /></button>
         </div>}
         {filtering && <p role="status">{visibleMemories.length ? `${visibleMemories.length} matching ${visibleMemories.length === 1 ? "memory" : "memories"}` : "No matching memories."}</p>}
-        {visibleTray.length > 0 || !filtering && (activeSource?.kind === "photos" || placePhotos?.kind === "photos") ? <section className="board-tray" data-photo-region="">
+        {organising && (visibleTray.length > 0 || !filtering && (activeSource?.kind === "photos" || placePhotos?.kind === "photos")) ? <section className="board-tray" data-photo-region="">
           <div className="section-heading"><h3>{placePhotos?.kind === "photos" ? <button className="edit-in-place" onClick={() => put({ kind: "strip", memory: null, beforePhoto: null })}>{"Clear place"}</button> : "Unplaced"}</h3><small>{visibleTray.length} photos</small></div>
           {data.tray.length > 0 && <p className="field-help">Open a photo to check its date and place, or select photos to move them together.</p>}
           {strip(visibleTray, null, false)}
@@ -705,7 +823,14 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
           }}>Undo photo places</button>
         </div>}
         {!rendered.memories.length && !rendered.tray.length && !session && <p><Link href={"/projects/" + project + "?view=photos#add-photos"}>Add photos to make a memory</Link></p>}
-        {byPlace ? <div className="board-rows" aria-label="Places in this book">
+        {!organising ? <div data-board-list className={browse.list} aria-label={byPlace ? "Places in this book" : "Visits in this book"}>
+          {byPlace ? places.map(([id, entries]) => <section key={id} className={browse.place}>
+            <header><h3><Link href={`/projects/${project}?view=book&place=${id}`} data-visit-focus={`${id}:all-visits`} onNavigate={() => rememberBrowse(`${id}:all-visits`)}><MapPin size={19} /> {entries[0].location || entries[0].title}</Link></h3>
+              <small>{entries.length} {entries.length === 1 ? "visit" : "visits"} · {photoTotal(entries.reduce((total, memory) => total + memory.photos.length, 0))}</small>
+            </header>
+            {entries.map(memory => <BrowseVisit key={memory.id} project={project} memory={memory} collaborator={collaborator} occurrences={occurrences} remember={rememberBrowse} />)}
+          </section>) : visibleMemories.map(memory => <BrowseVisit key={memory.id} project={project} memory={memory} collaborator={collaborator} occurrences={occurrences} remember={rememberBrowse} />)}
+        </div> : byPlace ? <div className="board-rows" aria-label="Places in this book">
           {[...Map.groupBy(visibleMemories, (item) => item.placeId ?? item.id)].map(([id, entries]) => <article key={id} className="board-memory">
             <div className="section-heading"><h3><Link href={`/projects/${project}?view=book&place=${id}`}>{entries[0].location || entries[0].title}</Link></h3>
               <small>{entries.length} {entries.length === 1 ? "visit" : "visits"} · {entries.reduce((sum, item) => sum + item.photos.length, 0)} photos</small></div>

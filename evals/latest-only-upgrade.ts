@@ -19,8 +19,10 @@ async function historicalRows(project: string) {
   // move them to a protected archive, but must preserve IDs, values and relationships.
   return {
     membership: hash(await rows("SELECT to_jsonb(pa)-'project' AS value FROM project_asset pa WHERE project=$1 ORDER BY asset", [project])),
-    memories: hash(await rows("SELECT to_jsonb(m)-'project' AS value FROM memory m WHERE project=$1 ORDER BY id", [project])),
-    members: hash(await rows("SELECT to_jsonb(ma)-'project' AS value FROM memory_asset ma WHERE project=$1 ORDER BY memory,asset", [project])),
+    // The new columns have their own exact migration assertions below. Compare
+    // every pre-existing field, excluding only the explicitly added attributes.
+    memories: hash(await rows("SELECT to_jsonb(m)-'project'-'pick_limit_override' AS value FROM memory m WHERE project=$1 ORDER BY id", [project])),
+    members: hash(await rows("SELECT to_jsonb(ma)-'project'-'crop_zoom' AS value FROM memory_asset ma WHERE project=$1 ORDER BY memory,asset", [project])),
     choices: hash(await rows("SELECT to_jsonb(s) AS value FROM selection_item s JOIN memory m ON m.id=s.memory WHERE m.project=$1 ORDER BY s.memory,s.asset", [project])),
     stacks: hash(await rows("SELECT to_jsonb(s) AS value FROM stack_override s JOIN memory m ON m.id=s.memory WHERE m.project=$1 ORDER BY s.memory,s.left_asset,s.right_asset", [project])),
     stories: hash(await rows("SELECT to_jsonb(s) AS value FROM memory_story_draft s JOIN memory m ON m.id=s.memory WHERE m.project=$1 ORDER BY s.id", [project])),
@@ -50,14 +52,15 @@ async function invariant() {
 }
 type Baseline = Awaited<ReturnType<typeof baseline>>;
 async function baseline() {
-  const projects = await rows("SELECT id,owner,title,revision,library_import FROM project WHERE pipeline_version=1 ORDER BY id");
+  const projects = await rows("SELECT id,owner,title,revision,library_import,pick_count FROM project WHERE pipeline_version=1 ORDER BY id");
   const books = await Promise.all(projects.map(async project => ({
     ...project,
     archivedFacts: await historicalRows(project.id),
     members: (await rows("SELECT count(*)::int AS n FROM project_asset WHERE project=$1", [project.id]))[0].n,
     memories: (await rows("SELECT count(*)::int AS n FROM memory WHERE project=$1", [project.id]))[0].n,
   })));
-  return { books, invariants: await invariant(), protectedChoices: await rows("SELECT to_jsonb(d) AS value FROM photo_place_decision d WHERE project IS NULL AND mode IN ('manual','clear') ORDER BY id") };
+  const settings = await rows("SELECT id,size,photo_fit,pick_count,map,include_cover,include_closing FROM project WHERE NOT conversion_draft ORDER BY id");
+  return { books, settings, invariants: await invariant(), protectedChoices: await rows("SELECT to_jsonb(d) AS value FROM photo_place_decision d WHERE project IS NULL AND mode IN ('manual','clear') ORDER BY id") };
 }
 
 async function main() {
@@ -74,6 +77,13 @@ async function main() {
   assert.ok(process.argv.includes("--after"));
   const before: Baseline = JSON.parse(await readFile(evidence + "/baseline.json", "utf8"));
   assert.deepEqual(await invariant(), before.invariants, "No original asset, metadata, sharing, completed export, snapshot, frozen PDF or assessment is lost or changed");
+  assert.ok(Array.isArray(before.settings), "Capture the original print settings with the current verifier before migrating");
+  for (const settings of before.settings) {
+    const [current] = await rows("SELECT id,size,photo_fit,pick_count,map,include_cover,include_closing,page_layout,cover_color,captions,paper_style FROM project WHERE id=$1", [settings.id]);
+    assert.deepEqual(current, { ...settings, page_layout: "auto", cover_color: "coral", captions: true, paper_style: "tinted" }, "Every existing book keeps its old print settings and appearance");
+  }
+  assert.equal((await rows("SELECT count(*)::int AS n FROM memory_asset WHERE crop_zoom IS DISTINCT FROM 1"))[0].n, 0, "Pre-existing crop geometry remains at 1×");
+  assert.equal((await rows("SELECT count(*)::int AS n FROM photo_editorial_intent WHERE crop_zoom IS DISTINCT FROM 1"))[0].n, 0, "Pre-existing editorial crop intent remains at 1×");
   const { auditPlaceDayMemories } = await import("@7book/domain/place-day");
   const details = [];
   for (const source of before.books) {
@@ -86,9 +96,11 @@ async function main() {
     assert.equal(history.original_project.id,source.id);
     assert.equal(history.original_project.owner,source.owner);
     assert.equal(history.original_project.title,source.title);
-    const [archive] = await rows("SELECT historical_archive,owner FROM project WHERE id=$1", [history.archived_project]);
-    assert.deepEqual(archive,{historical_archive:true,owner:source.owner});
+    const [archive] = await rows("SELECT historical_archive,owner,page_layout,cover_color,captions,paper_style FROM project WHERE id=$1", [history.archived_project]);
+    assert.deepEqual(archive,{historical_archive:true,owner:source.owner,page_layout:"auto",cover_color:"coral",captions:true,paper_style:"tinted"});
     assert.deepEqual(await historicalRows(history.archived_project), source.archivedFacts, "Old membership, memories, picks, stacks and notes survive intact");
+    assert.equal((await rows(`SELECT count(*)::int AS n FROM memory WHERE project=$1
+      AND pick_limit_override IS DISTINCT FROM CASE WHEN pick_count<$2 THEN pick_count ELSE NULL END`, [history.archived_project,source.pick_count]))[0].n,0,"A smaller historical visit limit is preserved exactly; no other override is invented");
     if (source.memories) assert.ok(history.review_required, "Historical editorial choices require review before changed publication");
     assert.equal((await transaction(tx=>auditPlaceDayMemories(tx,source.id))).length,0,"Current place-day membership must audit cleanly");
     details.push({id:source.id,archive:history.archived_project,review:history.review_required,conflicts:history.report.conflicts.length});

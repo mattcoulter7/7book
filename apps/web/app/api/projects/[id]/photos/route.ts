@@ -9,12 +9,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const user = await requireAccount(request.headers);
     const project = id.safeParse((await params).id);
     if (!project.success) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
-    const after = new URL(request.url).searchParams.get("after");
-    const filter = new URL(request.url).searchParams.get("filter") ?? "all";
-    const intent = id.safeParse(new URL(request.url).searchParams.get("intent"));
+    const query=new URL(request.url).searchParams;
+    const after = query.get("after");
+    const filter = query.get("filter") ?? "all";
+    const intent = id.safeParse(query.get("intent"));
     if (after !== null && !id.safeParse(after).success) throw new BookError("INVALID_PAGE", "This photo page is unavailable.", 400);
     if (!photoFilters.includes(filter as PhotoFilter)) throw new BookError("INVALID_FILTER", "This photo filter is unavailable.");
-    const photos = await readBookPhotos(user.id, project.data, after ?? undefined, filter as PhotoFilter, intent.data);
+    const photos = await readBookPhotos(user.id, project.data, after ?? undefined, filter as PhotoFilter, intent.data, query.get("waiting")==="1");
     if (!photos) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
     return Response.json(photos, { headers });
   } catch (error) {

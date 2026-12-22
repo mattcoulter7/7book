@@ -22,6 +22,99 @@ jobs:
       - run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: '1'
+  refinement-ux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      db:
+        image: pgvector/pgvector:0.8.1-pg16-bookworm
+        env:
+          POSTGRES_DB: seven_stage1_matched
+          POSTGRES_PASSWORD: seven-refinement-fixture
+        ports:
+          - 55452:5432
+        options: --health-cmd "pg_isready -U postgres -d seven_stage1_matched" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:seven-refinement-fixture@127.0.0.1:55452/seven_stage1_matched
+      APP_ORIGIN: http://127.0.0.1:5335
+      IMAGE_SERVICE_URL: http://127.0.0.1:58006
+      BETTER_AUTH_SECRET: seven-refinement-ephemeral-ci-browser-fixture
+      STORAGE_ROOT: ${{ github.workspace }}/.local/refinement-blobs
+      REFINEMENT_EVIDENCE_ROOT: .local/programme-evidence/stage1
+      WAVE31_AXE_SOURCE: .local/wave31-axe/package/axe.min.js
+      STAGE1_COMMIT: ${{ github.sha }}
+      STAGE1_IMAGE_COMMIT: ${{ github.sha }}
+      SEVEN_DEPLOYMENT_MODE: self-hosted
+      PLACE_PUBLIC_LOOKUP: '0'
+      PLACE_SPATIAL_LOOKUP: '0'
+      PLACE_SELECTIVE_VISION: '0'
+      LITELLM_URL: http://127.0.0.1:9
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          mkdir -p "$STORAGE_ROOT" .local/wave31-axe "$REFINEMENT_EVIDENCE_ROOT"
+          npm pack axe-core@4.10.3 --pack-destination .local --silent
+          tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
+          npm run migrate
+          npm run build
+      - name: Actual matched photos, print proof, browsing and receipts
+        run: |
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58006 > .local/refinement-image.log 2>&1 &
+          npm run renderer > .local/refinement-renderer.log 2>&1 &
+          npm run start -- --hostname 127.0.0.1 --port 5335 > .local/refinement-web.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 "$IMAGE_SERVICE_URL/health" > /dev/null
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 "$APP_ORIGIN/" > /dev/null
+          node --import tsx evals/refinement-matched-fixture.ts
+          failed=0
+          for evaluation in refinement-proof refinement-responsive refinement-print; do
+            if ! node --import tsx "evals/$evaluation.ts"; then
+              failed=1
+            fi
+          done
+          if ! REVIEW_OUTPUT=account node evals/refinement-account.mjs; then
+            failed=1
+          fi
+          if node --import tsx evals/refinement-archive.ts; then
+            if ! REVIEW_ONLY=archive REVIEW_OUTPUT=archive node evals/refinement-account.mjs; then
+              failed=1
+            fi
+          else
+            failed=1
+          fi
+          for evaluation in ux-refinement-browse refinement-upload-history v2-3-receipt-history; do
+            if ! node --import tsx "evals/$evaluation.ts"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refinement-ux-evidence
+          include-hidden-files: true
+          path: |
+            .local/programme-evidence/stage1/r1/
+            .local/programme-evidence/stage1/responsive/
+            .local/programme-evidence/stage1/r2/
+            .local/programme-evidence/stage1/account/
+            .local/programme-evidence/stage1/archive/
+            .local/programme-evidence/stage1/browse-release/
+            .local/programme-evidence/stage1/upload-history/
+            .local/v23-ui-evidence/receipt-history/
+            .local/refinement-*.log
+          retention-days: 7
   workspace-ux:
     # Playwright 1.56 uses Ubuntu 24.04 system dependencies.
     runs-on: ubuntu-24.04
@@ -63,45 +156,51 @@ jobs:
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run migrate
       - run: npm run build
-      - run: |
+      - id: workspace_browser
+        run: |
           npm run start -- --hostname 127.0.0.1 > .local/wave31-next.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
-          node --import tsx evals/wave31.ts
-          node --import tsx evals/ux-hardening.ts
-          node --import tsx evals/activity-cancellation.ts
-          node --import tsx evals/upload-batches.ts
-          node --import tsx evals/v050.ts
-          node --import tsx evals/v050-search.ts
-          node --import tsx evals/v060-sharing.ts
-          node --import tsx evals/assessment-provider-switch.ts
+          failed=0
+          # These evaluations seed independent owners and books. Report all
+          # affected journeys even when a preceding assertion fails.
+          for evaluation in wave31 ux-hardening activity-cancellation upload-batches v050 v050-search v060-sharing assessment-provider-switch; do
+            if ! node --import tsx "evals/$evaluation.ts"; then failed=1; fi
+          done
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/book-review-image.log 2>&1 &
           image_pid=$!
           curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
-          node --import tsx evals/book-review-followup.ts
+          if ! node --import tsx evals/book-review-followup.ts; then failed=1; fi
           kill "$image_pid"
-          node --import tsx evals/photobook-formats.ts --renderer
-          node --import tsx evals/photobook-render.ts
-          node --import tsx evals/drive-and-book-spreads.ts
-          node --import tsx evals/geoapify.ts
-          node --import tsx evals/drive-oauth-reuse.ts
-          node --import tsx evals/upload-place-followup.ts --browser
-          SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
-          python evals/pdf-size-limit.py
-          test -s .local/wave31-evidence/chromium.zip
-          test -s .local/wave31-evidence/gallery-viewer-accessibility.json
+          if ! node --import tsx evals/photobook-formats.ts --renderer; then failed=1; fi
+          for evaluation in photobook-render drive-and-book-spreads geoapify drive-oauth-reuse; do
+            if ! node --import tsx "evals/$evaluation.ts"; then failed=1; fi
+          done
+          if ! node --import tsx evals/upload-place-followup.ts --browser; then failed=1; fi
+          if ! SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts; then failed=1; fi
+          if ! python evals/pdf-size-limit.py; then failed=1; fi
+          for evidence in chromium.zip gallery-viewer-accessibility.json; do
+            if ! test -s ".local/wave31-evidence/$evidence"; then
+              echo "::error::Missing workspace browser evidence: $evidence"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Check Google Maps place selection
+        if: ${{ !cancelled() && (steps.workspace_browser.outcome == 'success' || steps.workspace_browser.outcome == 'failure') }}
         env:
           APP_ORIGIN: http://127.0.0.1:3001
           GOOGLE_MAPS_BROWSER_KEY: browser-sdk-fixture
         run: |
           npm run start -- --hostname 127.0.0.1 --port 3001 > .local/v050-google.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3001/ > /dev/null
-          node --import tsx evals/v050-google-maps.ts
+          failed=0
+          if ! node --import tsx evals/v050-google-maps.ts; then failed=1; fi
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/audience-image.log 2>&1 &
           image_pid=$!
           curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
-          node --import tsx evals/audience-map-history.ts --image-service
+          if ! node --import tsx evals/audience-map-history.ts --image-service; then failed=1; fi
           kill "$image_pid"
+          exit "$failed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -211,14 +310,22 @@ jobs:
           )
           mkdir -p "$STORAGE_ROOT"
           cp evals/latest-only-seed-legacy.ts "$previous/evals/latest-only-seed-legacy.ts"
-          (cd "$previous" && exec python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000) > .local/upgrade-original-image.log 2>&1 &
+          # The released image service may fork its spatial lookup pool. Use a
+          # separate listener and owned process group so the next isolated test
+          # never connects to or collides with a released-service child.
+          export IMAGE_SERVICE_URL=http://127.0.0.1:58001
+          (cd "$previous" && exec setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58001) > .local/upgrade-original-image.log 2>&1 &
           original_image_pid=$!
-          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 "$IMAGE_SERVICE_URL/health" > /dev/null
           (cd "$previous" && exec node --import tsx apps/renderer/main.ts) > .local/upgrade-original-renderer.log 2>&1 &
           original_renderer_pid=$!
           (cd "$previous" && node --import tsx evals/latest-only-seed-legacy.ts)
-          kill "$original_renderer_pid" "$original_image_pid"
-          wait "$original_renderer_pid" "$original_image_pid" || true
+          kill "$original_renderer_pid"
+          wait "$original_renderer_pid" || true
+          test "$(ps -o pgid= -p "$original_image_pid" | tr -d " ")" = "$original_image_pid"
+          kill -KILL -- "-$original_image_pid"
+          wait "$original_image_pid" || true
+          export IMAGE_SERVICE_URL=http://127.0.0.1:58000
           rm "$previous/evals/latest-only-seed-legacy.ts"
           node --import tsx evals/latest-only-upgrade.ts --before
           npm run migrate
@@ -241,6 +348,24 @@ jobs:
           unlink "$previous/node_modules"
           git worktree remove "$previous"
       - run: npm run migrate
+      - name: Current print and receipt domain contracts on fresh databases
+        run: |
+          for fixture_db in seven_programme_crop seven_programme_receipt seven_stage1_matched seven_stage1_initial_ready; do
+            createdb --maintenance-db="${DATABASE_URL%/*}/postgres" "$fixture_db"
+            (
+              export DATABASE_URL="${DATABASE_URL%/*}/$fixture_db"
+              npm run migrate
+              case "$fixture_db" in
+                seven_programme_crop)
+                  node --import tsx evals/book-crop.ts
+                  node --import tsx evals/book-settings.ts
+                  ;;
+                seven_programme_receipt) node --import tsx evals/upload-receipt-scope.ts ;;
+                seven_stage1_matched) node --import tsx evals/place-directory.ts ;;
+                seven_stage1_initial_ready) node --import tsx evals/initial-book-readiness.ts ;;
+              esac
+            )
+          done
       - run: node --import tsx evals/v2-batch.ts
       - run: node --import tsx evals/v2-conversion.ts
       - run: node --import tsx evals/latest-print-replacement.ts
@@ -279,44 +404,58 @@ jobs:
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:5300/ > /dev/null
           node --import tsx evals/v2-batch.ts --render
           node --import tsx evals/v2-conversion.ts --render
+          python evals/staged-preview-image.py
+          node --import tsx evals/staged-upload-preview.ts
+          node --import tsx evals/approved-transfer-read-model.ts
           node --import tsx apps/worker/main.ts > .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-ingest.ts
           node --import tsx evals/v2-ingest.ts --zip
           node --import tsx evals/v2-2-ingestion.ts
+          node --import tsx evals/refinement-two-upload-report.ts
           node --import tsx evals/v2-2-downloads.ts
+          late_failed=0
+          # The matched intake creates its own owner. Preserve its failure while
+          # continuing the independent board and context regression journeys.
+          if ! node --import tsx evals/refinement-intake.ts; then late_failed=1; fi
           # The interaction matrix uses a stable board revision; the worker
           # convergence and stale-commit cases run in the ingestion/resolver tests.
           kill "$worker_pid"
           wait "$worker_pid" || true
-          node --import tsx evals/v2-browser.ts
-          node --import tsx evals/v2-2-navigation.ts
-          node --import tsx evals/v2-2-editing.ts
-          node --import tsx evals/v2-2-panorama.ts
-          node --import tsx evals/v2-2-account.ts
+          for evaluation in v2-browser v2-2-navigation photo-omission v2-2-editing v2-2-panorama v2-2-account; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-browser-actions.ts
           kill "$worker_pid"
           wait "$worker_pid" || true
           node --import tsx evals/v2-vision.ts
-          node --import tsx evals/v2-browser-scale.ts
-          node --import tsx evals/v2-2-selection-days.ts
-          test -s .local/v2-browser-evidence/active-cross-day-drag.png
-          test -s .local/v2-browser-evidence/cross-day-drag.zip
+          for evaluation in v2-browser-scale v2-2-selection-days; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
+          for evidence in active-cross-day-drag.png cross-day-drag.zip; do
+            if ! test -s ".local/v2-browser-evidence/$evidence"; then
+              echo "::error::Missing board browser evidence: $evidence"
+              late_failed=1
+            fi
+          done
           export PLACE_SPATIAL_LOOKUP=1
           export LITELLM_URL=http://127.0.0.1:9 LITELLM_KEY=
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-1-ingest.ts
-          node --import tsx evals/v2-1-browser.ts
+          if ! node --import tsx evals/v2-1-browser.ts; then late_failed=1; fi
           # Complete new-book context membership with the worker still running.
           node --import tsx evals/v2-2-export-recovery.ts --prepare
           kill "$worker_pid"
           wait "$worker_pid" || true
-          test -s .local/v21-browser-evidence/results.json
-          test -s .local/v21-browser-evidence/upload-in-flight.png
-          test -s .local/v21-browser-evidence/removal-confirm.png
+          for evidence in results.json upload-in-flight.png removal-confirm.png; do
+            if ! test -s ".local/v21-browser-evidence/$evidence"; then
+              echo "::error::Missing context browser evidence: $evidence"
+              late_failed=1
+            fi
+          done
           # Stop the isolated image service and its forked DuckDB lookup pool.
           test "$(ps -o pgid= -p "$image_pid" | tr -d " ")" = "$image_pid"
           kill -KILL -- "-$image_pid"
@@ -324,18 +463,119 @@ jobs:
           node --import tsx evals/v2-2-export-recovery.ts --fail
           setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 --timeout-graceful-shutdown 10 >> .local/v2-image.log 2>&1 &
           curl --fail --max-time 10 --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 60 http://127.0.0.1:58000/health > /dev/null
-          node --import tsx evals/v2-2-export-recovery.ts --retry
+          if ! node --import tsx evals/v2-2-export-recovery.ts --retry; then late_failed=1; fi
           # Exercise current shared components on the same seeded fixture accounts.
-          node --import tsx evals/v2-3-shell.ts
-          node --import tsx evals/v2-3-surfaces.ts
-          node --import tsx evals/v2-3-gallery-layout.ts
-          node --import tsx evals/v2-3-edit-comparison.ts
-          node --import tsx evals/v2-3-receipt-history.ts
-          createdb --maintenance-db="$DATABASE_URL" seven_v23_e2e
-          export DATABASE_URL="${DATABASE_URL%/*}/seven_v23_e2e"
-          export APP_ORIGIN=http://127.0.0.1:5303 KAFKA_GROUP_ID=seven-v23-ci
+          for evaluation in v2-3-shell v2-3-surfaces v2-3-gallery-layout v2-3-edit-comparison v2-3-receipt-history; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
+          exit "$late_failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: place-day-evidence
+          include-hidden-files: true
+          path: |
+            .local/latest-only-upgrade/
+            .local/latest-only-assessment-fixture.json
+            .local/latest-only-settings-*.json
+            .local/latest-only-workspace/
+            .local/upgrade-original-*.log
+            .local/latest-workspace-web.log
+            .local/v2-browser-evidence/
+            .local/v21-browser-evidence/
+            .local/v22-navigation-evidence/
+            .local/v22-edit-evidence/
+            .local/v22-panorama-evidence/panorama-crop.png
+            .local/v22-account-evidence/
+            .local/v22-day-selection-evidence/
+            .local/v23-ui-evidence/
+            .local/v22-ingestion-evidence/*.png
+            .local/v22-ingestion-evidence/initial.pdf
+            .local/v22-ingestion-evidence/recovered.pdf
+            .local/v22-ingestion-evidence/recovery.json
+            .local/v22-ingestion-evidence/export-recovery-results.json
+            .local/v22-ingestion-evidence/export-recovery-trace.zip
+            .local/v22-ingestion-evidence/intake/
+            .local/v22-ingestion-evidence/two-upload-report/
+            .local/v22-ingestion-evidence/downloads/results.json
+            .local/programme-evidence/stage1/matched-intake/1440/
+            .local/programme-evidence/stage1/matched-intake/390/
+            .local/programme-evidence/stage1/matched-intake/result.json
+            .local/programme-evidence/stage1/matched-intake/real-nine-photo-handoff.zip
+            .local/programme-evidence/stage1/matched-intake/returned-proof.zip
+            .local/programme-evidence/stage1/matched-intake/downloads/
+            .local/v2-spatial-evidence/
+            .local/v2-isolated-blobs/exports/
+            .local/v2-*.log
+          retention-days: 7
+  context-ux:
+    # Independent fresh account/worker fixture, with no dependency on the book
+    # interaction matrix. Both jobs must pass before release.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      db:
+        image: pgvector/pgvector:0.8.1-pg16-bookworm
+        env:
+          POSTGRES_DB: seven_v23_e2e
+          POSTGRES_PASSWORD: seven-context-fixture
+        ports:
+          - 55439:5432
+        options: --health-cmd "pg_isready -U postgres -d seven_v23_e2e" --health-interval 5s --health-timeout 5s --health-retries 12
+      kafka:
+        image: apache/kafka:4.1.1
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:59092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+        ports:
+          - 59092:9092
+    env:
+      DATABASE_URL: postgresql://postgres:seven-context-fixture@127.0.0.1:55439/seven_v23_e2e
+      KAFKA_BROKERS: 127.0.0.1:59092
+      KAFKA_GROUP_ID: seven-context-ci
+      APP_ORIGIN: http://127.0.0.1:5303
+      BETTER_AUTH_SECRET: seven-context-ephemeral-ci-fixture-secret
+      STORAGE_ROOT: ${{ github.workspace }}/.local/v2-isolated-blobs
+      IMAGE_SERVICE_URL: http://127.0.0.1:58000
+      SEVEN_DEPLOYMENT_MODE: self-hosted
+      PLACE_PUBLIC_LOOKUP: '0'
+      PLACE_SPATIAL_LOOKUP: '1'
+      PLACE_INDEX_DIRECTORY: ${{ github.workspace }}/.local/v21-index
+      LITELLM_URL: http://127.0.0.1:9
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl postgresql-client
+      - run: python -m pip install pillow==12.2.0 pillow-heif==1.3.0 pikepdf==10.0.2 pypdfium2==5.1.0 fastapi==0.121.3 uvicorn==0.38.0 numpy==2.3.5 duckdb==1.4.3
+      - run: python -c "import duckdb; duckdb.connect().execute('INSTALL spatial')"
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          mkdir -p .local/wave31-axe "$STORAGE_ROOT"
+          npm pack axe-core@4.10.3 --pack-destination .local --silent
+          tar -xf .local/axe-core-4.10.3.tgz -C .local/wave31-axe
+          python -m evals.v2-1-assets .local/v21-index
           npm run migrate
-          node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5303 >> .local/v23-web.log 2>&1 &
+          npm run build
+      - name: Actual standalone and mixed context, book export, worker recovery and rollback
+        run: |
+          python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000 > .local/v23-image.log 2>&1 &
+          curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          node node_modules/next/dist/bin/next start apps/web --hostname 127.0.0.1 --port 5303 > .local/v23-web.log 2>&1 &
           v23_web=$!
           node --import tsx apps/worker/main.ts > .local/v23-worker.log 2>&1 &
           v23_worker=$!
@@ -364,30 +604,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: place-day-evidence
+          name: context-ux-evidence
           include-hidden-files: true
           path: |
-            .local/latest-only-upgrade/
-            .local/latest-only-assessment-fixture.json
-            .local/latest-only-settings-*.json
-            .local/latest-only-workspace/
-            .local/upgrade-original-*.log
-            .local/latest-workspace-web.log
-            .local/v2-browser-evidence/
-            .local/v21-browser-evidence/
-            .local/v22-navigation-evidence/
-            .local/v22-edit-evidence/
-            .local/v22-panorama-evidence/panorama-crop.png
-            .local/v22-account-evidence/
-            .local/v22-day-selection-evidence/
             .local/v23-ui-evidence/
             .local/v23-ingestion-evidence/
             .local/v23-mixed-evidence/
             .local/v23-photo-only-parity/*.png
             .local/v23-photo-only-parity/*.pdf
-            .local/v22-ingestion-evidence/*.png
-            .local/v22-ingestion-evidence/downloads/results.json
-            .local/v2-spatial-evidence/
             .local/v2-isolated-blobs/exports/
-            .local/v2-*.log
+            .local/v23-*.log
           retention-days: 7
