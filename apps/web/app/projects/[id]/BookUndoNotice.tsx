@@ -5,6 +5,7 @@ import {useRouter} from "next/navigation";
 import {publishBookRevision,workspaceRequest} from "./workspace-client";
 import {occurrenceLink,type Occurrence} from "@7book/book/occurrences";
 import {revealProofReceipt,safeProofReturn,withProofReturn} from "./book-navigation";
+import {useBookCommitFocus} from "./use-book-commit-focus";
 
 type Receipt={change:string;revision:number;selected?:Occurrence};
 const storage=(project:string,actor:string)=>"7book-settings-undo:"+actor+":"+project;
@@ -24,6 +25,8 @@ export function BookUndoNotice({project,actor,revision,proof=false}:{project:str
   const [issue,setIssue]=useState("");
   const [busy,setBusy]=useState(false);
   const [pendingRevision,setPendingRevision]=useState(0);
+  const committedFocus=useBookCommitFocus(revision,proof&&pendingRevision<=revision,()=>
+    document.querySelector<HTMLElement>("#book-pages [data-frame-asset][aria-pressed=true]:not(:disabled)")??document.getElementById("book-settings"));
   const pending=useRef(false);
   const notice=useRef<HTMLDivElement>(null);
   const revealed=useRef<string|undefined>(undefined);
@@ -48,6 +51,7 @@ export function BookUndoNotice({project,actor,revision,proof=false}:{project:str
     try{
       const result=await workspaceRequest(project,{type:"book",input:{op:"settingsUndo",revision,change:receipt.change}});
       const nextRevision=Number(result.revision);
+      if(proof)committedFocus.current=nextRevision;
       setPendingRevision(nextRevision);
       publishBookRevision({project,actor,revision:nextRevision});
       if(proof&&receipt.selected)window.history.replaceState(history.state?.proofProject===project?{proofProject:project}:null,"",withProofReturn(occurrenceLink(project,receipt.selected,new URLSearchParams(location.search).get("zoom")==="1"),safeProofReturn(new URLSearchParams(location.search).get("return"))));

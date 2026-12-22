@@ -274,7 +274,11 @@ async function run() {
   const placements=await effectivePhotoPlacement(pool,owner,project,assets.map(asset=>asset.id));
   assert.equal(placements.length,9);
   for(const placement of placements){const index=assets.findIndex(asset=>asset.id===placement.asset);assert.ok(index>=0);assert.equal(placement.mode,"automatic");assert.equal(placement.label,photos[index].place);assert.equal(placement.local_day,photos[index].day);}
+  await until(async()=> (await pool.query<{ready:boolean}>(`SELECT NOT editorial_pending AND book_composition IS NOT NULL AS ready
+    FROM project WHERE id=$1 AND owner=$2`,[project,owner])).rows[0]?.ready,Boolean,
+    "The actual background editor must publish Recommended while the browser is closed");
   const proof = (await readBook(owner,project))!;
+  assert.equal(proof.book.length_mode,"recommended");
   assert.equal(proof.manual,false);
   for (const visit of board.memories) assert.ok(bookOccurrences(proof.scene).byMemory[visit.id]?.some(item=>item.role==="interior"), `${visit.location} must appear in actual interior frames`);
   const usage = (await pool.query<{ n: number; cost: number }>("SELECT count(*)::int AS n,coalesce(sum(estimated_cost),0)::float8 AS cost FROM photo_assessment_usage WHERE owner=$1", [owner])).rows[0];
@@ -381,6 +385,7 @@ async function run() {
     const waitingProject=new URL(page.url()).pathname.split("/").at(-1)!;
     assert.equal((await pool.query("SELECT project FROM book_import_intent WHERE owner=$1 AND request_key=$2",[owner,waiting.request])).rows[0].project,waitingProject);
     const waitingProof=(await readBook(owner,waitingProject))!;assert.equal(waitingProof.blocked,false);assert.equal(waitingProof.manual,false);
+    assert.equal(waitingProof.book.length_mode,"recommended");assert.ok((await pool.query("SELECT 1 FROM project WHERE id=$1 AND NOT editorial_pending AND book_composition IS NOT NULL",[waitingProject])).rowCount);
     assert.equal(waitingProof.scene.pages.filter(item=>item.memory&&item.frames.length).map(item=>item.memory).filter((id,index,all)=>all.indexOf(id)===index).length,4);
     await capturePair(page,"05-waiting-forward");
 

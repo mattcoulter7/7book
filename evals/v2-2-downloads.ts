@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 import { pool } from "@7book/db";
 import { bookFormats, type BookSize } from "@7book/book/formats";
 import { bookOccurrences } from "@7book/book/occurrences";
-import { editBook, readBook } from "@7book/domain/books";
+import { bookSettingsSchema, editBook, readBook, readBookSettingsPreview } from "@7book/domain/books";
 import { authenticate, origin } from "./wave31-fixture";
 
 const base = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
@@ -79,7 +79,12 @@ async function main() {
     const results = [];
     for (const size of Object.keys(bookFormats) as BookSize[]) {
       let book = (await readBook(owner, project))!;
-      if (book.book.size !== size) await editBook(owner, project, { op: "size", revision: book.book.revision, size });
+      if (book.book.size !== size) {
+        const settings=bookSettingsSchema.parse({...book.book,size});
+        const preview=await readBookSettingsPreview(owner,project,{revision:book.book.revision,settings});
+        assert.equal(preview.blocked,false,preview.issues.join(" "));
+        await editBook(owner,project,{op:"settingsApply",revision:book.book.revision,request:randomUUID(),settings,proposalHash:preview.proposalHash});
+      }
       book = (await readBook(owner, project))!;
       assert.equal(book.book.size, size);
       assert.deepEqual(Object.keys(bookOccurrences(book.scene).byMemory).sort(), visits);

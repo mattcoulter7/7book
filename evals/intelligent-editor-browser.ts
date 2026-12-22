@@ -77,14 +77,14 @@ async function main(){
           });
           await page.screenshot({path:`${dir}/${name}.png`});
           const geometry=await page.evaluate(()=>{
-            const boxes=Object.fromEntries(Object.entries({dialog:"dialog.settings-task[open]",preview:".size-preview-card",footer:".settings-apply"}).map(([key,selector])=>{
+            const boxes=Object.fromEntries(Object.entries({dialog:"dialog.settings-task[open]",preview:".size-preview-card",fields:".settings-fields",choices:".settings-choices",footer:".settings-apply"}).map(([key,selector])=>{
               const node=document.querySelector(selector);if(!node)return [key,null];const r=node.getBoundingClientRect();return[key,{x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}];
             }));
             const footer=document.querySelector("dialog.settings-task[open] .settings-apply"),buttons=footer?[...footer.querySelectorAll("button")].map(button=>{const r=button.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return{x:r.x,y:r.y,right:r.right,bottom:r.bottom,height:r.height,hit:!!hit&&button.contains(hit)};}):[];
-            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,footer:boxes.footer,buttons,focus:document.activeElement?.getAttribute("aria-label")??document.activeElement?.tagName};
+            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,fields:boxes.fields,choices:boxes.choices,footer:boxes.footer,buttons,focus:document.activeElement?.id||document.activeElement?.getAttribute("aria-label")||document.activeElement?.tagName};
           });
           assert.equal(geometry.overflow,0,JSON.stringify(geometry));
-          if(geometry.dialog){assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=width+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=height+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=width&&button.y>=0&&button.bottom<=height&&button.height>=44),JSON.stringify(geometry));}
+          if(geometry.dialog){assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=width+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=height+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=width&&button.y>=0&&button.bottom<=height&&button.height>=44),JSON.stringify(geometry));const {preview,fields,choices}=geometry;if(width>=761&&preview&&preview.height>0){assert.ok(fields&&choices);assert.ok(preview.y>=fields.y-1&&preview.bottom<=fields.bottom+1&&choices.y>=preview.bottom,JSON.stringify(geometry));}}
           await writeFile(`${dir}/${name}-geometry.json`,JSON.stringify(geometry,null,2));
           if(scan)await checkScreenAccessibility(page,`${dir}/${name}-axe.json`);
         }
@@ -181,10 +181,10 @@ async function main(){
         await dialog.waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.id==="book-settings");assert.equal((await read()).book.revision,before.book.revision);assert.deepEqual(pages(await read()),pages(before));await frame.waitFor();
         if(full){
           await open();await mode.selectOption("custom");await ready();await stage("5");await ready();
-          const response=page.waitForResponse(res=>isAction(res.request(),"settingsApply"));if(touch)await apply.tap();else await apply.click();assert.equal((await response).status(),200);await dialog.waitFor({state:"hidden"});await page.getByRole("button",{name:"Undo book settings"}).waitFor();await frame.waitFor();
-          const committed=await read();assert.equal(committed.book.revision,before.book.revision+1);assert.equal(committed.scene.pages.length,6);assert.deepEqual(coverage(committed),coverage(before));assert.deepEqual([...printed(committed)].sort(),[...printed(before)].sort());assert.equal(requests.filter((request:any)=>request.input?.op==="settingsApply").length,1);await capture("06-applied");
+          const response=page.waitForResponse(res=>isAction(res.request(),"settingsApply"));if(touch)await apply.tap();else await apply.click();assert.equal((await response).status(),200);await dialog.waitFor({state:"hidden"});await page.getByRole("button",{name:"Undo book settings"}).waitFor();await frame.waitFor();await page.waitForFunction(()=>document.activeElement?.id==="book-settings");
+          const committed=await read();assert.equal(committed.book.revision,before.book.revision+1);assert.equal(committed.scene.pages.length,6);assert.deepEqual(coverage(committed),coverage(before));assert.deepEqual([...printed(committed)].sort(),[...printed(before)].sort());assert.equal(requests.filter((request:any)=>request.input?.op==="settingsApply").length,1);const committedOccurrence=bookOccurrences(committed.scene).byAsset[asset].find(item=>item.role==="interior")!;assert.equal(await frame.getAttribute("data-frame-page"),String(committedOccurrence.page));await capture("06-applied");
           await page.reload();await frame.waitFor();await page.getByRole("button",{name:"Undo book settings"}).waitFor();await download("six-page-download",6);
-          const undo=page.waitForResponse(res=>isAction(res.request(),"settingsUndo"));await page.getByRole("button",{name:"Undo book settings"}).click();assert.equal((await undo).status(),200);await page.getByRole("button",{name:"Undo book settings"}).waitFor({state:"hidden"});await frame.waitFor();assert.deepEqual(pages(await read()),pages(before));await capture("07-undo");
+          const undo=page.waitForResponse(res=>isAction(res.request(),"settingsUndo"));await page.getByRole("button",{name:"Undo book settings"}).click();assert.equal((await undo).status(),200);await page.getByRole("button",{name:"Undo book settings"}).waitFor({state:"hidden"});await frame.waitFor();await page.waitForFunction(expected=>document.activeElement?.getAttribute("data-frame-asset")===expected,asset);assert.equal(await frame.getAttribute("data-frame-page"),String(target.page));assert.deepEqual(pages(await read()),pages(before));await capture("07-undo");
           if(width===1440){
             // Real authorised outtake in the same visit, absent from print.
             // A missing occurrence must never highlight its replacement frame.
@@ -195,7 +195,8 @@ async function main(){
             await page.getByText("This photo is no longer on a page in this book.",{exact:true}).waitFor();assert.equal(await page.locator("[data-frame-asset][aria-pressed=true]").count(),0);
             await capture("08-outtake-recovery");
             const view=page.getByRole("button",{name:"View photo",exact:true});await view.click();
-            const lightbox=page.getByRole("dialog",{name:"Photo in book"});await lightbox.waitFor();await lightbox.locator(`img[src="/api/photos/${outtake}/full"]`).waitFor();await capture("08-outtake-photo");
+            await page.waitForURL(url=>url.searchParams.get("inspectAsset")===outtake&&url.searchParams.get("photo")===outtake&&url.searchParams.get("inspect")==="1");
+            const lightbox=page.getByRole("dialog",{name:"Photo viewer",exact:true});await lightbox.waitFor();await lightbox.locator(`img[src="/api/photos/${outtake}/full"]`).waitFor();await lightbox.getByText("Not on a page",{exact:true}).waitFor();await capture("08-outtake-photo");
             await lightbox.getByRole("button",{name:"Close photo"}).click();await lightbox.waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.textContent?.trim()==="View photo");
             assert.equal(await page.locator("[data-frame-asset][aria-pressed=true]").count(),0);
             await page.goto(occurrenceLink(project,bookOccurrences(current.scene).byAsset[asset].find(item=>item.role==="interior")!),{waitUntil:"domcontentloaded"});await frame.waitFor();

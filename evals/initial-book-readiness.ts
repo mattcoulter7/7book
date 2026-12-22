@@ -10,7 +10,7 @@ import { libraryImport } from "@7book/domain/account-gallery";
 import { refreshAutomaticPicks } from "@7book/domain/memories";
 import { canonicalPlace, changePhotoPlacement } from "@7book/domain/photo-placement";
 import { detachBookPhotos } from "@7book/domain/photo-removal";
-import { reconcileBookImportIntents, registerBookIntent } from "@7book/domain/projects";
+import { createBookFromPhotos, reconcileBookImportIntents, registerBookIntent } from "@7book/domain/projects";
 import { runPlaceResolution } from "@7book/domain/resolve-places";
 import { schedulePlaceEvidence } from "@7book/domain/place-work";
 import { hosted } from "@7book/domain/credits";
@@ -89,7 +89,7 @@ async function run() {
   const count = async () => (await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM project_asset WHERE project=$1 AND included", [project])).rows[0].count;
   assert.equal(await count(), 4, "The linked draft missed the last recognized original in the concurrent transaction");
 
-  async function settle() {
+  async function settle(target=project) {
     for (let attempt = 0; attempt < 50; attempt++) {
       const { rows: [task] } = await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=gen_random_uuid(),lease_until=now()+interval '2 minutes'
         WHERE id=(SELECT id FROM processing_task WHERE owner=$1 AND kind='resolve_places' AND state='pending' ORDER BY id LIMIT 1) RETURNING *`, [owner]);
@@ -97,7 +97,7 @@ async function run() {
       await runPlaceResolution(task, new AbortController().signal, { providers: [] });
       if (attempt === 49) throw new Error("The real place-resolution windows did not settle");
     }
-    await refreshAutomaticPicks(project);
+    await refreshAutomaticPicks(target);
   }
   await settle();
   const partial = (await readBook(owner, project))!;
@@ -138,6 +138,19 @@ async function run() {
   assert.equal(await count(), 4);
   assert.equal((await pool.query("SELECT included FROM project_asset WHERE project=$1 AND asset=$2", [project, assets[0]])).rows[0].included, false);
   assert.equal(await readInitialBookReady(owner, project, intent, [batch]), true, "Deliberate exclusion is a settled choice");
+  const fallbackProject=await createBookFromPhotos(owner,assets,randomUUID());
+  await settle(fallbackProject);
+  await queueInitialBookCompositions();
+  const {rows:[held]}=await pool.query<IngestionTask>(`UPDATE processing_task SET state='running',lease_token=gen_random_uuid(),lease_until=now()+interval '2 minutes'
+    WHERE kind='compose_book' AND input_key=$1 AND state='pending' RETURNING *`,[fallbackProject]);
+  assert.ok(held,"A complete new fallback has an eligible initial task.");
+  const inspected=(await readBook(owner,fallbackProject))!;
+  assert.equal(inspected.blocked,false);
+  assert.equal(inspected.book.editorial_pending,false,"An explicitly inspected complete fallback fences the late initial plan.");
+  await runBookComposition(held,new AbortController().signal);
+  const unchanged=(await readBook(owner,fallbackProject))!;
+  assert.equal(unchanged.book.revision,inspected.book.revision);
+  assert.deepEqual(unchanged.scene.pages,inspected.scene.pages);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM photo_assessment_usage WHERE owner=$1", [owner])).rows[0].n, 0);
   console.log("Concurrent recognized upload and draft link: absent asset blocks forwarding, durable reconciliation repairs all four place-days, explicit clear/removal and no repeated assessment preserved.");
 }

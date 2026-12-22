@@ -495,7 +495,7 @@ export async function readBook(owner: string, project: string, coverOnly = false
     }
     await touchBook(tx, project);
   });
-  const result = await transaction(async (tx) => {
+  const read = () => transaction(async (tx) => {
     await tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const data = await loadBook(tx, owner, project, editor ? "edit" : null, !coverOnly);
     if (!data) return null;
@@ -514,6 +514,28 @@ export async function readBook(owner: string, project: string, coverOnly = false
       WHERE e.project=$1 AND e.owner=$2 AND e.expires_at>now() ORDER BY e.created_at DESC LIMIT 15`, [project, owner]);
     return { ...data, ...preflight, pdfEstimate: estimateBookPdf(preflight.scene), exports, audienceOptions: await bookAudienceOptions(tx, owner, project) };
   });
+  let result = await read();
+  // The automatic ready-entry check waits for the initial plan. An owner
+  // may explicitly open a valid fallback earlier. Once that complete proof
+  // is being returned, fence late automatic publication without changing its
+  // revision, or reload if the worker already published a newer proof.
+  if (!editor && !coverOnly) for (let attempt=0; attempt<2; attempt++) {
+    if (!result || result.blocked || !result.book.editorial_pending || result.book.book_composition) break;
+    const revision=result.book.revision;
+    const settled=await transaction(async tx=>{
+      const updated=await tx.query(`UPDATE project p SET editorial_pending=false
+        WHERE p.id=$5 AND p.owner=$6 AND p.revision=$7 AND p.editorial_pending AND p.book_composition IS NULL
+          AND p.archived_at IS NULL AND NOT p.historical_archive AND NOT p.library_import
+          ${compositionInputsReady}`, [...compositionReadinessValues,project,owner,revision]);
+      if(updated.rowCount)return "settled";
+      const {rows:[latest]}=await tx.query<{revision:number;editorial_pending:boolean}>(
+        "SELECT revision,editorial_pending FROM project WHERE id=$1 AND owner=$2",[project,owner]);
+      return !latest || latest.revision!==revision || !latest.editorial_pending ? "changed" : "waiting";
+    });
+    if(settled==="settled"){result.book.editorial_pending=false;break;}
+    if(settled==="waiting")break;
+    result=await read();
+  }
   if (!result) return null;
   const { book_composition: _composition, ...book } = result.book;
   const stories = result.stories.map(({ recipe: _recipe, ...story }) => story);
@@ -826,14 +848,9 @@ export async function editBook(owner: string, project: string, data: BookEdit) {
   });
 }
 
-/** A new draft waits for coherent ingestion and placement. A single ordinary
- * outbox task competes fairly with other owners. Existing books are untouched. */
-export async function queueInitialBookCompositions() {
-  await pool.query(`INSERT INTO processing_task(kind,input_key,payload,owner,max_attempts,available_at)
-    SELECT 'compose_book',p.id::text,jsonb_build_object('project',p.id,'revision',p.revision),p.owner,3,now()
-    FROM project p JOIN app_profile a ON a.id=p.owner AND a.enabled
-    WHERE p.editorial_pending AND p.length_mode<>'current' AND p.archived_at IS NULL
-      AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft
+// The project-scoped readiness boundary for automatic composition and an
+// explicitly inspected fallback. Parameters 1-4 are the compatible inputs.
+const compositionInputsReady = `
       AND EXISTS (SELECT 1 FROM memory m WHERE m.project=p.id AND m.included AND m.selection_accepted)
       AND NOT EXISTS (SELECT 1 FROM memory m WHERE m.project=p.id AND m.included AND (m.refresh_picks_at IS NOT NULL OR NOT m.selection_accepted))
       AND NOT EXISTS (SELECT 1 FROM project_asset pa JOIN asset photo ON photo.id=pa.asset AND photo.owner=pa.owner
@@ -856,11 +873,22 @@ export async function queueInitialBookCompositions() {
           OR NOT EXISTS(SELECT 1 FROM project_source_batch link WHERE link.project=p.id AND link.batch=b.id)))
       AND NOT EXISTS (SELECT 1 FROM project_source_batch s JOIN imported_photo_name n ON n.batch=s.batch JOIN asset photo ON photo.id=n.asset AND photo.owner=p.owner
         WHERE s.project=p.id AND photo.deleted_at IS NULL AND photo.processing_canceled_at IS NULL AND NOT EXISTS(
-          SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.asset=n.asset AND pa.owner=p.owner))
+          SELECT 1 FROM project_asset pa WHERE pa.project=p.id AND pa.asset=n.asset AND pa.owner=p.owner))`;
+const compositionReadinessValues = [rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion] as const;
+
+/** A new draft waits for coherent ingestion and placement. A single ordinary
+ * outbox task competes fairly with other owners. Existing books are untouched. */
+export async function queueInitialBookCompositions() {
+  await pool.query(`INSERT INTO processing_task(kind,input_key,payload,owner,max_attempts,available_at)
+    SELECT 'compose_book',p.id::text,jsonb_build_object('project',p.id,'revision',p.revision),p.owner,3,now()
+    FROM project p JOIN app_profile a ON a.id=p.owner AND a.enabled
+    WHERE p.editorial_pending AND p.length_mode<>'current' AND p.archived_at IS NULL
+      AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft
+      ${compositionInputsReady}
       AND NOT EXISTS (SELECT 1 FROM processing_task t WHERE t.kind='compose_book' AND t.input_key=p.id::text AND t.state IN ('pending','running'))
     ORDER BY p.updated_at,p.id LIMIT 12 ON CONFLICT(kind,input_key) DO UPDATE SET state='pending',attempt=0,error=NULL,
       payload=excluded.payload,available_at=excluded.available_at,dispatched_at=NULL,lease_token=NULL,lease_until=NULL
-      WHERE processing_task.state IN ('done','canceled','failed')`, [rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion]);
+      WHERE processing_task.state IN ('done','canceled','failed')`, [...compositionReadinessValues]);
 }
 
 /** Evaluate outside the write transaction. Revalidate the authorised input,

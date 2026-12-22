@@ -906,7 +906,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task .size-preview-card > svg { width:auto;max-width:100%;height:auto;max-height:145px;justify-self:end;display:block; }
 .settings-task .size-preview-card p { margin:3px 0;line-height:1.25;font-size:14px;color:var(--muted); }
 .settings-task .size-preview-card small { display:block;font-size:13px;color:var(--muted); }
-.settings-task .settings-fields > label,.settings-task .settings-pairs label,.settings-task details label {display:grid;gap:6px;font-size:14px;font-weight:700;margin-block:7px;}
+.settings-task .settings-choices > label,.settings-task .settings-pairs label,.settings-task details label {display:grid;gap:6px;font-size:14px;font-weight:700;margin-block:7px;}
 .settings-task label:has(input[type=checkbox]) {display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;}
 .settings-task select,.settings-task input[inputmode=numeric] {width:100%;min-width:0;min-height:44px;}
 .settings-task .size-preview-card > .settings-spread-thumbnail {display:flex;justify-content:flex-end;gap:2px;align-items:center;}
@@ -919,6 +919,12 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task .settings-photo-detail img {display:block;width:100%;max-height:50dvh;object-fit:contain;border-radius:10px;background:#efe6d9;}
 .settings-task .settings-length-options {display:flex;flex-wrap:wrap;gap:6px;margin-block:8px;}
 .settings-task .settings-length-options button {min-height:44px;}
+.settings-task .settings-page-count span {white-space:nowrap;}
+@media(min-width:761px) and (min-height:550px){
+  .settings-task .settings-fields:not([hidden]) {display:flex;flex-direction:column;overflow:hidden;}
+  .settings-task .settings-fields > .size-preview-card,.settings-task .settings-fields > .settings-detail-link,.settings-task .settings-fields > .settings-warning {flex-shrink:0;}
+  .settings-task .settings-choices {min-height:0;overflow:auto;overscroll-behavior:contain;}
+}
 .settings-task .settings-pairs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px 12px;}
 .settings-task .settings-more {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:0 12px;}
 .settings-task .settings-more:has(details[open]) {grid-template-columns:minmax(0,1fr);}

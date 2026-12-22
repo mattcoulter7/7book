@@ -9,6 +9,7 @@ import type { Occurrence } from "@7book/book/occurrences";
 import { PrintPage } from "@7book/book/PrintPage";
 import { bookPageCounts } from "@7book/book/page-counts";
 import { workspaceRequest } from "./workspace-client";
+import { useBookCommitFocus } from "./use-book-commit-focus";
 
 type Book = NonNullable<Awaited<ReturnType<typeof readBook>>>;
 type Preview = NonNullable<Awaited<ReturnType<typeof readBookSettingsPreview>>>;
@@ -30,10 +31,6 @@ function insideCount(text:string):number|null {
   // Match the bounded server request; this is separate from printable feasibility.
   return Number.isSafeInteger(count)&&count>0&&count<=100000?count:null;
 }
-function pageCountLabel(inside:number,exported:number){
-  return `${inside} inside ${inside===1?"page":"pages"}${inside!==exported?` · ${exported} PDF ${exported===1?"page":"pages"}`:""}`;
-}
-
 export function BookSettingsDialog({project,data,selected,collaborator,disabled,openRequests=0,onOpenChange,onApplied}: {
   project:string;data:Book;selected?:Occurrence;collaborator?:boolean;disabled?:boolean;
   openRequests?:number;onOpenChange:(open:boolean)=>void; onApplied:(receipt:{change:string;revision:number;selected?:Occurrence;previous?:Occurrence;page?:number;memory?:string})=>void;
@@ -60,11 +57,13 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
   const detailOpener=useRef<HTMLButtonElement|null>(null);
   const detailBack=useRef<HTMLButtonElement>(null);
   const fields=useRef<HTMLDivElement>(null);
-  const detailScroll=useRef(0);
+  const choicesPanel=useRef<HTMLDivElement>(null);
+  const detailScroll=useRef({fields:0,choices:0});
   const lastOpenRequest=useRef(openRequests);
   const applyRequest=useRef<{hash:string;request:string}|undefined>(undefined);
   const mutation=useRef(false);
   const opening=Boolean(draft);
+  const committedFocus=useBookCommitFocus(book.revision,!opening&&!disabled,()=>opener.current);
   const key=draft?JSON.stringify(draft):"";
   const custom=draft?.length_mode==="custom";
   const invalidCustom=custom&&insideCount(customInput)===null;
@@ -81,7 +80,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
   useEffect(()=>{
     if(!opening)return;
     const element=dialog.current;
-    return()=>{element?.close();requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}));};
+    return()=>{element?.close();if(committedFocus.current===null)requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}));};
   },[opening]);
   useEffect(()=>{
     if(lastOpenRequest.current===openRequests||disabled||opening)return;
@@ -123,11 +122,12 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
     setCustomInput(text);field("custom_inside_pages",insideCount(text));
   }
   function showDetail(next:"changes"|"photo",event:MouseEvent<HTMLButtonElement>){
-    detailOpener.current=event.currentTarget;detailScroll.current=fields.current?.scrollTop??0;setDetail(next);
+    detailOpener.current=event.currentTarget;detailScroll.current={fields:fields.current?.scrollTop??0,choices:choicesPanel.current?.scrollTop??0};setDetail(next);
   }
   function closeDetail(){
     setDetail(undefined);requestAnimationFrame(()=>{
-      if(fields.current)fields.current.scrollTop=detailScroll.current;
+      if(fields.current)fields.current.scrollTop=detailScroll.current.fields;
+      if(choicesPanel.current)choicesPanel.current.scrollTop=detailScroll.current.choices;
       detailOpener.current?.focus({preventScroll:true});
     });
   }
@@ -154,6 +154,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
     if(applyRequest.current?.hash!==preview.proposalHash)applyRequest.current={hash:preview.proposalHash,request:crypto.randomUUID()};
     try{
       const result=await workspaceRequest(project,{type:"book",input:{op:"settingsApply",settings:draft,revision:baseRevision,request:applyRequest.current.request,proposalHash:preview.proposalHash}});
+      committedFocus.current=Number(result.revision);
       onApplied({change:result.change,revision:result.revision,selected:preview.selected,previous:selectedAtOpen,page:preview.page?.number,memory:preview.page?.memory});
       setDraft(undefined);onOpenChange(false);router.refresh();
     }catch(error){setIssue(error instanceof Error?error.message:"Could not apply these settings.");setRefreshNeeded(error instanceof Error&&"code" in error&&error.code==="PREVIEW_CHANGED");}
@@ -166,6 +167,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
   const source=(asset:string)=>asset.startsWith("map-")?`/api/projects/${project}/map-artwork/${asset.slice(4)}`:collaborator?`/api/projects/${project}/shared-photo/${asset}`:`/api/photos/${asset}/thumbnail`;
   const audience="audienceOptions" in data?data.audienceOptions??[]:[];
   const shownDimensions=visiblePreview?{width:visiblePreview.width,height:visiblePreview.height}:{width:scene.width,height:scene.height};
+  const shownInside=visiblePreview?.insidePages??currentCounts.inside,shownExported=visiblePreview?.pages??currentCounts.exported;
   const collages=visiblePreview?.collages??scene.pages.filter(page=>page.memory&&page.frames.length>1).length;
   const impact=exact?preview.changes:undefined;
   const material=Boolean(impact?.spreads.length||impact?.addedPhotos||impact?.removedPhotos);
@@ -195,10 +197,11 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
   const lengthStatus=exact&&custom?preview.length.status:undefined;
   const below=Boolean(chosenLength?.minimum!==undefined&&chosenLength.requested!==null&&chosenLength.requested<chosenLength.minimum);
   const above=Boolean(chosenLength?.maximum!==undefined&&chosenLength.requested!==null&&chosenLength.requested>chosenLength.maximum);
-  const lengthExplanation=lengthStatus==="proved_out_of_range"&&below?`All ${chosenLength!.visits} ${chosenLength!.visits===1?"visit needs":"visits need"} at least ${chosenLength!.minimum} inside pages.`
-    :lengthStatus==="proved_out_of_range"&&above?`These photos fit up to ${chosenLength!.maximum} inside pages.`
-    :lengthStatus==="proved_gap"&&alternatives.length?`We can fit ${alternatives.join(" or ")} inside pages.`
-    :lengthStatus==="options_found"?alternatives.length?`We found ${alternatives.join(" or ")} inside pages.`:"We couldn’t find a length yet."
+  const alternativeUnit=alternatives.length===1&&alternatives[0]===1?"page":"pages";
+  const lengthExplanation=lengthStatus==="proved_out_of_range"&&below?`All ${chosenLength!.visits} ${chosenLength!.visits===1?"visit needs":"visits need"} at least ${chosenLength!.minimum} inside ${chosenLength!.minimum===1?"page":"pages"}.`
+    :lengthStatus==="proved_out_of_range"&&above?`These photos fit up to ${chosenLength!.maximum} inside ${chosenLength!.maximum===1?"page":"pages"}.`
+    :lengthStatus==="proved_gap"&&alternatives.length?`We can fit ${alternatives.join(" or ")} inside ${alternativeUnit}.`
+    :lengthStatus==="options_found"?alternatives.length?`We found ${alternatives.join(" or ")} inside ${alternativeUnit}.`:"We couldn’t find a length yet."
     :undefined;
   return <>
     <button ref={opener} id="book-settings" className="quiet book-settings-trigger" type="button" disabled={disabled} onClick={open}>
@@ -223,7 +226,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
       <div className="size-preview-card" data-size-preview={visiblePreview?.settings.size??book.size} role="group" aria-label="Book size preview">
         {thumbnailPage&&(proposedSpread&&proposedSpread.length>1?<div className="settings-spread-thumbnail">{proposedSpread.map(page=><div key={page.number} className={page.number===thumbnailPage.number?"settings-active-page":"settings-facing-page"}><PrintPage page={page} dimensions={shownDimensions} source={source}/></div>)}</div>:<PrintPage page={thumbnailPage} dimensions={shownDimensions} source={source}/>)}
         <div><strong>{bookFormats[visiblePreview?.settings.size??book.size].label.split(" · ").at(-1)}</strong>
-          <p>{pageCountLabel(visiblePreview?.insidePages??currentCounts.inside,visiblePreview?.pages??currentCounts.exported)}</p>
+          <p className="settings-page-count"><span>{shownInside} inside {shownInside===1?"page":"pages"}</span>{shownInside!==shownExported&&<> <span>· {shownExported} PDF {shownExported===1?"page":"pages"}</span></>}</p>
           <small>{collages} {collages===1?"collage":"collages"}</small>
           <p role="status" className={exact&&!loading&&!preview?.blocked?"sr-only":undefined}>{stale||refreshNeeded?"Current book":invalidCustom?"Last preview":loading||!exact&&!issue?"Updating preview…":issue?"Last preview":preview?.blocked?"Review these settings":"Preview ready"}</p>
           {material&&impactText&&<small>{impactText}</small>}
@@ -231,6 +234,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
       </div>
       {material&&<button type="button" className="quiet settings-detail-link" onClick={event=>showDetail("changes",event)}>See changes</button>}
       {previewLostSelection&&<p className="settings-warning">This photo is no longer on a page in the proposed book. {sourceAllowed&&<button type="button" className="quiet settings-detail-link" onClick={event=>showDetail("photo",event)}>View photo</button>}</p>}
+      <div ref={choicesPanel} className="settings-choices">
       {stale&&<div role="alert"><p>The book changed while you were editing. Review a new preview before applying.</p>
         <button type="button" className="quiet" onClick={rebase}>Preview current book</button></div>}
       {rebaseNote&&<p role="status">{rebaseNote}</p>}
@@ -250,7 +254,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
         <label>Inside pages<input aria-describedby={invalidCustom?"book-length-invalid":lengthExplanation?"book-length-explanation":undefined} aria-invalid={Boolean(invalidCustom)} type="text" inputMode="numeric" value={customInput} disabled={saving} onChange={event=>changeCustom(event.target.value)}/></label>
         {invalidCustom&&<p id="book-length-invalid" className="settings-warning" role="alert">Enter 1 or more whole pages.</p>}
         {lengthExplanation&&<p id="book-length-explanation" role="status" className="settings-warning">{lengthExplanation}</p>}
-        {!!alternatives.length&&lengthStatus!=="exact"&&<div className="settings-length-options">{alternatives.map(value=><button key={value} type="button" className="quiet" disabled={saving} onClick={()=>changeCustom(String(value))}>Use {value} pages</button>)}</div>}
+        {!!alternatives.length&&lengthStatus!=="exact"&&<div className="settings-length-options">{alternatives.map(value=><button key={value} type="button" className="quiet" disabled={saving} onClick={()=>changeCustom(String(value))}>Use {value} {value===1?"page":"pages"}</button>)}</div>}
         {lengthStatus==="options_found"&&<div className="settings-length-options"><button className="quiet" type="button" onClick={close}>Keep current book</button><button className="quiet" type="button" onClick={()=>setRetry(n=>n+1)}>Try preview again</button></div>}
       </>}
       <div className="settings-pairs">
@@ -274,6 +278,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
       </div>
       {preview&&exact&&preview.issues.map((item,index)=><p className="settings-warning" role="status" key={index}>{item}</p>)}
       {preview&&exact&&preview.warnings.length>0&&<p className="settings-warning" role="status">{new Set(preview.warnings.map(warning=>warning.asset)).size} photos below recommended resolution.</p>}
+      </div>
       </div>
       <div className="photo-actions settings-apply"><button className="quiet" type="button" disabled={saving} onClick={close}>Cancel</button>
         <button className="coral" type="button" disabled={!applying||saving} onClick={()=>void apply()}>{saving?"Applying…":"Apply changes"}</button></div>
