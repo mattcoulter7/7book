@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Heart, MapPin, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Heart, MapPin, Plus, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { changeDirectoryPreference, PlaceDirectoryEntry } from "@7book/domain/personal-places";
 import { PlacePicker } from "./PlacePicker";
 
@@ -103,7 +103,7 @@ function SavePlace({ close, opener, busy, issue, save }: { close: () => void; op
   </dialog>;
 }
 
-export function PersonalPlaces({ places,canAddDetails=false }: { places: PlaceDirectoryEntry[];canAddDetails?:boolean }) {
+export function PersonalPlaces({ places,owner,canAddDetails=false }: { places: PlaceDirectoryEntry[];owner:string;canAddDetails?:boolean }) {
   const params = useSearchParams();
   const [entries, setEntries] = useState(places);
   const [query, setQuery] = useState(params.get("q") ?? "");
@@ -142,27 +142,51 @@ export function PersonalPlaces({ places,canAddDetails=false }: { places: PlaceDi
           : b.assets.length - a.assets.length || displayName(a).localeCompare(displayName(b)));
   }, [entries, query, sort,savedOnly]);
   const scope={...(query?{q:query}:{}),...(sort!=="recent"?{sort}:{}),...(savedOnly?{saved:"1"}:{})};
+  const scopeKey=new URLSearchParams(scope).toString();
+  const returnKey=`7book-place-directory-return:${owner}`;
+  useLayoutEffect(()=>{
+    let anchor:{scope:string;place:string;top:number}|undefined;
+    try {
+      const record=sessionStorage.getItem(returnKey);
+      if(record)anchor=JSON.parse(record);
+      if(anchor?.scope!==scopeKey){if(record)sessionStorage.removeItem(returnKey);return;}
+    } catch { return; }
+    if(!anchor||typeof anchor.place!=="string"||!Number.isFinite(anchor.top))return;
+    const saved=anchor;
+    let second=0;
+    const first=requestAnimationFrame(()=>{second=requestAnimationFrame(()=>{
+      try {sessionStorage.removeItem(returnKey);} catch { /* The in-memory anchor is still valid. */ }
+      const card=document.querySelector<HTMLElement>(`[data-place-id="${CSS.escape(saved.place)}"] .personal-place-link`);
+      const target=card??document.getElementById("place-directory-heading");
+      target?.focus({preventScroll:true});
+      window.scrollTo({top:card?saved.top:0,behavior:"instant"});
+      if(card&&(card.getBoundingClientRect().bottom<=0||card.getBoundingClientRect().top>=innerHeight))card.scrollIntoView({block:"nearest"});
+    });});
+    return ()=>{cancelAnimationFrame(first);cancelAnimationFrame(second);};
+  },[returnKey,scopeKey]);
+  function rememberPlace(place:string){
+    try {sessionStorage.setItem(returnKey,JSON.stringify({scope:scopeKey,place,top:window.scrollY}));} catch { /* Browsing still works when storage is unavailable. */ }
+  }
   const sortControl=<label><select aria-label="Sort places" value={sort} onChange={(event) => update(query, event.target.value)}>
       <option value="recent">Recent visit</option><option value="visits">Most visits</option><option value="photos">Most photos</option><option value="name">Name</option>
     </select></label>;
   return <section className={`workspace-content personal-places${" place-directory-cards"}`}>
-    <div className="section-heading place-directory-heading"><div className="place-directory-title"><Link href="/" className="back-link"><ArrowLeft size={17} aria-hidden="true" /> Back</Link><h1>Your places</h1></div>
-      <div className="photo-actions"><button ref={saveButton} type="button" className="coral" onClick={() => setSaving(true)}><Plus size={18} /> Save a place</button>
+    <div className="section-heading place-directory-heading"><div className="place-directory-title"><Link href="/" className="back-link"><ArrowLeft size={17} aria-hidden="true" /> Back</Link><h1 id="place-directory-heading" tabIndex={-1}>Your places</h1></div>
+      <div className="photo-actions"><button ref={saveButton} type="button" className="quiet directory-save" onClick={() => setSaving(true)}><Plus size={18} /> Save a place</button>
         {canAddDetails && <Link className="quiet button" href={`/place-details?${new URLSearchParams({ return: `/places?${new URLSearchParams(scope)}` })}`}>Add place details</Link>}</div>
     </div>
     {actions.feedback}
     <div className={"place-directory-tools"}>
-    <div className="photo-search"><div id="your-places-search" className="photo-search-panel"><div className="photo-search-entry">
-      <Search size={17} aria-hidden="true" /><div className="photo-search-field"><input type="text" inputMode="search" aria-label="Search your places"
-        value={query} placeholder={"Find a place"} onChange={(event) => update(event.target.value, sort)} /></div>
+    <div className="directory-search"><input type="text" inputMode="search" aria-label="Search your places"
+        value={query} placeholder="Find a place" onChange={(event) => update(event.target.value, sort)} />
       {query && <button type="button" className="icon-button" title="Clear place search" aria-label="Clear place search" onClick={() => update("", sort)}><X size={18} /></button>}
-    </div></div></div>
+    </div>
     {<><div className="place-directory-scope" role="group" aria-label="Filter places"><button type="button" aria-pressed={!savedOnly} onClick={()=>update(query,sort,false)}>All places</button><button type="button" aria-pressed={savedOnly} onClick={()=>update(query,sort,true)}>Saved</button></div>{sortControl}</>}
     </div>
     <p role="status" className={!query&&!savedOnly?"directory-count-idle":undefined}>{visible.length} {visible.length === 1 ? "place" : "places"}{query && ` matching “${query}”`}</p>
     {!entries.length ? <p>Your visits and saved places will appear here.</p> : !visible.length && <p>{savedOnly && !query ? "Save a place to find it here again." : "No matching places."}</p>}
     <div className="personal-place-grid">{visible.map((place) => {const candidates=[...new Set([...place.visits.flatMap(visit=>visit.asset?[visit.asset]:[]),...place.assets])].slice(0,8);return <article className="personal-place-card" key={place.id} data-place-id={place.id}>
-      <Link href={"/places?" + new URLSearchParams({ place: place.id, ...scope })} className="personal-place-link">
+      <Link href={"/places?" + new URLSearchParams({ place: place.id, ...scope })} className="personal-place-link" onNavigate={()=>rememberPlace(place.id)}>
         <PlaceThumbnail key={candidates.join(":")} assets={candidates}/>
         <strong>{displayName(place)}</strong>
         <small>{count(visitCount(place), "visit")} · {count(place.assets.length, "photo")} · {count(bookCount(place), "book")}</small>

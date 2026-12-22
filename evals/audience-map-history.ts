@@ -85,7 +85,7 @@ async function main() {
     await settings.getByText("Audience", { exact: true }).click();
     await settings.getByRole("checkbox", { name: "Me Profile", exact: true }).check();
     await settings.getByRole("checkbox", { name: "Kate Sample Google Photos", exact: true }).check();
-    await settings.getByRole("button", { name: "Apply", exact: true }).click();
+    await settings.getByRole("button", { name: "Apply changes", exact: true }).click();
     await settings.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Change cover", exact: true }).click();
     const candidates = page.locator(".cover-option img");

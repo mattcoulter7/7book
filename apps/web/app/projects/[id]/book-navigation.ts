@@ -13,3 +13,15 @@ export function withProofReturn(path:string,returnPath?:string):string {
   url.searchParams.set("return",returnPath);
   return url.pathname+url.search+url.hash;
 }
+
+/** Show a committed Undo receipt below the sticky app header, keeping the
+ * selected printed frame in view when the physical page fits. */
+export function revealProofReceipt(notice:HTMLElement,frame?:HTMLElement|null){
+  const receipt=notice.getBoundingClientRect();
+  const selected=frame?.getBoundingClientRect();
+  const header=document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0;
+  if(receipt.top>=header&&receipt.bottom<=innerHeight&&(!selected||selected.top>=header&&selected.bottom<=innerHeight))return;
+  const bottomTarget=Math.max(0,(selected?.bottom??receipt.bottom)+scrollY-innerHeight+8);
+  const receiptTarget=Math.max(0,receipt.top+scrollY-header-8);
+  window.scrollTo({top:Math.min(bottomTarget,receiptTarget),behavior:"instant"});
+}

@@ -66,6 +66,16 @@ async function run(){
   const {books:__,...secondSummary}=secondReceipt;
   assert.deepEqual(summaries.get(first),firstSummary);assert.deepEqual(summaries.get(second),secondSummary);assert.equal(summaries.has(other),false);
   assert.equal((await readPhotoUploadSummaries(outsider,[first,second])).size,0);
+  const firstSource=randomUUID(),secondSource=randomUUID();
+  await transaction(async tx=>{
+    await tx.query("INSERT INTO project(id,owner,title,timezone) VALUES($1,$3,'Autumn photos','UTC'),($2,$3,'Another book','UTC')",[firstSource,secondSource,owner]);
+    await tx.query("INSERT INTO project_source_batch(project,owner,batch) VALUES($1,$2,$3)",[firstSource,owner,second]);
+  });
+  assert.equal((await readPhotoUploadReceipt(owner,second)).title,"Autumn photos");
+  assert.equal((await readPhotoUploadSummaries(owner,[second])).get(second)?.title,"Autumn photos");
+  await pool.query("INSERT INTO project_source_batch(project,owner,batch) VALUES($1,$2,$3)",[secondSource,owner,second]);
+  assert.equal((await readPhotoUploadReceipt(owner,second)).title,secondReceipt.title);
+  assert.match(secondReceipt.title,/\.jpg$/);
   assert.deepEqual(new Set((await readUploadReviews(owner,0,25,undefined,undefined,false,undefined,true)).map(item=>item.id)),new Set([first,second]));
   assert.equal(receipt.books.length,0);
   await assert.rejects(readPhotoUploadReceipt(outsider,first),/Upload not found/);

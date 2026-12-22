@@ -118,7 +118,7 @@ async function main() {
       await modal.locator(`[data-size-preview="${value}"]`).waitFor();
       assert.equal((await readBook(owner,project))!.book.size,savedSize);
       assert.equal((await readBook(owner,project))!.book.revision,revisionBefore);
-      await mutate(()=>modal.getByRole("button",{name:"Apply",exact:true}).click());
+      await mutate(()=>modal.getByRole("button",{name:"Apply changes",exact:true}).click());
       const undoSize = page.getByRole("button", { name: "Undo book settings", exact: true });
       await undoSize.waitFor();
       const reflowed = (await readBook(owner, project))!;
@@ -134,7 +134,7 @@ async function main() {
       const modal=await openSettings();
       await modal.getByLabel("Photo framing",{exact:true}).selectOption("fit");
       await modal.getByText("Preview ready",{exact:true}).waitFor();
-      await mutate(()=>modal.getByRole("button",{name:"Apply",exact:true}).click());
+      await mutate(()=>modal.getByRole("button",{name:"Apply changes",exact:true}).click());
       const fitted = (await readBook(owner, project))!;
       const frames = fitted.scene.pages.filter((item) => item.memory).flatMap(({ frames }) => frames);
       assert.ok(frames.every((frame) => frame.crop.w === frame.width && frame.crop.h === frame.height));

@@ -65,6 +65,26 @@ test("warm place, date and page number form one measured, readable caption group
   }
 });
 
+test("warm single-photo pages keep the date and page number at the right margin in every format", () => {
+  for (const [size, format] of Object.entries(bookFormats)) {
+    for (const fit of ["fill", "fit"] as const) {
+      for (const place of ["Brighton Beach", "Royal Botanic Gardens Victoria beside the valley ".repeat(8)]) {
+        const story = { ...memory, location: place, dates: "2026-02-14", photoFit: fit, photos: photos.slice(0, 1) };
+        const scene = layoutBook("Weekend", 1, [story], false, false, photos[0], undefined,
+          { size: size as BookSize, cover: true, closing: false, paperStyle: "warm" });
+        const page = scene.pages.find(page => page.memory)!;
+        const label = page.text.find(line => line.font === "story")!;
+        const date = page.text.find(line => /14 Feb/u.test(line.text))!;
+        const number = page.text.find(line => line.text === String(page.number))!;
+        assert.ok(label.bounds && date.bounds && number.bounds);
+        assert.ok(label.x + label.bounds.w < date.x && date.x + date.bounds.w < number.x, `${size}: no overlapping caption text`);
+        const rightMargin = Math.min(format.width, format.height) * (page.side === "right" ? .052 : .072);
+        assert.ok(Math.abs(number.x + number.bounds.w - (format.width - rightMargin)) < .001, `${size} ${fit}: right-aligned page number`);
+      }
+    }
+  }
+});
+
 test("warm three-photo collages can use balanced leading and stacked columns when crops are compatible", () => {
   const compatible = photos.slice(0, 3).map(photo => ({ ...photo, width: 3600, height: 3600, score: 75 }));
   const scene = layoutBook("A visit", 1, [{ ...memory, photos: compatible }], false, true, undefined, undefined,

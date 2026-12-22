@@ -9,6 +9,10 @@ const uploadTitle=`coalesce(
   nullif(array_to_string(b.archive_names,', '),''),
   (SELECT min(u.name) FROM upload_session u WHERE u.batch=b.id),
   (SELECT a.quote->'fileNames'->>0 FROM import_approval a WHERE a.batch=b.id ORDER BY a.approved_at LIMIT 1),
+  (SELECT min(p.title) FROM project_source_batch source JOIN project p ON p.id=source.project AND p.owner=b.owner
+    AND NOT p.library_import AND NOT p.historical_archive AND NOT p.conversion_draft AND p.archived_at IS NULL
+    WHERE source.owner=b.owner AND source.batch=b.id HAVING count(*)=1),
+  (SELECT min(n.filename) FROM imported_photo_name n JOIN asset a ON a.id=n.asset AND a.owner=b.owner WHERE n.batch=b.id),
   'Photo upload')`;
 
 /** The import-name relation records every authorised import, including reused exact duplicates. */

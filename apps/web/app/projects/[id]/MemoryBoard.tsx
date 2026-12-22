@@ -187,9 +187,6 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
   const [advancedBrowse, setAdvancedBrowse] = useState(false);
   const [orderEditing, setOrderEditing] = useState(false);
   const [browseSort, setBrowseSort] = useState("oldest");
-  useEffect(() => {
-    try { setByPlace(sessionStorage.getItem(`7book-memory-view:${project}`) === "place"); } catch {}
-  }, [project]);
   const [viewStack, setViewStack] = useState<string[] | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [placePhotos, setPlacePhotos] = useState<Extract<Source, { ids: string[] }> | null>(null);
@@ -207,17 +204,18 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
       const previous = sessionStorage.getItem(`7book-proof-tab:${project}`);
       if (previous?.startsWith(`/projects/${project}?view=book`)) setProofReturn(previous);
       if (new URLSearchParams(location.search).get("organise") === "1") {
-        setOrganising(true); setByPlace(false); setBrowseSort("book");
+        setOrganising(true); setByPlace(sessionStorage.getItem(`7book-organise-view:${project}`) === "place"); setBrowseSort("book");
         beforeOrganise.current = JSON.parse(sessionStorage.getItem(`7book-organise-return:${project}`) ?? "null") ?? undefined;
         return;
       }
+      setOrganising(false);
       const saved = JSON.parse(sessionStorage.getItem(`7book-memory-browse:${project}`) ?? "null");
       if (saved) {
         setMemoryQuery(saved.query); setBrowseSort(saved.sort);
         setByPlace(saved.byPlace);
         restoredBrowseFocus.current = saved.focus;
         sessionStorage.removeItem(`7book-memory-browse:${project}`);
-      }
+      } else setByPlace(sessionStorage.getItem(`7book-memory-view:${project}`) === "place");
     } catch {}
   }, [project]);
   function rememberBrowse(focus: string) {
@@ -637,11 +635,13 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
       if (prior) setMemoryQuery(prior.query);
       beforeOrganise.current = undefined;
       sessionStorage.removeItem(`7book-organise-return:${project}`);
+      sessionStorage.removeItem(`7book-organise-view:${project}`);
       url.searchParams.delete("organise");
       requestAnimationFrame(() => { if (prior) window.scrollTo({ top: prior.scroll, behavior: "instant" }); board.current?.querySelector<HTMLElement>(`button.${browse.organise}`)?.focus({ preventScroll: true }); });
     } else {
       beforeOrganise.current = { byPlace, sort: browseSort, query: memoryQuery, scroll: window.scrollY };
       sessionStorage.setItem(`7book-organise-return:${project}`, JSON.stringify(beforeOrganise.current));
+      sessionStorage.removeItem(`7book-organise-view:${project}`);
       setByPlace(false); setBrowseSort("book");
       url.searchParams.set("organise", "1");
     }
@@ -695,8 +695,8 @@ export function MemoryBoard({ project, initial, collaborator, occurrences = empt
           </div>}
         </> : <><div className="section-heading"><h2>Organise memories</h2><div className="photo-actions">
           <button className="quiet" type="button" disabled={Boolean(session || placePhotos || busy)} onClick={changeOrganising}>Done</button>
-          {<><button className="quiet" type="button" aria-pressed={!byPlace} onClick={() => { setByPlace(false); sessionStorage.setItem(`7book-memory-view:${project}`, "day"); }}>By day</button>
-            <button className="quiet" type="button" aria-pressed={byPlace} disabled={Boolean(session || placePhotos || orderEditing)} onClick={() => { setByPlace(true); sessionStorage.setItem(`7book-memory-view:${project}`, "place"); }}>By place</button>
+          {<><button className="quiet" type="button" aria-pressed={!byPlace} onClick={() => { setByPlace(false); sessionStorage.setItem(`7book-organise-view:${project}`, "day"); }}>By day</button>
+            <button className="quiet" type="button" aria-pressed={byPlace} disabled={Boolean(session || placePhotos || orderEditing)} onClick={() => { setByPlace(true); sessionStorage.setItem(`7book-organise-view:${project}`, "place"); }}>By place</button>
             {!byPlace && <><select aria-label="Sort memories for browsing" value={browseSort} disabled={orderEditing} onChange={(event) => setBrowseSort(event.target.value)}>
               <option value="book">Book order</option><option value="oldest">Oldest</option><option value="latest">Latest</option><option value="name">Place A–Z</option><option value="photos">Most photos</option>
             </select><button className="quiet" type="button" aria-pressed={orderEditing} onClick={() => { setOrderEditing(!orderEditing); setSortPanel(null); setBrowseSort("book"); }}>{orderEditing ? "Done ordering" : "Edit order"}</button></>}

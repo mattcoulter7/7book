@@ -318,7 +318,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
         onPointerUp={(event) => {
           if (event.pointerType === "touch") { event.preventDefault(); requestAnimationFrame(() => navigate(close)); }
         }} autoFocus={!embedded}>{embedded?"← Back":<X size={21} />}</button>
-      {embedded && sequencePosition && <div className="lightbox-sequence" aria-label="Photo sequence">
+      {embedded && sequencePosition && <div className="lightbox-sequence" role="group" aria-label="Photo sequence">
         <button type="button" className="quiet" aria-label="Previous photo" disabled={!previous} onClick={() => previous && navigate(previous)}><ChevronLeft size={20}/></button>
         <small aria-live="polite">{sequencePosition.current} / {sequencePosition.total}</small>
         <button type="button" className="quiet" aria-label="Next photo" disabled={!next} onClick={() => next && navigate(next)}><ChevronRight size={20}/></button>
@@ -349,13 +349,13 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {!!metadata?.people.length && " · " + metadata.people.join(", ")}{tags.length > 0 && " · " + tags.join(", ")}</span>
           {livePlace && <small translate="no">Google Maps</small>}
         </div>
-        {!embedded && grade != null && <div key={asset} className="photo-rating" aria-label={`7book assessment ${grade} out of 100`}>
+        {!embedded && grade != null && <div key={asset} className="photo-rating" role="group" aria-label={`7book assessment ${grade} out of 100`}>
           <span className="rating-burst" aria-hidden="true"><span>{grade >= 85 ? "POW!" : grade >= 70 ? "BAM!" : grade >= 50 ? "SNAP!" : "CLICK!"}</span></span>
           <strong>{grade}/100</strong>
         </div>}
       </div>
       {issue && !panel && <p role="alert">{issue}</p>}
-      {project && occurrences !== undefined && <div className="photo-actions lightbox-locations" aria-label="Photo in this book">
+      {project && occurrences !== undefined && <div className="photo-actions lightbox-locations" role="group" aria-label="Photo in this book">
         {occurrences.length === 0 ? <small>{localMemory ? "Not on a page" : "No page yet"}</small> : occurrences.map((item) =>
           <button key={`${item.page}:${item.frame}`} type="button" className="quiet" onClick={() => locate(occurrenceLink(project, item))}>{embedded&&<BookOpen size={17}/>}{occurrenceLabel(item)}</button>)}
         {localMemory && !collaborator && <button type="button" className="quiet" onClick={() => locate(`/projects/${project}?view=memories&memory=${localMemory}&photo=${asset}`)}>{occurrences.length ? "View memory" : "Use in book"}</button>}
@@ -366,7 +366,7 @@ export function PhotoLightbox({ asset, available = true, label, close, previous,
           {book.occurrences.length ? book.occurrences.map((item) => <button key={`${item.page}:${item.frame}`} type="button" className="quiet" onClick={() => locate(occurrenceLink(book.id, item))}>{occurrenceLabel(item)}</button>)
             : <button type="button" className="quiet" onClick={() => locate(`/projects/${book.id}?view=photos&photo=${asset}`)}>Added · not on a page</button>}</li>)}</ul>
       </details> : null}
-      {!editingImage && <div className="lightbox-tools lightbox-actions" aria-label="Photo actions">
+      {!editingImage && <div className="lightbox-tools lightbox-actions" role="group" aria-label="Photo actions">
         {!embedded && !collaborator && available && detail?.width && detail.height && !frameContent && <button className="icon-button" type="button"
           aria-label="Crop and rotate photo" title="Crop and rotate photo" aria-pressed={Boolean(editingImage)} onClick={() => {
             setPanel(null);

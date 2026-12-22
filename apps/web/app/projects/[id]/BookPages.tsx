@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowLeftRight, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Crop, Image, MapPin, Maximize2, Minimize2, MoreHorizontal, X } from "lucide-react";
+import { ArrowDown,ArrowLeft,ArrowRight,ArrowUp, ArrowLeftRight, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Crop, Image, MapPin, Maximize2, Minimize2, MoreHorizontal, X } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { PrintPage } from "../../../../../packages/book/PrintPage";
 import type { Page, Scene } from "../../../../../packages/book/types";
@@ -13,7 +13,7 @@ import { PhotoLightbox } from "../../PhotoLightbox";
 import { BookCrop, cropPoint, type CropPoint } from "./BookCrop";
 import { workspaceRequest } from "./workspace-client";
 import { clearSettingsReceipt } from "./BookUndoNotice";
-import { safeProofReturn,withProofReturn } from "./book-navigation";
+import { revealProofReceipt,safeProofReturn,withProofReturn } from "./book-navigation";
 import { bookOccurrences, cropRegion, occurrenceLabel, occurrenceLink, projectCropTransform, resolveOccurrence, type Occurrence } from "@7book/book/occurrences";
 import type { readMemory } from "@7book/domain/memories";
 
@@ -130,6 +130,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const [frameIssue, setFrameIssue] = useState("");
   const [staleNotice,setStaleNotice]=useState("");
   const [frameUndo, setFrameUndo] = useState<{ change: string; occurrence: Occurrence; label: string }>();
+  const frameNotice=useRef<HTMLDivElement>(null);
   const [nextAsset, setNextAsset] = useState<string>();
   const placeDialog = useRef<HTMLDialogElement>(null);
   const frameButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -192,7 +193,8 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       const frame=frameButtons.current.get(selectionKey);if(!frame)return;
       const rect=frame.getBoundingClientRect(),header=document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0;
-      if(rect.top<header||rect.bottom>innerHeight)frame.scrollIntoView({block:"center",behavior:"instant"});
+      if(frameNotice.current)revealProofReceipt(frameNotice.current,frame);
+      else if(rect.top<header||rect.bottom>innerHeight)frame.scrollIntoView({block:"center",behavior:"instant"});
       frame.focus({preventScroll:true});proofSelectionScroll.current={key:selectionKey,top:scrollY};editedFrame.current=undefined;
     }));
   },[selectionKey, number, indexByAsset, zoom, inspecting, placeId, nextAsset]);
@@ -240,6 +242,8 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const [draft, setDraft] = useState<{ memory: string; asset: string; point: CropTransform }>();
   const [cropEdit, setCropEdit] = useState<(CropEdit & { revision?: number })>();
   const [undoCrop, setUndoCrop] = useState<{ change: string; occurrence: Occurrence; revision: number }>();
+  const cropNotice=useRef<HTMLDivElement>(null);
+  const revealedCrop=useRef<string|undefined>(undefined);
   const [cropIssue, setCropIssue] = useState("");
   const savingCrop = useRef(false);
   const cropStorage = "7book-crop:" + (actor??"shared") + ":" + project;
@@ -301,6 +305,13 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const projected = cropEdit && (cropEdit.revision === undefined ||
     (memoryRevisions?.[cropEdit.memory] ?? 0) < cropEdit.revision) ? cropEdit : undefined;
   const waitingForCrop = Boolean(projected);
+  useEffect(()=>{
+    if(zoom||!undoCrop||waitingForCrop||revealedCrop.current===undoCrop.change)return;
+    revealedCrop.current=undoCrop.change;
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(cropNotice.current)revealProofReceipt(cropNotice.current,frameButtons.current.get(selectionKey??""));
+    }));
+  },[undoCrop,waitingForCrop,zoom,selectionKey]);
   // Accepted changes waiting for their new scene must allow a refresh to
   // complete. Hold it back only for live edits and unsaved drafts.
   const protectProofEdit = cropMode || Boolean(frameTool) || frameRequesting || Boolean(draft || waitingForCrop && cropEdit?.revision === undefined);
@@ -366,7 +377,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
         replaceProofUrl(occurrenceLink(project, { ...selected, asset: target }, zoom));
         setNextAsset(target);
         requestAnimationFrame(() => router.refresh());
-      } else {if(op==="frameSwitch")setNextAsset(previous);router.refresh();}
+      } else {setNextAsset(previous);router.refresh();}
     } catch (error) { setFrameIssue(error instanceof Error ? error.message : "Could not save this photo change."); }
     finally { frameMutation.current = false; setFrameBusy(false); }
   }
@@ -603,9 +614,9 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   </div></details>;
   const content = <>
     {settingsUndo}
-    {frameUndo && <div className="proof-undo" role="status"><strong>{frameUndo.label}</strong>
+    {frameUndo && <div ref={frameNotice} className="proof-undo" role="status"><strong>{frameUndo.label}</strong>
       <button type="button" className="quiet" aria-label="Undo photo change" disabled={frameBusy} onClick={() => void undoFrame()}>Undo</button></div>}
-    {undoCrop && !waitingForCrop && <div className="proof-undo" role="status"><strong>Crop saved</strong><button type="button" className="quiet" aria-label="Undo crop" disabled={frameBusy} onClick={()=>void undoSavedCrop()}>Undo</button></div>}
+    {undoCrop && !waitingForCrop && <div ref={cropNotice} className="proof-undo" role="status"><strong>Crop saved</strong><button type="button" className="quiet" aria-label="Undo crop" disabled={frameBusy} onClick={()=>void undoSavedCrop()}>Undo</button></div>}
     {page && <div className="print-nav proof-pager">
       <div className="proof-navigation">{hasProofParent ? <button className="quiet proof-back" type="button" onClick={closeLayer}><ArrowLeft size={16}/> Back</button> :
         <Link className="back-link proof-back" href={accountReturn??"/"} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
@@ -716,18 +727,19 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
         const previewPage={...item,frames:item.frames.map((candidate,index)=>index===selected.frame?projectedFrame:candidate)};
         const actualCenter=cropPoint(projectedFrame,{...zoomedRegion,x:projectedFrame.crop.x-(frame.crop.x-region.x)*(frame.cropIntent?.zoom??1)/transform.zoom,y:projectedFrame.crop.y-(frame.crop.y-region.y)*(frame.cropIntent?.zoom??1)/transform.zoom});
         return <dialog ref={cropDialog} className="book-task-dialog crop-task" aria-label={`Crop on page ${item.number}`} onCancel={event=>{event.preventDefault();cancelCrop();}}>
-          <div className="task-dialog-header"><h2>Crop on page {item.number}</h2><button className="quiet icon-button" type="button" aria-label="Cancel crop" onClick={cancelCrop}><X size={20}/></button></div>
+          <div className="task-dialog-header"><h2>Crop · Page {item.number}</h2><button className="quiet icon-button" type="button" aria-label="Cancel crop" onClick={cancelCrop}><X size={20}/></button></div>
           <div className="crop-task-proof" style={{aspectRatio:width/height}}>
             {sheet(dimensions,source,Boolean(shared||collaborator),previewPage)}
             <BookCrop frame={projectedFrame} region={zoomedRegion} dimensions={dimensions} point={actualCenter} busy={false}
               preview={point=>{if(point)changeCrop({...point,zoom:transform.zoom});}} save={point=>changeCrop({...point,zoom:transform.zoom})}/>
           </div>
+          <div className="crop-drag-hint"><small>Drag to reposition</small><button type="button" className="quiet" onClick={()=>changeCrop({x:.5,y:.5,zoom:1})}>Reset crop</button></div>
           <label className="crop-zoom">Zoom <input type="range" min="1" max="2.4" step=".05" value={transform.zoom} onChange={event=>changeCrop({...transform,zoom:Number(event.target.value)})}/><output>{transform.zoom.toFixed(2)}×</output></label>
           <div className="crop-nudge" role="group" aria-label="Move photo">{[
-            {label:"Left",x:.03,y:0},{label:"Right",x:-.03,y:0},{label:"Up",x:0,y:.03},{label:"Down",x:0,y:-.03}
-          ].map(({label,x,y})=><button className="quiet" key={label} type="button" onClick={()=>changeCrop({x:clamp(actualCenter.x+x,0,1),y:clamp(actualCenter.y+y,0,1),zoom:transform.zoom})}>{label}</button>)}</div>
-          <div className="photo-actions crop-task-actions"><button type="button" className="quiet" onClick={()=>changeCrop({x:.5,y:.5,zoom:1})}>Reset crop</button>
-            <button type="button" className="quiet" onClick={cancelCrop}>Cancel</button><button type="button" disabled={!cropIntent.current||(["x","y","zoom"] as const).every(key=>Math.abs(cropIntent.current!.before[key]-transform[key])<.00001)} onClick={()=>{
+            {label:"Left",icon:ArrowLeft,x:.03,y:0},{label:"Up",icon:ArrowUp,x:0,y:.03},{label:"Down",icon:ArrowDown,x:0,y:-.03},{label:"Right",icon:ArrowRight,x:-.03,y:0}
+          ].map(({label,icon:Icon,x,y})=><button aria-label={label} className="quiet" key={label} type="button" onClick={()=>changeCrop({x:clamp(actualCenter.x+x,0,1),y:clamp(actualCenter.y+y,0,1),zoom:transform.zoom})}><Icon size={19} aria-hidden="true"/></button>)}</div>
+          <div className="photo-actions crop-task-actions">
+            <button type="button" className="quiet" onClick={cancelCrop}>Cancel</button><button type="button" className="coral" disabled={!cropIntent.current||(["x","y","zoom"] as const).every(key=>Math.abs(cropIntent.current!.before[key]-transform[key])<.00001)} onClick={()=>{
               if(cropIntent.current)void saveCrop(cropIntent.current);
               setDraft(undefined);setCropMode(false);cropIntent.current=undefined;
             }}>Done</button></div>
@@ -772,7 +784,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
       </div> : cropEdit && waitingForCrop && !draft ? <small role="status">Saving crop…</small> : cropIssue ? <p role="alert">{cropIssue}</p> : null}
       <div className={"section-heading proof-secondary-nav"}>
 
-        {!shared && !selected && memoryPages.length > 0 && <div className="photo-actions" aria-label="Edit the displayed memories">
+        {!shared && !selected && memoryPages.length > 0 && <div className="photo-actions" role="group" aria-label="Edit the displayed memories">
           {memoryPages.map((item) => <Link key={item.memory} className="quiet button"
             href={`/projects/${project}?view=memories&memory=${item.memory}&page=${item.number}`}>
             {memoryPages.length === 1 ? "Edit memory" : "Edit " + item.label}{memoryPages.length > 1 && (() => {

@@ -231,7 +231,7 @@ function centreCollage(frames: ReturnType<typeof frame>[], area: Rect) {
   }));
 }
 
-function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false) {
+function memoryCaption(story: Story, page: Page, first: boolean, dimensions: BookDimensions, edgeToEdge = false, singlePhoto = edgeToEdge) {
   const place = story.location || story.places?.find(({ name }) => name)?.name || story.destinations?.find(({ name }) => name)?.name || "";
   if (story.paperStyle === "warm") {
     const { x, w, edge } = pageMargins(dimensions, page.side, true);
@@ -255,9 +255,10 @@ function memoryCaption(story: Story, page: Page, first: boolean, dimensions: Boo
       page.text.push({ x: left, y, size: fontSize, font, text, bounds: { x: left, y: y - ascent, w: measure(text, fontSize, font), h: ascent + descent } });
     }
     line(label, x, baseline, "story", size);
-    const dateX = x + labelWidth + (label ? gap : 0);
+    const rightNumber = x + w - numberWidth;
+    const dateX = singlePhoto ? rightNumber - gap - dateWidth : x + labelWidth + (label ? gap : 0);
     line(dateLabel, dateX, baseline, "body", small);
-    const numberX = label || dateLabel ? dateX + dateWidth + (dateLabel ? gap : 0) : x + w - numberWidth;
+    const numberX = singlePhoto || !(label || dateLabel) ? rightNumber : dateX + dateWidth + (dateLabel ? gap : 0);
     line(pageNumber, numberX, baseline, "body", small);
     const details = first ? [...new Set([story.captionTitle, story.placeAttribution].filter((value): value is string => Boolean(value && value !== place)))] : [];
     const { ascent, descent } = lineMetrics(size, "story");
@@ -355,8 +356,13 @@ export function layoutMemory(story: Story, number: number, _strict = false,
     let used = 1;
     for (let count = maximum; count >= 1; count--) {
       page.text.length = captionLines;
-      const note = printNote(story, page, remaining.slice(0, count), opening, dimensions, caption);
-      const area = photoArea(page, dimensions, caption, note, warm);
+      let currentCaption = caption;
+      if (warm && count === 1) {
+        page.text.length = 0;
+        currentCaption = memoryCaption(story, page, opening, dimensions, false, true);
+      }
+      const note = printNote(story, page, remaining.slice(0, count), opening, dimensions, currentCaption);
+      const area = photoArea(page, dimensions, currentCaption, note, warm);
       if (count > 1) {
         const candidate = collage(remaining.slice(0, count), area, story.photoFit, warm);
         if (!candidate.usable) continue;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download,X } from "lucide-react";
+import { Check,Download,X } from "lucide-react";
 import Link from "next/link";
 import {useRouter,useSearchParams} from "next/navigation";
 import type { readBook } from "@7book/domain/books";
@@ -224,7 +224,7 @@ export function BookPreview({ project,actor, book: data, requested, memory, zoom
   }
   const output = !collaborator && <section className={`workspace-section form-stack${downloadFocus?" focused-download":""}`} id="export">
         {downloadFocus&&<div className="download-heading">
-          {currentExport?.state==="done"&&<span className="download-ready">Ready to download</span>}
+          {currentExport?.state==="done"&&<span className="download-ready"><Check size={16} aria-hidden="true"/>Ready to download</span>}
           <h1 ref={downloadHeading} tabIndex={-1}>{book.title}</h1>
           {downloadCover&&<div className="download-cover"><PrintPage page={downloadCover} dimensions={{width:scene.width,height:scene.height}} source={asset=>asset.startsWith("map-")?"":`/api/photos/${asset}/thumbnail`}/></div>}
           <small>{scene.pages.length} pages · {bookFormats[book.size].label.split(" · ").at(-1)}{focusedReady&&<> · <time suppressHydrationWarning dateTime={currentExport.created_at.toISOString()}>Made {new Intl.DateTimeFormat("en-AU", {dateStyle:"medium"}).format(currentExport.created_at)}</time></>}</small>

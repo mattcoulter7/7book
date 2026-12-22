@@ -17,9 +17,26 @@ import browse from "../../BrowseGallery.module.css";
 import task from "./UploadTask.module.css";
 
 type Transfer = { id: string; name: string; bytes: number; size: number; error: boolean };
+type LocalPreview = { key: string; name: string; url?: string; unavailable?: boolean };
 type Gallery = Awaited<ReturnType<typeof import("@7book/domain/account-gallery").readAccountGallery>>;
 const isSidecar = (file: File) => /\.(?:xmp|json)$/iu.test(file.name) && file.size <= 200_000 && file.size > 0;
 const units = (bytes: number) => bytes < 1024 ? bytes + " B" : bytes < 1024 * 1024 ? Math.round(bytes / 1024) + " KB" : (bytes / 1024 ** 2).toFixed(1) + " MB";
+
+async function smallPreview(file: File) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 192 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Preview unavailable");
+    context.fillStyle = "#fffcf6";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Preview unavailable")), "image/jpeg", 0.86));
+  } finally { bitmap.close(); }
+}
 
 type PhotoPageWithReceipts = PhotoPage & { receipts?: Awaited<ReturnType<typeof readProjectUploadReceipts>>; credits?: number };
 export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = false, credits, allowGoogle = false, drive, heading, children, bookIntent, external }: {
@@ -36,9 +53,12 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const folder = useRef<HTMLInputElement>(null);
   const [canUseFolder, setCanUseFolder] = useState(false);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
-  const [localThumbs, setLocalThumbs] = useState<string[]>([]);
+  const [localThumbs, setLocalThumbs] = useState<LocalPreview[]>([]);
   const [receivedThumbs, setReceivedThumbs] = useState<string[]>([]);
-  const localThumbUrls = useRef<string[]>([]);
+  const localPreviews = useRef<LocalPreview[]>([]);
+  const previewFiles = useRef(new WeakSet<File>());
+  const previewQueue = useRef(Promise.resolve());
+  const previewMounted = useRef(true);
   const [localExpected, setLocalExpected] = useState<Record<string, number>>({});
   const [page, setPage] = useState(initial);
   const photoPageUrl = `/api/projects/${project}/photos${bookIntent ? `?intent=${bookIntent}` : ""}`;
@@ -67,9 +87,41 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   const expected = receipts.reduce((total, entry) => total + (entry.expectedFiles ?? localExpected[entry.id] ?? entry.registeredFiles), 0)
     + Object.entries(localExpected).filter(([batch]) => !receipts.some(entry => entry.id === batch)).reduce((total, [, count]) => total + count, 0);
   const received = receipts.reduce((total, entry) => total + entry.receivedFiles, 0);
-  const previews = localThumbs.length ? localThumbs : receivedThumbs;
-  const previewStrip = previews.length > 0 && <div className={task.previews} aria-label="Selected photos">{previews.map(url => <img key={url} src={url} alt="" />)}</div>;
-  useEffect(() => () => { localThumbUrls.current.forEach(URL.revokeObjectURL); }, []);
+  const previewStrip = (localThumbs.length || receivedThumbs.length) > 0 && <div className={task.previews} role="group" aria-label="Selected photos">
+    {localThumbs.length ? localThumbs.map(preview => preview.url ? <img key={preview.key} src={preview.url} alt="" /> :
+      <span key={preview.key} className={task.previewPending} role="img" aria-label={`${preview.unavailable ? "Preview unavailable for" : "Preparing preview for"} ${preview.name}`}><Image size={20} aria-hidden="true" /></span>) :
+      receivedThumbs.map(url => <img key={url} src={url} alt="" />)}
+  </div>;
+  function queueLocalPreviews(files: File[]) {
+    const queued: { preview: LocalPreview; file: File }[] = [];
+    for (const file of files) {
+      if (localPreviews.current.length >= 6) break;
+      if (!/^image\/(?:jpeg|png|webp)$/u.test(file.type) && !/\.(?:jpe?g|png|webp)$/iu.test(file.name)) continue;
+      if (previewFiles.current.has(file)) continue;
+      previewFiles.current.add(file);
+      const preview = { key: crypto.randomUUID(), name: file.name };
+      localPreviews.current.push(preview); queued.push({ preview, file });
+    }
+    if (!queued.length) return;
+    setLocalThumbs([...localPreviews.current]);
+    previewQueue.current = previewQueue.current.then(async () => {
+      for (const { preview, file } of queued) {
+        if (!previewMounted.current) return;
+        try {
+          const blob = await smallPreview(file);
+          if (!previewMounted.current) return;
+          preview.url = URL.createObjectURL(blob);
+        } catch {
+          preview.unavailable = true;
+        }
+        if (previewMounted.current) setLocalThumbs([...localPreviews.current]);
+      }
+    });
+  }
+  useEffect(() => {
+    previewMounted.current = true;
+    return () => { previewMounted.current = false; localPreviews.current.forEach(preview => { if (preview.url) URL.revokeObjectURL(preview.url); }); };
+  }, []);
   useEffect(() => {
     if (!bookTask || localThumbs.length || !receiptId) return;
     const stop = new AbortController();
@@ -164,10 +216,12 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
   useEffect(() => {
     setCanUseFolder("webkitdirectory" in document.createElement("input"));
     const uploader = forBook(project);
-    const update = () => setTransfers(uploader.getFiles().filter((file) => !file.progress.uploadComplete && (!bookIntent || file.meta.bookIntent === bookIntent)).map((file) => ({
-      id: file.id, name: file.name, bytes: Number(file.progress.bytesUploaded || 0),
-      size: file.progress.bytesTotal ?? file.size ?? 0, error: Boolean(file.error),
-    })));
+    const update = () => {
+      const active = uploader.getFiles().filter((file) => !file.progress.uploadComplete && (!bookIntent || file.meta.bookIntent === bookIntent));
+      setTransfers(active.map(file => ({ id: file.id, name: file.name, bytes: Number(file.progress.bytesUploaded || 0),
+        size: file.progress.bytesTotal ?? file.size ?? 0, error: Boolean(file.error) })));
+      if (bookIntent) queueLocalPreviews(active.flatMap(file => file.data instanceof File ? [file.data] : []));
+    };
     update();
     uploader.on("state-update", update);
     return () => { uploader.off("state-update", update); };
@@ -213,8 +267,7 @@ export function BookPhotos({ project, initial, uploadOnly = false, allowReuse = 
       forBook(project).addFiles(prepared);
       if (bookTask) {
         setLocalExpected(prior=>({ ...prior, ...Object.fromEntries(prepared.map(file=>[file.meta.batch,Number(file.meta.expectedFiles)])) }));
-        const urls = photos.filter(file=>/^image\/(?:jpeg|png|webp)$/u.test(file.type) || /\.(?:jpe?g|png|webp)$/iu.test(file.name)).slice(0, Math.max(0,6-localThumbUrls.current.length)).map(file=>URL.createObjectURL(file));
-        localThumbUrls.current.push(...urls); setLocalThumbs([...localThumbUrls.current]);
+        queueLocalPreviews(photos);
         if (photos.length) closeSources();
       }
     } catch { messages.push("Some files were already added. Check the transfer list."); }

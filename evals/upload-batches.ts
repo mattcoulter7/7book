@@ -60,6 +60,8 @@ async function verifyLargeReuse(page: Page, owner: string, project: string, asse
   const gallery = page.getByRole("region", { name: "Photos", exact: true });
   await gallery.getByRole("combobox", { name: "Group photos by" }).selectOption("upload");
   const group = gallery.locator(`[data-gallery-group="${batch}"]`);
+  await group.waitFor({ state: "attached" });
+  await group.scrollIntoViewIfNeeded();
   await group.getByRole("checkbox").press("Space");
   await gallery.getByText(`${assets.length} selected`, { exact: true }).waitFor();
   await gallery.getByRole("button", { name: "Use in book", exact: true }).click();
@@ -148,6 +150,8 @@ async function check() {
       const chooser = page.getByRole("combobox", { name: "Group photos by" });
       await chooser.selectOption("upload");
       const group = page.locator(`[data-gallery-group="${first.id}"]`);
+      await group.waitFor({ state: "attached" });
+      await group.scrollIntoViewIfNeeded();
       await group.getByRole("heading", { name: archiveName, exact: true }).waitFor();
       assert.equal(await chooser.inputValue(), "upload");
       assert.equal(await group.locator("[data-gallery-photo]").count(), 2);

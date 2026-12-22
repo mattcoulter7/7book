@@ -14,7 +14,7 @@ export default async function Places({ searchParams }: { searchParams: Promise<{
   const places = await readPlaceDirectory(user.id);
   const { place, q, sort,saved } = await searchParams;
   const selected = places.find(item => item.id === place || place && item.aliasIds.includes(place));
-  if (!selected) return <PersonalPlaces places={places} canAddDetails />;
+  if (!selected) return <PersonalPlaces places={places} owner={user.id} canAddDetails />;
   const scenes = await Promise.all([...new Set(selected.visits.map(({ project }) => project))].map(async project => [project, await readBookOccurrences(user.id, project)] as const));
   const occurrences = new Map(scenes);
   const date = new Intl.DateTimeFormat("en-AU", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });

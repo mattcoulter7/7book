@@ -100,6 +100,10 @@ async function run() {
     try {
       await page.getByRole("heading",{name:"Adding your photos",exact:true}).waitFor();
       await page.getByRole("progressbar",{name:"Upload progress",exact:true}).waitFor();
+      await page.waitForFunction(()=>{
+        const previews=[...document.querySelectorAll<HTMLImageElement>("[aria-label='Selected photos'] img")];
+        return previews.length===4&&previews.every(image=>image.complete&&image.naturalWidth>0&&image.naturalHeight>0&&Math.max(image.naturalWidth,image.naturalHeight)<=192);
+      });
       await intakeCapture(page,"03-actual-transfer");
     } finally { releaseTransfer(); }
     const approve = page.getByRole("button", { name: "Approve processing", exact: true });

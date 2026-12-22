@@ -82,7 +82,7 @@ export default async function Photos({ searchParams }: { searchParams: Promise<{
     placeId: detail.metadata.googlePlaceId ?? undefined, context: book } : undefined;
   return <section className="workspace-content account-gallery">
     {!make&&!batch&&!placeRecord&&<PhotoAccessTabs shared={false} compact />}
-    {!batch&&!placeRecord&&transfers&&upload&&<BookPhotos project={upload} initial={transfers} uploadOnly external={process.env.AI_PRIVACY_MODE === "external"}
+    {!batch&&!placeRecord&&transfers&&upload&&<BookPhotos key={intent??upload} project={upload} initial={transfers} uploadOnly external={process.env.AI_PRIVACY_MODE === "external"}
       bookIntent={intent} credits={balance?.available} allowGoogle={googlePickerEnabled} drive={googleDriveConfig()} />}
     {!make&&<PhotoGallery key={`${date ?? ""}:${location.data ?? ""}:${book ?? ""}:${batch??""}:${placeRecord?.id??""}`} initial={data} initialPhoto={photo}
       initialDay={date} initialMap={map} accountScope={user.id} placeScope={placeRecord?.id} placePresentation={placeRecord?{title:placeRecord.nickname??placeRecord.name,returnPath:placeReturn}:undefined}

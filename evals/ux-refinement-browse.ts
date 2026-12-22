@@ -36,8 +36,20 @@ async function main() {
       async function capture(name:string, target:Page=page, role="owner", inFlight=false) {
         await target.evaluate(async()=>{
           await document.fonts.ready;
-          const visible=[...document.querySelectorAll<HTMLImageElement>(".welcome-hero img,[data-gallery-photo] img,[data-memory-card] img,.received-photos img,.board-picture img")].filter(img=>{const rect=img.getBoundingClientRect();return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight});
-          for(const img of visible)await img.decode();
+          const photoSelector=".welcome-hero img,[data-gallery-photo] img,[data-memory-card] img,.received-photos img,.board-picture img";
+          // Rows may mount or resize while thumbnails decode. Settle the actual
+          // visible population, including rows added after the initial paint.
+          for(let i=0;i<3;i++){
+            for(const img of document.querySelectorAll<HTMLImageElement>(photoSelector)){
+              const rect=img.getBoundingClientRect();
+              if(rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight)await img.decode();
+            }
+            await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+          }
+          for(const img of document.querySelectorAll<HTMLImageElement>(photoSelector)){
+            const rect=img.getBoundingClientRect();
+            if(rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight&&(!img.complete||img.naturalWidth===0))throw new Error("Visible photo thumbnails have not loaded");
+          }
           if(!document.querySelector("[data-photo-drag-preview]"))for(const frame of document.querySelectorAll<SVGImageElement>(".book-leaf svg image,.book-card .cover svg image")) {
             const href=frame.getAttribute("href");if(!href)continue;
             const bounds=frame.getBoundingClientRect();if(bounds.bottom<=0||bounds.top>=innerHeight)continue;
@@ -47,13 +59,16 @@ async function main() {
         await target.screenshot({path:`${path}/${name}.png`});
         if(!inFlight)await target.screenshot({path:`${path}/${name}-full.png`,fullPage:true});
         const geometry=await target.evaluate(()=>{
-          const rect=(selector:string)=>{const node=document.querySelector(selector);if(!node)return null;const b=node.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height};};
-          return {overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,scroll:scrollY,header:rect(".horizontal-header"),photo:rect(".tile-image"),tile:rect("[data-gallery-photo]"),memory:rect("[data-memory-card]"),toolbar:rect(".gallery-selection-bar"),shelf:rect(".book-card .cover"),focus:document.activeElement?.getAttribute("aria-label")??document.activeElement?.textContent?.trim().slice(0,60)};
+          const regions=Object.fromEntries(Object.entries({header:".horizontal-header",photo:".tile-image",tile:"[data-gallery-photo]",memory:"[data-memory-card]",toolbar:".gallery-selection-bar",shelf:".book-card .cover"}).map(([name,selector])=>{
+            const node=document.querySelector(selector);if(!node)return [name,null];const b=node.getBoundingClientRect();return [name,{x:b.x,y:b.y,width:b.width,height:b.height}];
+          }));
+          return {overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,scroll:scrollY,...regions,focus:document.activeElement?.getAttribute("aria-label")??document.activeElement?.textContent?.trim().slice(0,60)};
         });
         assert.ok(geometry.overflow<=1,`${name} overflows at ${viewport.width}`);
         await writeFile(`${path}/${name}.json`,JSON.stringify({viewport,role,route:target.url(),geometry,inFlight},null,2));
       }
       async function runCase(id:string, run:()=>Promise<void>) {
+        if(process.env.REFINEMENT_CASES&&!process.env.REFINEMENT_CASES.split(",").includes(id)){results.push({id,viewport,result:"NOT RUN",reason:"Targeted rerun requested"});return;}
         try { await run();results.push({id,viewport,result:"CAPTURED"});console.log(`${id} ${viewport.width} assertions passed`); }
         catch(error) { results.push({id,viewport,result:"FAIL",reason:String(error)});console.error(`${id} ${viewport.width}`,error);await page.screenshot({path:`${path}/${id}-failure.png`}).catch(()=>{}); }
       }
@@ -101,12 +116,40 @@ async function main() {
         await page.getByRole("button",{name:"By place",exact:true}).click();assert.equal(await page.locator("[data-memory-card]").count(),2);await capture("22-by-place");
         await page.locator(`[data-memory-card="${fixture.visits[3].id}"]`).getByRole("link",{name:"Page 5",exact:true}).click();await page.locator("#book-pages").waitFor();await page.goBack();await search.waitFor();assert.equal(await search.inputValue(),"Brighton Beach");
       });
+      await runCase("20-22-feedback",async()=>{
+        const before=(await readBook(owner,bayside))!;
+        await page.goto(`${bookRoute}?view=book`);await page.locator("#book-settings").click();
+        const settings=page.getByRole("dialog",{name:"Book settings",exact:true});await settings.getByText("Preview ready",{exact:true}).waitFor();
+        const colour=settings.locator("label").filter({hasText:/^Cover colour/u}).locator("select");assert.equal(await colour.count(),1);const current=await colour.inputValue();
+        let change:string|undefined,undone=false;
+        try{
+          const pendingPreview=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().postDataJSON()?.type==="previewBookSettings"&&response.request().postDataJSON()?.settings?.cover_color===(current==="coral"?"butter":"coral"));
+          await colour.selectOption(current==="coral"?"butter":"coral");assert.ok((await pendingPreview).ok());await settings.getByText("Preview ready",{exact:true}).waitFor();
+          const pending=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().postDataJSON()?.input?.op==="settingsApply");await settings.getByRole("button",{name:/^Apply(?: changes)?$/u}).click();const saved=await pending;assert.ok(saved.ok());change=(await saved.json()).change;assert.ok(change);
+          await settings.waitFor({state:"hidden"});await page.getByRole("button",{name:"Undo book settings",exact:true}).waitFor();
+          await page.getByRole("link",{name:"Photos",exact:true}).click();const undo=page.getByRole("button",{name:"Undo book settings",exact:true});await undo.waitFor();await capture("20-undo");
+          const first=(await page.locator("[data-gallery-photo] .tile-image").first().boundingBox())!;assert.ok(first.y<=(viewport.width===390?557:388));assert.ok(first.y+first.height<viewport.height);
+          await page.getByRole("link",{name:"Memories",exact:true}).click();await undo.waitFor();await page.getByRole("button",{name:"By day",exact:true}).click();await page.getByRole("textbox",{name:"Search memories",exact:true}).fill("");await capture("22-undo");
+          const memory=(await page.locator("[data-memory-card]").first().boundingBox())!;assert.ok(memory.y+memory.height<=viewport.height);
+          await undo.click();await undo.waitFor({state:"hidden"});undone=true;assert.deepEqual((await readBook(owner,bayside))!.scene.pages,before.scene.pages);
+        }finally{
+          if(change&&!undone){await page.goto(`${bookRoute}?view=book`);const undo=page.getByRole("button",{name:"Undo book settings",exact:true});await undo.waitFor();await undo.click();await undo.waitFor({state:"hidden"});}
+        }
+      });
       await runCase("23-24",async()=>{
         await page.goto("/photos");const gallery=page.getByRole("region",{name:"Photos",exact:true});await gallery.locator("[data-gallery-photo]").first().waitFor();await capture("23");
         assert.equal(await gallery.locator("[data-gallery-photo]").count(),(await readAccountGallery(owner)).total);
         await gallery.getByRole("button",{name:"Select",exact:true}).click();await gallery.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true}).click();
         const toolbar=gallery.getByRole("toolbar",{name:"Selected photo actions"});await toolbar.getByText("1 selected",{exact:true}).waitFor();await capture("24");
         await toolbar.getByRole("button",{name:"Clear selection",exact:true}).click();await toolbar.waitFor({state:"hidden"});
+        const uploadGallery=await readAccountGallery(owner);
+        const recordedUpload=uploadGallery.photos.find(photo=>photo.upload)?.upload;assert.ok(recordedUpload);
+        await page.goto("/photos");
+        const groupBy=page.getByRole("combobox",{name:"Group photos by"});await groupBy.selectOption("upload");
+        const uploadGroup=page.locator(`[data-gallery-group="${recordedUpload.id}"]`);
+        await uploadGroup.getByRole("heading",{name:recordedUpload.archiveNames.join(", ")||"Upload",exact:true}).waitFor();
+        assert.equal(await groupBy.inputValue(),"upload");
+        assert.equal(await uploadGroup.locator("[data-gallery-photo]").count(),uploadGallery.photos.filter(photo=>photo.upload?.id===recordedUpload.id).length);
       });
       await runCase("25-26",async()=>{
         const asset=fixture.photos[0].id;const expected=await readReuseDestinations(owner,[asset]);
@@ -171,7 +214,7 @@ async function main() {
       });
       await context.tracing.stop({path:`${path}/browse-trace.zip`});await context.close();
     }
-  }finally{await browser.close();await pool.query("DELETE FROM session WHERE id=ANY($1::uuid[])",[sessions.map(session=>session.id)]);await writeFile(`${evidence}/results.json`,JSON.stringify(results,null,2));}
+  }finally{await browser.close();await pool.query("DELETE FROM session WHERE id=ANY($1::text[])",[sessions.map(session=>session.id)]);await writeFile(`${evidence}/results.json`,JSON.stringify(results,null,2));}
   if(results.some(result=>(result as {result:string}).result==="FAIL"))process.exitCode=1;
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>pool.end());

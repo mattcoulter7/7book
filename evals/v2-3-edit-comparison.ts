@@ -31,6 +31,11 @@ async function main(){
         const frame=document.querySelector<HTMLElement>("[data-frame-asset][aria-pressed=true]"),header=document.querySelector(".horizontal-header");if(!frame||!header)return false;
         const rect=frame.getBoundingClientRect(),top=header.getBoundingClientRect().bottom;return rect.top>=top-1&&rect.bottom<=innerHeight+1;
       });
+      const visibleUndo=(label:string)=>page.waitForFunction(label=>{
+        const undo=document.querySelector(`[aria-label="${label}"]`),header=document.querySelector(".horizontal-header");
+        if(!undo||!header)return false;
+        const rect=undo.getBoundingClientRect();return rect.top>=header.getBoundingClientRect().bottom&&rect.bottom<=innerHeight;
+      },label);
       const capture=async(name:string)=>{await page.evaluate(async()=>{await document.fonts.ready;await Promise.all([...document.images].filter(image=>{const rect=image.getBoundingClientRect();return rect.width>0&&rect.bottom>0&&rect.top<innerHeight}).map(image=>image.decode().catch(()=>{})));});await page.screenshot({path:`${folder}/${name}.png`});};
       const mutate=async(action:()=>Promise<unknown>)=>{const [response]=await Promise.all([page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().method()==="POST"),action()]);assert.ok(response.ok(),await response.text());};
       await page.getByRole("button",{name:"Swap",exact:true}).click();
@@ -38,7 +43,9 @@ async function main(){
       await mutate(()=>alternative.click());
       await page.getByRole("button",{name:"Undo photo change",exact:true}).waitFor();
       const replaced=(await readMemory(owner,project,memory))!.picks.map(item=>item.asset);
-      assert.equal(replaced.includes(frame.asset),false);assert.equal(replaced.length,picks.length);await visibleFrame();await capture("swapped");
+      assert.equal(replaced.includes(frame.asset),false);assert.equal(replaced.length,picks.length);await visibleFrame();
+      await visibleUndo("Undo photo change");
+      await capture("swapped");
       await mutate(()=>page.getByRole("button",{name:"Undo photo change",exact:true}).click());await selected.waitFor();
       assert.deepEqual((await readMemory(owner,project,memory))!.picks.map(item=>item.asset).sort(),picks);await visibleFrame();await capture("undo");
       await page.getByRole("button",{name:"Crop",exact:true}).click();
@@ -46,6 +53,7 @@ async function main(){
       await page.keyboard.press(frame.crop.w<frame.width*.95?(frame.crop.x>1?"ArrowRight":"ArrowLeft"):(frame.crop.y>1?"ArrowDown":"ArrowUp"));await capture("crop");
       await mutate(()=>page.getByRole("button",{name:"Done",exact:true}).click());
       const undoCrop=page.getByRole("button",{name:"Undo crop",exact:true});await undoCrop.waitFor();
+      await visibleUndo("Undo crop");
       const cropped=(await readBook(owner,project))!.scene.pages.flatMap(item=>item.frames).find(item=>item.asset===frame.asset&&item.crop.w===frame.crop.w&&item.crop.h===frame.crop.h)!;
       assert.notDeepEqual(cropped.crop,frame.crop);await capture("cropped");
       await mutate(()=>undoCrop.click());await undoCrop.waitFor({state:"detached"});
@@ -62,8 +70,9 @@ async function main(){
       assert.equal((await readBook(owner,project))!.book.revision,revisionBeforePreview);
       await page.locator("#book-settings").click();await page.getByRole("dialog",{name:"Book settings"}).waitFor();await page.getByText("Preview ready",{exact:true}).waitFor();
       await page.getByLabel("Book size",{exact:true}).selectOption(target);await page.locator(`[data-size-preview="${target}"]`).waitFor();
-      await mutate(()=>page.getByRole("button",{name:"Apply",exact:true}).click());
+      await mutate(()=>page.getByRole("button",{name:"Apply changes",exact:true}).click());
       const undoSize=page.getByRole("button",{name:"Undo book settings",exact:true});await undoSize.waitFor();
+      await visibleUndo("Undo book settings");
       const reflowed=(await readBook(owner,project))!;assert.equal(reflowed.book.size,target);assert.deepEqual(Object.keys(bookOccurrences(reflowed.scene).byMemory).sort(),Object.keys(bookOccurrences(before.scene).byMemory).sort());await selected.waitFor();
       assert.equal((await context.request.get(`/api/projects/${project}/workspace?sizePreview=${target}&revision=${revisionBeforePreview}`)).status(),409,"A preview requested against a stale revision must be rejected");
       await selected.scrollIntoViewIfNeeded();await capture("resized");
@@ -83,7 +92,7 @@ async function main(){
         await settings.getByText("Preview ready",{exact:true}).waitFor();
         await settings.getByText("Pages and paper",{exact:true}).click();
         assert.equal(await settings.getByRole("checkbox",{name:"Include closing page",exact:true}).isChecked(),!current.book.include_closing);
-        await mutate(()=>settings.getByRole("button",{name:"Apply",exact:true}).click());
+        await mutate(()=>settings.getByRole("button",{name:"Apply changes",exact:true}).click());
         const rebased=(await readBook(owner,project))!;
         assert.equal(rebased.book.size,target);
         assert.equal(rebased.book.include_closing,!current.book.include_closing,"Rebase must retain the other editor's untouched choice");

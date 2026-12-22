@@ -115,12 +115,12 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
     </button>
     {draft&&<dialog ref={dialog} className="book-task-dialog settings-task" aria-label="Book settings" onCancel={event=>{event.preventDefault();close();}}>
       <div className="task-dialog-header"><h2>Book settings</h2><button type="button" className="quiet icon-button" aria-label="Cancel book settings" disabled={saving} onClick={close}><X size={20}/></button></div>
-      <div className="size-preview-card" data-size-preview={preview?.settings.size??book.size} aria-label="Current book size preview">
+      <div className="size-preview-card" data-size-preview={preview?.settings.size??book.size} role="group" aria-label="Book size preview">
         {thumbnailPage&&<PrintPage page={thumbnailPage} dimensions={shownDimensions} source={source}/>}
-        <div><strong>{preview?bookFormats[preview.settings.size].label:bookFormats[book.size].label}</strong>
+        <div><strong>{bookFormats[preview?.settings.size??book.size].label.split(" · ").at(-1)}</strong>
           <p>{preview?.pages??scene.pages.length} pages{preview&&` · ${preview.collages} collages`}</p>
           {preview&&<small>{preview.insidePages} inside pages</small>}
-          <p role="status">{loading?"Updating preview…":!exact?"Current or last preview":"Preview ready"}</p>
+          <p role="status" className={exact&&!loading?"sr-only":undefined}>{loading?"Updating preview…":!exact?"Current or last preview":"Preview ready"}</p>
           {preview&&exact&&(preview.addedPhotos>0||preview.removedPhotos>0)&&<small>{preview.addedPhotos} added · {preview.removedPhotos} removed from automatic picks</small>}
         </div>
       </div>
@@ -135,12 +135,13 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
         <optgroup label="Paper sizes">{paperBookSizes.map(size=><option key={size} value={size}>{bookFormats[size].label}</option>)}</optgroup>
       </select></label>
       <div className="settings-pairs">
-        <label>Layout<select value={draft.page_layout} disabled={saving} onChange={event=>field("page_layout",event.target.value as BookSettings["page_layout"])}><option value="auto">Collages</option><option value="single">Single photos</option></select></label>
-        <label>Photos per memory<select aria-label="Photos per memory" value={draft.pick_count} disabled={saving} onChange={event=>field("pick_count",Number(event.target.value) as BookSettings["pick_count"])}>{Array.from({length:7},(_,i)=><option key={i+1}>{i+1}</option>)}</select></label>
+        <label>Page layout<select value={draft.page_layout} disabled={saving} onChange={event=>field("page_layout",event.target.value as BookSettings["page_layout"])}><option value="auto">Auto collages</option><option value="single">Single photos</option></select></label>
+        <label>Max photos per memory<select value={draft.pick_count} disabled={saving} onChange={event=>field("pick_count",Number(event.target.value) as BookSettings["pick_count"])}>{Array.from({length:7},(_,i)=><option key={i+1}>{i+1}</option>)}</select></label>
         <label>Photo framing<select aria-label="Photo framing" value={draft.photo_fit} disabled={saving} onChange={event=>field("photo_fit",event.target.value as BookSettings["photo_fit"])}><option value="fill">Fill frames</option><option value="fit">Fit whole photos</option></select></label>
-        <label>Cover colour<select value={draft.cover_color} disabled={saving} onChange={event=>field("cover_color",event.target.value as BookSettings["cover_color"])}><option value="paper">Paper</option><option value="plum">Plum</option><option value="butter">Butter</option><option value="coral">Coral</option></select></label>
+        <label>Cover colour<select value={draft.cover_color} disabled={saving} onChange={event=>field("cover_color",event.target.value as BookSettings["cover_color"])}><option value="paper">Cream</option><option value="plum">Plum</option><option value="butter">Butter</option><option value="coral">Coral</option></select></label>
       </div>
-      <label className="check-line"><input type="checkbox" checked={draft.captions} disabled={saving} onChange={event=>field("captions",event.target.checked)}/>Place and date captions</label>
+      <label className="check-line"><input type="checkbox" checked={draft.captions} disabled={saving} onChange={event=>field("captions",event.target.checked)}/>Print place and date captions</label>
+      <div className="settings-more">
       <details><summary>Pages and paper</summary>
         <label>Inside pages<select value={draft.paper_style} disabled={saving} onChange={event=>field("paper_style",event.target.value as BookSettings["paper_style"])}><option value="warm">Warm paper</option><option value="tinted">Coloured paper</option></select></label>
         {([["include_cover","Include cover page"],["map","Include memory map and places"],["include_closing","Include closing page"]] as const).map(([name,label])=>
@@ -151,10 +152,11 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
         {[...audience,...(draft.audience??[]).filter(key=>!audience.some(option=>option.key===key)).map(key=>({key,label:"Unavailable profile"}))].filter(option=>option.label.toLowerCase().includes(audienceQuery.toLowerCase())).map(option=>
           <label key={option.key} className="check-line"><input type="checkbox" checked={draft.audience?.includes(option.key)??false} disabled={saving} onChange={event=>field("audience",event.target.checked?[...(draft.audience??[]),option.key]:(draft.audience??[]).filter(key=>key!==option.key))}/>{option.label}</label>)}
       </details>}
-      {preview&&exact&&preview.issues.map((item,index)=><p role="status" key={index}>{item}</p>)}
-      {preview&&exact&&preview.warnings.length>0&&<p role="status">{new Set(preview.warnings.map(warning=>warning.asset)).size} photos below recommended resolution.</p>}
+      </div>
+      {preview&&exact&&preview.issues.map((item,index)=><p className="settings-warning" role="status" key={index}>{item}</p>)}
+      {preview&&exact&&preview.warnings.length>0&&<p className="settings-warning" role="status">{new Set(preview.warnings.map(warning=>warning.asset)).size} photos below recommended resolution.</p>}
       <div className="photo-actions settings-apply"><button className="quiet" type="button" disabled={saving} onClick={close}>Cancel</button>
-        <button className="coral" type="button" disabled={!exact||loading||saving||Boolean(issue)||Boolean(preview?.blocked)} onClick={()=>void apply()}>{saving?"Applying…":"Apply"}</button></div>
+        <button className="coral" type="button" disabled={!exact||loading||saving||Boolean(issue)||Boolean(preview?.blocked)} onClick={()=>void apply()}>{saving?"Applying…":"Apply changes"}</button></div>
     </dialog>}
   </>;
 }

@@ -117,7 +117,7 @@ async function main() {
     await page.keyboard.press("Escape");
     await page.goto(origin + bookPath + "?view=book");
     await page.locator("#book-settings").click();await page.getByRole("dialog",{name:"Book settings"}).waitFor();
-    await page.getByLabel("Photos per memory").selectOption("2");await page.getByText("Preview ready",{exact:true}).waitFor();await page.getByRole("button",{name:"Apply",exact:true}).click();
+    await page.getByLabel("Max photos per memory").selectOption("2");await page.getByText("Preview ready",{exact:true}).waitFor();await page.getByRole("button",{name:"Apply changes",exact:true}).click();
     await page.waitForFunction((url) => fetch(url).then((response) => response.json()).then((data) => data.memory.pick_count === 2),
       origin + endpoint + "?memory=" + memory);
     await page.goto(origin + memoryPath);
