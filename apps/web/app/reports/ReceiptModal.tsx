@@ -12,7 +12,10 @@ export function ReceiptModal({closePath,batch,children}:{closePath:string;batch:
     closing.current=true;
     dialog.current?.close();
     router.replace(closePath,{scroll:false});
-    requestAnimationFrame(()=>document.querySelector<HTMLElement>(`[data-upload-receipt="${batch}"]`)?.focus({preventScroll:true}));
+    requestAnimationFrame(()=>{
+      const target=document.querySelector<HTMLElement>(`[data-upload-receipt="${batch}"]`)??document.getElementById("reports-heading");
+      target?.focus({preventScroll:true});
+    });
   };
   useLayoutEffect(()=>{
     const element=dialog.current;

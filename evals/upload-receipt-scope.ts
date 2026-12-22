@@ -3,7 +3,8 @@ import {randomUUID,createHash} from "node:crypto";
 import {pool,transaction} from "@7book/db";
 import {libraryImport,readAccountGallery} from "@7book/domain/account-gallery";
 import {readUploadReviews} from "@7book/domain/upload-review";
-import {readPhotoUploadReceipt,photoInUpload} from "@7book/domain/upload-receipt";
+import {readPhotoUploadReceipt,readPhotoUploadSummaries,photoInUpload} from "@7book/domain/upload-receipt";
+import {lock} from "@7book/ai";
 import {browseGalleryResults, createGallerySelection, toggleGalleryDays} from "@7book/domain/gallery-selection";
 import {readPhotoSearch} from "@7book/domain/photo-search";
 import {changePhotoPlacement} from "@7book/domain/photo-placement";
@@ -29,6 +30,18 @@ async function run(){
     }
     await tx.query("INSERT INTO imported_photo_name(batch,directory,filename,asset) VALUES($1,'','reused.jpg',$2)",[second,photos[0]]);
     await tx.query("UPDATE asset SET deleted_at=now() WHERE id=$1",[photos[650]]);
+    await tx.query("UPDATE import_batch SET archive_names=ARRAY['Trip photos.zip'] WHERE id=$1",[first]);
+    for(const [asset,version] of [[photos[0],lock.preprocessingVersion],[outside[0],lock.preprocessingVersion],[photos[1],lock.preprocessingVersion-1],[photos[650],lock.preprocessingVersion]] as const){
+      await tx.query("INSERT INTO asset_derivative(asset,purpose,preprocess_version,storage_key,width,height,checksum) VALUES($1,'thumb',$2,$1::uuid::text,160,120,$3)",[asset,version,createHash("sha256").update(asset+":thumb").digest("hex")]);
+    }
+    const {rows:[approval]}=await tx.query<{id:string}>("INSERT INTO import_approval(batch,quote,review_key,approved_at) VALUES($1,'{}','fixture',now()-interval '2 hours') RETURNING id",[first]);
+    await tx.query(`INSERT INTO photo_assessment_usage(owner,asset,approval,model,created_at,reassessment,input_tokens,output_tokens,measured,currency,estimated_cost,actual_cost_usd)
+      VALUES($1,$2,$5,'fixture',now()-interval '1 hour',false,100,100,true,'AUD',0.04,0.02),
+      ($1,$3,$5,'fixture',now()-interval '1 hour',false,100,100,true,'AUD',0.03,NULL),
+      ($1,$4,$5,'fixture',now()-interval '1 hour',false,100,100,true,NULL,NULL,NULL)`,[owner,photos[0],photos[1],photos[2],approval.id]);
+    await tx.query("INSERT INTO billing_account(owner) VALUES($1) ON CONFLICT DO NOTHING",[owner]);
+    const {rows:[lot]}=await tx.query<{id:string}>("INSERT INTO credit_lot(owner,kind,source,granted,available,consumed,effective_at) VALUES($1,'adjustment','fixture',1,0,1,now()-interval '1 hour') RETURNING id",[owner]);
+    await tx.query("INSERT INTO credit_entry(owner,lot,action,amount,business_key,photo_asset) VALUES($1,$2,'consume',1,'fixture',$3)",[owner,lot.id,photos[0]]);
   });
   const expected=new Set(photos.slice(0,650));
   const a=await readAccountGallery(owner,undefined,false,undefined,{batch:first,limit:600});
@@ -44,6 +57,15 @@ async function run(){
   assert.equal(secondReceipt.photos,8);assert.equal(secondReceipt.credits,0);assert.equal(secondReceipt.assessed,0);
   const receipt=await readPhotoUploadReceipt(owner,first);
   assert.equal(receipt.photos,650);assert.equal(receipt.recordedPhotos,651);
+  assert.equal(receipt.representative,photos[0]);assert.equal(receipt.title,"Trip photos.zip");
+  assert.equal(receipt.assessed,3);assert.equal(receipt.credits,1);assert.equal(receipt.unpriced,1);
+  assert.deepEqual(receipt.costs,[{currency:"AUD",cost:0.03,actual:false},{currency:"USD",cost:0.02,actual:true}]);
+  assert.equal(secondReceipt.alreadyAssessed,1);
+  const summaries=await readPhotoUploadSummaries(owner,[first,second,other]);
+  const {books:_,...firstSummary}=receipt;
+  const {books:__,...secondSummary}=secondReceipt;
+  assert.deepEqual(summaries.get(first),firstSummary);assert.deepEqual(summaries.get(second),secondSummary);assert.equal(summaries.has(other),false);
+  assert.equal((await readPhotoUploadSummaries(outsider,[first,second])).size,0);
   assert.deepEqual(new Set((await readUploadReviews(owner,0,25,undefined,undefined,false,undefined,true)).map(item=>item.id)),new Set([first,second]));
   assert.equal(receipt.books.length,0);
   await assert.rejects(readPhotoUploadReceipt(outsider,first),/Upload not found/);
