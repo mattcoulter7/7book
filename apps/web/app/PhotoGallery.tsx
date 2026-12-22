@@ -282,7 +282,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const selectionBar = useRef<HTMLDivElement>(null);
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
   const [selectionTop, setSelectionTop] = useState(68);
-  const previousGrid = useRef<{ selected: boolean; top: number } | undefined>(undefined);
+  const previousGrid = useRef<{ selected: boolean; count: number; barHeight: number; layout: string; top: number; scroll: number } | undefined>(undefined);
+  const tileSelectionAnchor = useRef(false);
   useLayoutEffect(() => {
     if (!browseCards) return;
     const header = document.querySelector<HTMLElement>(".horizontal-header");
@@ -294,11 +295,30 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }, [browseCards]);
   useLayoutEffect(() => {
     if (!browseCards || !scroll.current) return;
-    const top = scroll.current.getBoundingClientRect().top + window.scrollY;
+    const viewportTop=scroll.current.getBoundingClientRect().top;
+    const top=viewportTop+window.scrollY,barHeight=selectionBar.current?.getBoundingClientRect().height??0;
+    const layout=JSON.stringify([scopeKey,window.innerWidth,filter,sort,groupBy,showFilters,day,membership,matches?.query,Boolean(visibleOnMap),Boolean(similarPhotos)]);
     const previous = previousGrid.current;
-    if (previous && previous.selected !== selectionToolbarVisible && window.scrollY > 0) window.scrollBy({ top: top - previous.top, behavior: "instant" });
-    previousGrid.current = { selected: selectionToolbarVisible, top };
+    if(previous&&previous.layout===layout&&(previous.scroll>0||tileSelectionAnchor.current)&&(previous.selected!==selectionToolbarVisible||previous.count!==selectionCount||previous.barHeight!==barHeight)){
+      // Native scroll anchoring may already compensate some of the toolbar's
+      // changed height. Move only the remaining viewport difference.
+      const residual=viewportTop-(previous.top-previous.scroll);
+      if(Math.abs(residual)>0.5)window.scrollBy({top:residual,behavior:"instant"});
+    }
+    previousGrid.current={selected:selectionToolbarVisible,count:selectionCount,barHeight,layout,top,scroll:window.scrollY};
+    tileSelectionAnchor.current=false;
   });
+  function rememberGridPosition(){
+    if(!browseCards||!previousGrid.current||!scroll.current)return;
+    previousGrid.current.scroll=window.scrollY;
+    previousGrid.current.top=scroll.current.getBoundingClientRect().top+window.scrollY;
+  }
+  function captureGridInput(){tileSelectionAnchor.current=false;rememberGridPosition();}
+  useLayoutEffect(()=>{
+    if(!browseCards)return;
+    window.addEventListener("scroll",rememberGridPosition,{passive:true});
+    return()=>window.removeEventListener("scroll",rememberGridPosition);
+  },[browseCards]);
   useLayoutEffect(() => {
     const bar = selectionBar.current;
     if (!bar) return;
@@ -550,6 +570,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }
   function toggle(id: string, tile: string, extend = false) {
     if (busy || action) return;
+    rememberGridPosition();tileSelectionAnchor.current=true;
     if (snapshot) {
       if (!allSelected.has(id) && !snapshot.except.includes(id)) { setNotice("Clear the results selection to choose newly arriving photos."); return; }
       const range = extend ? rangeKeys(tile) : null;
@@ -901,6 +922,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     </div>);
   return <section className={`workspace-section wave-gallery${selecting ? " is-selecting" : ""}${" photo-gallery"}${browseCards ? ` ${browse.cards}${filterDetails ? ` ${browse.advanced}` : ""}${accountBrowse ? ` ${browse.account}` : ""}${batchScope || placePresentation ? ` ${browse.scoped}` : ""}` : ""}`} aria-label={reuse ? "Choose reusable photos" : "Photos"}
     style={{ "--gallery-selection-height": `${selectionBarHeight}px`, "--gallery-selection-top": `${selectionTop}px` } as CSSProperties}
+    onPointerDownCapture={captureGridInput} onKeyDownCapture={captureGridInput}
     onKeyDown={(event) => {
       if (inspecting || event.defaultPrevented || event.key !== "Escape" || busy) return;
       if (action) { event.stopPropagation(); closeAction(); }
@@ -1089,6 +1111,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                       else if (range) setSelection((current) => ({ ...current, range, anchor: current.anchor ?? photo.id }));
                     }
                     photoButtons.current.get(target)?.focus();
+                    if(event.shiftKey){rememberGridPosition();tileSelectionAnchor.current=true;}
                   }}>
                   {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading={browseCards && firstViewPhotos.has(photo.id) ? "eager" : "lazy"} decoding="async" /> : <ImageOff aria-hidden="true" />}
                   {photo.keeper && <span className="tile-keeper tile-badge" role="img" aria-label="Picked for the book" title="Picked for the book"><Star size={15} /></span>}
