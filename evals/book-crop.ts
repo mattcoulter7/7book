@@ -118,7 +118,7 @@ async function run() {
   const reverted = await changePhotoPlacement(owner, project, { op: "undoPlacement", change: movedPick.change, request: randomUUID() });
   assert.deepEqual(await projectionState(), protectedBefore, "Placement Undo restores reviewed ordering, hero, partial pins and crops");
   assert.deepEqual((await readBook(owner, project))!.scene.pages, savedReview.scene.pages, "Placement Undo restores the actual printed frames");
-  await assert.rejects(changePhotoPlacement(owner, project, { op: "undoPlacement", change: movedPick.change, request: randomUUID() }), /changed/i);
+  await assert.rejects(changePhotoPlacement(owner, project, { op: "undoPlacement", change: movedPick.change, request: randomUUID() }), { code: "PLACEMENT_CHANGED" });
 
   const secondMove = await changePhotoPlacement(owner, project, { op: "setPlace", revision: reverted.revision!,
     assets: [movedAsset], place: otherPlace, request: randomUUID() });
