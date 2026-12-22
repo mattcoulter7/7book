@@ -32,7 +32,7 @@ async function verifyGeometry(page: Page) {
     const issues: string[] = [];
     const width = document.documentElement.clientWidth;
     if (document.documentElement.scrollWidth > width + 1) issues.push("Document has horizontal overflow");
-    const title = grid.closest(".wave-gallery")!.querySelector(".section-heading h2")!;
+    const title = grid.closest(".wave-gallery")!.querySelector(".section-heading :is(h1,h2)")!;
     if (title.getBoundingClientRect().height > 54) issues.push("Gallery title breaks across too many lines");
     for (const group of grid.querySelectorAll("[data-gallery-group]")) {
       const bounds = group.getBoundingClientRect();
