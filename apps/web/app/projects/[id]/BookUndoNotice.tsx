@@ -2,14 +2,13 @@
 
 import {useEffect,useRef,useState} from "react";
 import {useRouter} from "next/navigation";
-import {workspaceRequest} from "./workspace-client";
+import {publishBookRevision,workspaceRequest} from "./workspace-client";
 import {occurrenceLink,type Occurrence} from "@7book/book/occurrences";
 import {revealProofReceipt,safeProofReturn,withProofReturn} from "./book-navigation";
 
 type Receipt={change:string;revision:number;selected?:Occurrence};
 const storage=(project:string,actor:string)=>"7book-settings-undo:"+actor+":"+project;
 const eventName="7book-book-settings-receipt";
-export const settingsRefreshEvent="7book-book-settings-refresh";
 export function publishSettingsReceipt(project:string,actor:string,receipt:Receipt){
   if(!receipt.change)return;
   try{sessionStorage.setItem(storage(project,actor),JSON.stringify(receipt));}catch{}
@@ -50,7 +49,7 @@ export function BookUndoNotice({project,actor,revision,proof=false}:{project:str
       const result=await workspaceRequest(project,{type:"book",input:{op:"settingsUndo",revision,change:receipt.change}});
       const nextRevision=Number(result.revision);
       setPendingRevision(nextRevision);
-      window.dispatchEvent(new CustomEvent(settingsRefreshEvent,{detail:{project,actor,revision:nextRevision}}));
+      publishBookRevision({project,actor,revision:nextRevision});
       if(proof&&receipt.selected)window.history.replaceState(history.state?.proofProject===project?{proofProject:project}:null,"",withProofReturn(occurrenceLink(project,receipt.selected,new URLSearchParams(location.search).get("zoom")==="1"),safeProofReturn(new URLSearchParams(location.search).get("return"))));
       clearSettingsReceipt(project,actor);router.refresh();
     }catch(error){setIssue(error instanceof Error?error.message:"Could not undo settings.");}

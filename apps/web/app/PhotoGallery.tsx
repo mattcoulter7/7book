@@ -9,6 +9,7 @@ import type { GalleryPhoto, readAccountGallery } from "@7book/domain/account-gal
 import type { photoRemovalImpact } from "@7book/domain/photo-removal";
 import type { PhotoSearch as PhotoSearchQuery } from "@7book/contracts/photo-search";
 import { PlacePicker } from "./PlacePicker";
+import { mouseHover } from "./mouse-hover";
 import { photoPlacementInput, savePhotoPlacement } from "./place-command-client";
 import { compareGalleryPhotos, galleryPhotoMatches } from "@7book/contracts/gallery-filter";
 import { UploadBatchProgress } from "./UploadBatchProgress";
@@ -957,7 +958,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
         const reservedHeight = (browseCards && grouping === "all" ? 0 : upload ? 58 : 44) + group.rows.reduce((sum, row) => sum + row.height + (browseCards ? 68 : 10), 0);
         return <section key={group.key} className={grouping === "upload" ? "gallery-group gallery-upload-group" : "gallery-group"} data-gallery-group={group.key}
           style={{ width: browseCards ? "100%" : group.width, contentVisibility: visible.length <= 200 ? "visible" : undefined, containIntrinsicBlockSize: 'auto ' + reservedHeight + 'px' }} aria-label={groupLabel}>
-          {(!browseCards || grouping !== "all") && <div className="gallery-day">
+          {(!browseCards || grouping !== "all") && <div className="gallery-day" {...(browseCards ? mouseHover : {})}>
             <button className="check-circle group-check" type="button" role="checkbox" aria-checked={mixed ? "mixed" : checked}
               aria-label={groupAction} title={groupAction}
               onClick={(event) => {
@@ -1002,7 +1003,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                 lightboxOpener.current = photoButtons.current.get(tile) ?? null;
                 saveReturn();
               };
-              return <div className={selected ? "wave-tile chosen" : "wave-tile"} key={photo.id} style={{ width }} data-gallery-photo={photo.id}>
+              return <div className={selected ? "wave-tile chosen" : "wave-tile"} key={photo.id} style={{ width }} data-gallery-photo={photo.id} {...(browseCards ? mouseHover : {})}>
                 <div className={browseCards ? browse.media : browse.legacyMedia}>
                 <button type="button" className="tile-image" ref={(button) => { if (button) photoButtons.current.set(tile, button); else photoButtons.current.delete(tile); }}
                   draggable={false} aria-label={"Photo · " + dayLabel(photo.day)}

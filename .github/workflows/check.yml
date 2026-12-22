@@ -156,33 +156,37 @@ jobs:
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run migrate
       - run: npm run build
-      - run: |
+      - id: workspace_browser
+        run: |
           npm run start -- --hostname 127.0.0.1 > .local/wave31-next.log 2>&1 &
           curl --fail --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ > /dev/null
-          node --import tsx evals/wave31.ts
-          node --import tsx evals/ux-hardening.ts
-          node --import tsx evals/activity-cancellation.ts
-          node --import tsx evals/upload-batches.ts
-          node --import tsx evals/v050.ts
-          node --import tsx evals/v050-search.ts
-          node --import tsx evals/v060-sharing.ts
-          node --import tsx evals/assessment-provider-switch.ts
+          failed=0
+          # These evaluations seed independent owners and books. Report all
+          # affected journeys even when a preceding assertion fails.
+          for evaluation in wave31 ux-hardening activity-cancellation upload-batches v050 v050-search v060-sharing assessment-provider-switch; do
+            if ! node --import tsx "evals/$evaluation.ts"; then failed=1; fi
+          done
           python -m uvicorn services.image.main:app --host 127.0.0.1 --port 43151 > .local/book-review-image.log 2>&1 &
           image_pid=$!
           curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:43151/health > /dev/null
-          node --import tsx evals/book-review-followup.ts
+          if ! node --import tsx evals/book-review-followup.ts; then failed=1; fi
           kill "$image_pid"
-          node --import tsx evals/photobook-formats.ts --renderer
-          node --import tsx evals/photobook-render.ts
-          node --import tsx evals/drive-and-book-spreads.ts
-          node --import tsx evals/geoapify.ts
-          node --import tsx evals/drive-oauth-reuse.ts
-          node --import tsx evals/upload-place-followup.ts --browser
-          SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts
-          python evals/pdf-size-limit.py
-          test -s .local/wave31-evidence/chromium.zip
-          test -s .local/wave31-evidence/gallery-viewer-accessibility.json
+          if ! node --import tsx evals/photobook-formats.ts --renderer; then failed=1; fi
+          for evaluation in photobook-render drive-and-book-spreads geoapify drive-oauth-reuse; do
+            if ! node --import tsx "evals/$evaluation.ts"; then failed=1; fi
+          done
+          if ! node --import tsx evals/upload-place-followup.ts --browser; then failed=1; fi
+          if ! SEVEN_DEPLOYMENT_MODE=hosted node --import tsx evals/hosted-processing-review.ts; then failed=1; fi
+          if ! python evals/pdf-size-limit.py; then failed=1; fi
+          for evidence in chromium.zip gallery-viewer-accessibility.json; do
+            if ! test -s ".local/wave31-evidence/$evidence"; then
+              echo "::error::Missing workspace browser evidence: $evidence"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Check Google Maps place selection
+        if: ${{ !cancelled() && (steps.workspace_browser.outcome == 'success' || steps.workspace_browser.outcome == 'failure') }}
         env:
           APP_ORIGIN: http://127.0.0.1:3001
           GOOGLE_MAPS_BROWSER_KEY: browser-sdk-fixture
@@ -409,12 +413,9 @@ jobs:
           # convergence and stale-commit cases run in the ingestion/resolver tests.
           kill "$worker_pid"
           wait "$worker_pid" || true
-          node --import tsx evals/v2-browser.ts
-          node --import tsx evals/v2-2-navigation.ts
-          node --import tsx evals/photo-omission.ts
-          node --import tsx evals/v2-2-editing.ts
-          node --import tsx evals/v2-2-panorama.ts
-          node --import tsx evals/v2-2-account.ts
+          for evaluation in v2-browser v2-2-navigation photo-omission v2-2-editing v2-2-panorama v2-2-account; do
+            if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
+          done
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-browser-actions.ts
@@ -424,8 +425,12 @@ jobs:
           for evaluation in v2-browser-scale v2-2-selection-days; do
             if ! node --import tsx "evals/$evaluation.ts"; then late_failed=1; fi
           done
-          test -s .local/v2-browser-evidence/active-cross-day-drag.png
-          test -s .local/v2-browser-evidence/cross-day-drag.zip
+          for evidence in active-cross-day-drag.png cross-day-drag.zip; do
+            if ! test -s ".local/v2-browser-evidence/$evidence"; then
+              echo "::error::Missing board browser evidence: $evidence"
+              late_failed=1
+            fi
+          done
           export PLACE_SPATIAL_LOOKUP=1
           export LITELLM_URL=http://127.0.0.1:9 LITELLM_KEY=
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &

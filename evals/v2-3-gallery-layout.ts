@@ -39,13 +39,13 @@ async function main(){
         if(viewport.width<=390){
           // Tap the ordinary photo itself at the exact corner occupied by the
           // hidden check. The neutral image must open, not toggle selection.
-          const image=firstTile.locator(".tile-image");await image.evaluate(node=>node.scrollIntoView({block:"center",behavior:"instant"}));await settle(page);
+          const image=firstTile.locator(".tile-image");await page.mouse.move(0,0);await image.evaluate(node=>node.scrollIntoView({block:"center",behavior:"instant"}));await settle(page);
           const corner=(await first.boundingBox())!;assert.ok(corner);
           const point={x:corner.x+corner.width/2,y:corner.y+corner.height/2};
           const neutral=await first.evaluate((check,position)=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents,
             imageHit:Boolean(document.elementFromPoint(position.x,position.y)?.closest(".tile-image"))}),point);
           const media=await first.evaluate((check,position)=>({hover:matchMedia("(hover: hover)").matches,anyHover:matchMedia("(any-hover: hover)").matches,coarse:matchMedia("(pointer: coarse)").matches,
-            tileHover:check.closest(".wave-tile")?.matches(":hover"),keyboardFocus:check.closest(".wave-tile")?.querySelector(":focus-visible")?.outerHTML.slice(0,150),
+            tileHover:check.closest(".wave-tile")?.matches(":hover"),mouseHover:check.closest(".wave-tile")?.hasAttribute("data-mouse-hover"),keyboardFocus:check.closest(".wave-tile")?.querySelector(":focus-visible")?.outerHTML.slice(0,150),
             hit:document.elementFromPoint(position.x,position.y)?.outerHTML.slice(0,150)}),point);
           await writeFile(`${folder}/${engine.name()}-${viewport.width}-neutral-hit.json`,JSON.stringify({neutral,media,point},null,2));
           assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",imageHit:true});

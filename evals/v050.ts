@@ -223,7 +223,9 @@ async function main() {
     await page.keyboard.press("Escape");
     const tile = page.locator(`[data-gallery-photo="${assets[0]}"]`);
     await tile.hover();
-    await tile.getByRole("button", { name: "Select photo" }).click();
+    const check=tile.getByRole("button", { name: "Select photo" });
+    assert.deepEqual(await check.evaluate(button=>({opacity:getComputedStyle(button).opacity,pointerEvents:getComputedStyle(button).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+    await check.click();
     await page.getByRole("toolbar", { name: "Selected photo actions" }).locator('details > summary').click();
     await page.getByRole("button", { name: "Reassess photos", exact: true }).click();
     await page.getByRole("button", { name: "Reassess 1 photo", exact: true }).click();

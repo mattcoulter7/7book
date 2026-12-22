@@ -57,7 +57,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
   },[opening]);
   useEffect(()=>()=>onOpenChange(false),[onOpenChange]);
   useEffect(()=>{
-    if(!draft||stale)return;
+    if(!draft||stale){setLoading(false);return;}
     let current=true;
     setLoading(true);setIssue("");setRefreshNeeded(false);
     workspaceRequest(project,{type:"previewBookSettings",revision:baseRevision,settings:draft,
@@ -120,7 +120,7 @@ export function BookSettingsDialog({project,data,selected,collaborator,disabled,
         <div><strong>{bookFormats[preview?.settings.size??book.size].label.split(" · ").at(-1)}</strong>
           <p>{preview?.pages??scene.pages.length} pages{preview&&` · ${preview.collages} collages`}</p>
           {preview&&<small>{preview.insidePages} inside pages</small>}
-          <p role="status" className={exact&&!loading?"sr-only":undefined}>{loading?"Updating preview…":!exact?"Current or last preview":"Preview ready"}</p>
+          <p role="status" className={exact&&!loading?"sr-only":undefined}>{loading&&!stale?"Updating preview…":!exact?"Current or last preview":"Preview ready"}</p>
           {preview&&exact&&(preview.addedPhotos>0||preview.removedPhotos>0)&&<small>{preview.addedPhotos} added · {preview.removedPhotos} removed from automatic picks</small>}
         </div>
       </div>

@@ -114,7 +114,11 @@ async function main() {
     const page = await desktop.newPage();
     await page.goto(`${origin}/projects/${project}?view=photos`);
     const tile = page.locator(`[data-gallery-photo="${outside}"]`);
-    await tile.getByRole("button", { name: "Select photo" }).click();
+    await tile.hover();
+    const check = tile.getByRole("button", { name: "Select photo" });
+    assert.deepEqual(await check.evaluate(button => ({ opacity: getComputedStyle(button).opacity, pointerEvents: getComputedStyle(button).pointerEvents })),
+      { opacity: "1", pointerEvents: "auto" });
+    await check.click();
     const input = page.getByRole("combobox", { name: "Search photos", exact: true });
     await input.fill("coffee");
     await page.getByText("2 matching photos", { exact: true }).waitFor();

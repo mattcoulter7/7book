@@ -7,6 +7,12 @@ export class WorkspaceError extends Error {
   constructor(message: string, public code?: string) { super(message); }
 }
 
+export const bookRevisionEvent = "7book-book-revision";
+export type BookRevisionNotice = { project: string; revision: number; actor?: string } | { project: string; titleSaving: boolean };
+export function publishBookRevision(notice: BookRevisionNotice) {
+  window.dispatchEvent(new CustomEvent(bookRevisionEvent, { detail: notice }));
+}
+
 export async function workspaceRequest(project: string, data?: unknown, query = "") {
   const response = await fetch(`/api/projects/${project}/workspace${query}`, data === undefined
     ? { cache: "no-store" }

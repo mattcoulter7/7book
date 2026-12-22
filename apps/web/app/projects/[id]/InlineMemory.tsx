@@ -9,7 +9,7 @@ import { bookTitle } from "@7book/contracts";
 import { MapsAttribution, useMemoryPlaces } from "./MemoryPlaces";
 import { PlacePicker } from "../../PlacePicker";
 import { libraryMutation } from "../../PhotoGallery";
-import { WorkspaceError, workspaceRequest } from "./workspace-client";
+import { publishBookRevision, WorkspaceError, workspaceRequest } from "./workspace-client";
 
 type Detail = NonNullable<Awaited<ReturnType<typeof readMemory>>>;
 type Save = (text: string, expected: number, previous: string) => Promise<number>;
@@ -220,10 +220,14 @@ export function InlineBookTitle({ project, title, revision }: { project: string;
   const router = useRouter();
   return <InlineField kind="book-title" value={title} revision={revision} storageKey={`7book-title-${project}`}
     save={async (text, _revision, previous) => {
-      const result = await workspaceRequest(project, { type: "renameBook", title: text, previous });
-      if (result.conflict) throw new DraftConflict(result.title, result.revision);
-      router.refresh();
-      return result.revision;
+      publishBookRevision({ project, titleSaving: true });
+      try {
+        const result = await workspaceRequest(project, { type: "renameBook", title: text, previous });
+        if (result.conflict) throw new DraftConflict(result.title, result.revision);
+        publishBookRevision({ project, revision: result.revision });
+        router.refresh();
+        return result.revision;
+      } finally { publishBookRevision({ project, titleSaving: false }); }
     }} />;
 }
 

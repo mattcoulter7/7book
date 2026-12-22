@@ -11,6 +11,7 @@ import type { Page } from "../../../packages/book/types";
 import type { BookDimensions } from "../../../packages/book/formats";
 import { bookFormats, type BookSize } from "../../../packages/book/formats";
 import { changeSelectedBooks } from "./actions";
+import { mouseHover } from "./mouse-hover";
 import styles from "./Bookshelf.module.css";
 
 type Card = { project: Awaited<ReturnType<typeof listProjects>>[number]; cover?: { page: Page; dimensions: BookDimensions }; pages?: number; size?: BookSize; places?: string[]; hasDownloads?: boolean };
@@ -84,7 +85,7 @@ export function BookCollection({ cards }: { cards: Card[] }) {
     </div>}
     <ul className={`books ${styles.shelf}`}>{visible.map(({ project, cover, pages, size, hasDownloads }) => {
       const selected = chosen.includes(project.id);
-      return <li key={project.id} className={selected ? "book-card chosen" : "book-card"}>
+      return <li key={project.id} className={selected ? "book-card chosen" : "book-card"} {...mouseHover}>
         <Link href={"/projects/" + project.id} onClick={(event) => {
           if (!chosen.length && !selectionMode && !event.shiftKey) return;
           event.preventDefault();

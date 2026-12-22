@@ -39,9 +39,7 @@
 .cards :global(.wave-tile) .media :global(.tile-select) { opacity: 0; pointer-events: none; }
 .cards:global(.is-selecting) :global(.wave-tile) .media :global(.tile-select),
 .cards :global(.wave-tile:has(:focus-visible)) .media :global(.tile-select) { opacity: 1; pointer-events: auto; }
-@media (hover: hover) {
-  .cards :global(.wave-tile:hover) .media :global(.tile-select) { opacity: 1; pointer-events: auto; }
-}
+.cards :global(.wave-tile[data-mouse-hover]) .media :global(.tile-select) { opacity: 1; pointer-events: auto; }
 .media :global(.tile-image) img { border-radius: inherit; }
 .caption { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 48px; padding-block: 4px 0; }
 .caption small { font-size: 12px; color: var(--muted); line-height: 1.2; }
@@ -62,9 +60,7 @@
 .libraryActions > :global(.button) { padding-inline: 10px; }
 .cards :global(.gallery-day) > :global(.group-check) { order: 2; margin: 0; opacity: 0; pointer-events: none; }
 .cards:global(.is-selecting) :global(.gallery-day) > :global(.group-check), .cards :global(.gallery-day:has(:focus-visible)) > :global(.group-check) { opacity: 1; pointer-events: auto; }
-@media (hover: hover) {
-  .cards :global(.gallery-day:hover) > :global(.group-check) { opacity: 1; pointer-events: auto; }
-}
+.cards :global(.gallery-day[data-mouse-hover]) > :global(.group-check) { opacity: 1; pointer-events: auto; }
 .cards:global(.is-selecting) :global(.group-check) { display: flex; align-items: center; gap: 12px; width: auto; min-width: 44px; padding-inline: 14px 6px; font-size: 13px; font-weight: 600; }
 .cards:global(.is-selecting) :global(.group-check)::before { inset: 9px auto 9px 9px; width: 26px; }
 .batch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 32px; color: var(--ink); }

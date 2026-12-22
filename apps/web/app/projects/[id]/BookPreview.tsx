@@ -11,10 +11,10 @@ import { PhotoScore } from "../../PhotoScore";
 import { PrintPhotoReplacement } from "./PrintPhotoReplacement";
 import { BookPages } from "./BookPages";
 import { BookSettingsDialog } from "./BookSettingsDialog";
-import { BookUndoNotice,publishSettingsReceipt,clearSettingsReceipt,settingsRefreshEvent } from "./BookUndoNotice";
+import { BookUndoNotice,publishSettingsReceipt,clearSettingsReceipt } from "./BookUndoNotice";
 import {safeProofReturn,withProofReturn} from "./book-navigation";
 import { PhotoStrip } from "./PhotoStrip";
-import { useWorkspace } from "./workspace-client";
+import { bookRevisionEvent,publishBookRevision,useWorkspace,type BookRevisionNotice } from "./workspace-client";
 import { bookOccurrences, occurrenceLink,resolveOccurrence } from "@7book/book/occurrences";
 import {PrintPage} from "@7book/book/PrintPage";
 
@@ -83,15 +83,20 @@ export function BookPreview({ project,actor, book: data, requested, memory, zoom
     });
   },[downloadFocus]);
   const [settingsOpen,setSettingsOpen]=useState(false);
-  const [settingsAwaiting,setSettingsAwaiting]=useState(0);
-  const awaitingSettings=settingsAwaiting>book.revision;
+  const [committedRevision,setCommittedRevision]=useState({project,revision:0});
+  const [savingTitle,setSavingTitle]=useState<string|null>(null);
+  const awaitingBook=savingTitle===project||committedRevision.project===project&&committedRevision.revision>book.revision;
   useEffect(()=>{
-    const waitForSettings=(event:Event)=>{
-      const detail=(event as CustomEvent<{project:string;actor:string;revision:number}>).detail;
-      if(detail.project===project&&detail.actor===actor)setSettingsAwaiting(detail.revision);
+    const waitForRevision=(event:Event)=>{
+      const detail=(event as CustomEvent<BookRevisionNotice>).detail;
+      if(detail.project!==project)return;
+      if("revision" in detail){
+        if(detail.actor!==undefined&&detail.actor!==actor)return;
+        setCommittedRevision(current=>({project,revision:Math.max(current.project===project?current.revision:0,detail.revision)}));
+      }else setSavingTitle(current=>detail.titleSaving?project:current===project?null:current);
     };
-    window.addEventListener(settingsRefreshEvent,waitForSettings);
-    return()=>window.removeEventListener(settingsRefreshEvent,waitForSettings);
+    window.addEventListener(bookRevisionEvent,waitForRevision);
+    return()=>window.removeEventListener(bookRevisionEvent,waitForRevision);
   },[project,actor]);
   const [coverOpen,setCoverOpen]=useState(false);
   const coverDialog=useRef<HTMLDialogElement>(null);
@@ -153,9 +158,9 @@ export function BookPreview({ project,actor, book: data, requested, memory, zoom
     role:search.get("role")==="cover"?"cover":search.get("role")==="interior"?"interior":undefined,
     side:search.get("side")==="left"?"left":search.get("side")==="right"?"right":undefined}):undefined;
   const settings=<BookSettingsDialog project={project} data={data} selected={selectedOccurrence} collaborator={collaborator}
-    disabled={busy||!!pending||cropPending||awaitingSettings} onOpenChange={setSettingsOpen} onApplied={receipt=>{
+    disabled={busy||!!pending||cropPending||awaitingBook} onOpenChange={setSettingsOpen} onApplied={receipt=>{
       setExporting(false);
-      setSettingsAwaiting(receipt.revision);
+      publishBookRevision({project,actor,revision:receipt.revision});
       if(receipt.change)publishSettingsReceipt(project,actor,{change:receipt.change,revision:receipt.revision,selected:selectedOccurrence});
       if(receipt.selected)window.history.replaceState(history.state?.proofProject===project?{proofProject:project}:null,"",withProofReturn(occurrenceLink(project,receipt.selected,zoom),safeProofReturn(search.get("return"))));
     }}/>;
@@ -203,14 +208,14 @@ export function BookPreview({ project,actor, book: data, requested, memory, zoom
       </>}
     </li>;
   })}</ul>;
-  const exportButton = <button className={"coral"} disabled={busy || !!pending || cropPending || settingsOpen || coverOpen || awaitingSettings || pdfLimitChanged || Boolean(limitIssue) || blocked || migrationReviewRequired || (reviewNeeded && !confirmed)}
+  const exportButton = <button className={"coral"} disabled={busy || !!pending || cropPending || settingsOpen || coverOpen || awaitingBook || pdfLimitChanged || Boolean(limitIssue) || blocked || migrationReviewRequired || (reviewNeeded && !confirmed)}
     onClick={() => { setExporting(true);
       if (exportRequest.current?.key !== reviewKey) exportRequest.current = { key: reviewKey, request: crypto.randomUUID() };
       void mutate({ type: "book", input: { op: "export", revision: book.revision, request: exportRequest.current.request,
         manualReview: confirmed, acceptResolution: confirmed, expectedCover: cover?.id ?? null, expectedPreview: previewHash } },
       () => {setNotice("Export requested. You can leave and come back to download it when it’s ready.");showDownloads();}); }}>{<Download size={18} />}{"Export book"}</button>;
   const directExport = Boolean(header && !currentExport && !reviewNeeded && !blocked && !migrationReviewRequired);
-  const headerAction = !collaborator && header && (directExport ? exportButton : <button type="button" className="coral" disabled={cropPending||settingsOpen||coverOpen||awaitingSettings||busy||!!pending} onClick={showDownloads}><Download size={18} />
+  const headerAction = !collaborator && header && (directExport ? exportButton : <button type="button" className="coral" disabled={cropPending||settingsOpen||coverOpen||awaitingBook||busy||!!pending} onClick={showDownloads}><Download size={18} />
     {currentExport?.state === "done" ? "Downloads" : currentExport?.state === "pending" || currentExport?.state === "running" ? "Making files" : currentExport?.state === "failed" ? "Export status" : "Review & export"}</button>);
   const readyDownload=currentExport?.state==="done"?<a className="button coral" href={`/api/projects/${project}/exports/${currentExport.id}/book.pdf`}>{downloadFocus&&<Download size={18}/>}Download PDF</a>:null;
   const downloadCover=scene.pages.find(page=>page.label==="Title")??scene.pages.find(page=>page.memory&&page.frames.length);
@@ -315,7 +320,7 @@ export function BookPreview({ project,actor, book: data, requested, memory, zoom
     {header && <div className="proof-workspace-header">{header}{headerAction && <div className="proof-primary">{headerAction}</div>}</div>}
     {migrationReviewRequired && <p className="migration-status" role="status">Your book has been updated. Review the pages, then confirm below.</p>}
     <BookPages actor={actor} scene={scene} requested={requested} memory={memory} project={project} zoom={zoom} collaborator={collaborator}
-      visits={data.visits} settingsPending={awaitingSettings} photoSequence={data.photoSequence} settings={settings} settingsUndo={<BookUndoNotice project={project} actor={actor} revision={book.revision} proof/>} onPrintOptions={collaborator?undefined:showDownloads} memoryRevisions={data.memoryRevisions} onCropPending={setCropPending} keptAssets={data.photos.filter((photo) => photo.pinned).map((photo) => photo.id)}
+      visits={data.visits} settingsPending={awaitingBook} photoSequence={data.photoSequence} settings={settings} settingsUndo={<BookUndoNotice project={project} actor={actor} revision={book.revision} proof/>} onPrintOptions={collaborator?undefined:showDownloads} memoryRevisions={data.memoryRevisions} onCropPending={setCropPending} keptAssets={data.photos.filter((photo) => photo.pinned).map((photo) => photo.id)}
       onChangeCover={data.coverPhotos.length > 0 ? () => {coverOpener.current=document.activeElement instanceof HTMLElement?document.activeElement:null;setCoverOpen(true);} : undefined} />
     {coverPicker}
     {migrationReview}

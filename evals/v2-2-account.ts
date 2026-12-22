@@ -42,7 +42,11 @@ async function main() {
     page.setDefaultTimeout(60_000);
     await page.goto("/photos");
     const tile = page.locator(`[data-gallery-photo="${printed}"]`).first();
-    await tile.getByRole("button", { name: "Select photo", exact: true }).click();
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("toolbar", { name: "Selected photo actions", exact: true }).waitFor();
+    const check = tile.getByRole("button", { name: "Select photo", exact: true });
+    assert.equal(await check.evaluate(button => getComputedStyle(button).pointerEvents), "auto");
+    await check.click();
     await page.route("**/api/library", (route) => {
       const request = route.request();
       if (request.method() === "POST" && request.postDataJSON()?.op === "removalImpact") return route.abort("failed");

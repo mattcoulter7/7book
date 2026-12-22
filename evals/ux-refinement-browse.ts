@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { chromium, type Page, type BrowserContext } from "playwright";
+import { chromium, type Page, type BrowserContext, type Request } from "playwright";
 import { pool } from "@7book/db";
 import { readBoard } from "@7book/domain/board";
 import { readBook, readBookShelfCard } from "@7book/domain/books";
@@ -205,8 +205,36 @@ async function main() {
           // The reference uses a specific title, square paper and no extra
           // closing leaf. Match those through actual optional book settings,
           // after recording the untouched automatically prepared new book.
-          await page.getByRole("button",{name:/^Edit book title,/u}).click();const title=page.getByRole("textbox",{name:"Book title",exact:true});await title.fill("Swanston Street");await title.press("Enter");await page.getByRole("button",{name:"Edit book title, Swanston Street",exact:true}).waitFor();
-          await page.locator("#book-settings").click();const settings=page.getByRole("dialog",{name:"Book settings",exact:true});await settings.getByText("Preview ready",{exact:true}).waitFor();
+          // Delay only the actual refreshed project response. The title save
+          // still commits; opening settings against the prior print revision
+          // during this interval must be impossible.
+          const projectPath=`/projects/${created}`,workspace=`/api/projects/${created}/workspace`;
+          const isRefresh=(request:Request)=>new URL(request.url()).pathname===projectPath&&request.method()==="GET"&&request.headers().rsc==="1";
+          const isOperation=(request:Request,type:string)=>new URL(request.url()).pathname===workspace&&request.method()==="POST"&&request.postDataJSON()?.type===type;
+          let releaseRefresh!:()=>void;const refreshGate=new Promise<void>(resolve=>{releaseRefresh=resolve;});
+          const projectRequests=(url:URL)=>url.pathname===projectPath;
+          let previewRequests=0;const countPreviews=(request:Request)=>{if(isOperation(request,"previewBookSettings"))previewRequests++;};
+          await page.route(projectRequests,async route=>{if(isRefresh(route.request()))await refreshGate;await route.continue();});
+          page.on("request",countPreviews);
+          let titleRevision:number;
+          try{
+            await page.getByRole("button",{name:/^Edit book title,/u}).click();const title=page.getByRole("textbox",{name:"Book title",exact:true});await title.fill("Swanston Street");
+            const savedTitle=page.waitForResponse(response=>isOperation(response.request(),"renameBook"));
+            const refreshRequested=page.waitForRequest(isRefresh);
+            await title.press("Enter");const renamed=await savedTitle;assert.ok(renamed.ok());const receipt=await renamed.json();titleRevision=receipt.revision;
+            assert.equal(receipt.title,"Swanston Street");assert.ok(Number.isInteger(titleRevision));await refreshRequested;
+            await page.getByRole("button",{name:"Edit book title, Swanston Street",exact:true}).waitFor();
+            const current=(await readBook(owner,created))!;assert.equal(current.book.title,"Swanston Street");assert.equal(current.book.revision,titleRevision);
+            assert.ok(await page.locator("#book-settings").isDisabled(),"Size must wait for the accepted title revision to reach the displayed book");
+            await capture("26-title-refresh-wait");
+            assert.equal(previewRequests,0,"No proposal may use the previous print revision while the title refresh is held");
+          }finally{releaseRefresh();await page.unroute(projectRequests);page.off("request",countPreviews);}
+          const readyPreview=page.waitForResponse(response=>isOperation(response.request(),"previewBookSettings"));
+          await page.locator("#book-settings").click();const settings=page.getByRole("dialog",{name:"Book settings",exact:true});
+          const initialPreview=await readyPreview;const proposal=await initialPreview.json();assert.ok(initialPreview.ok(),JSON.stringify(proposal));
+          assert.equal(initialPreview.request().postDataJSON().revision,titleRevision);assert.equal(proposal.revision,titleRevision);
+          await settings.getByText("Preview ready",{exact:true}).waitFor();
+          await writeFile(`${path}/26-title-settings-revision.json`,JSON.stringify({titleRevision,previewRevision:proposal.revision,heldRefresh:true,previewRequestsBeforeRefresh:previewRequests},null,2));
           await settings.getByRole("combobox",{name:"Book size",exact:true}).selectOption("21x21");await settings.getByText("Pages and paper",{exact:true}).click();await settings.getByLabel("Include closing page",{exact:true}).uncheck();
           if(await settings.getByLabel("Include memory map and places",{exact:true}).isChecked())await settings.getByLabel("Include memory map and places",{exact:true}).uncheck();
           const applied=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().postDataJSON()?.input?.op==="settingsApply");await settings.getByRole("button",{name:/^Apply(?: changes)?$/u}).click();assert.ok((await applied).ok());await settings.waitFor({state:"hidden"});
@@ -249,6 +277,7 @@ async function main() {
         if(viewport.width===1440){
           const cover=page.locator(".book-card").first().locator(".cover");await cover.hover();
           assert.deepEqual(await check.evaluate(node=>({opacity:getComputedStyle(node).opacity,pointerEvents:getComputedStyle(node).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+          assert.ok(await cover.evaluate(node=>node.closest(".book-card")?.hasAttribute("data-mouse-hover")));
           await capture("34-hover");await page.mouse.move(0,0);
         }
         if(viewport.width===390){
@@ -261,7 +290,20 @@ async function main() {
             hit:document.elementFromPoint(position.x,position.y)?.outerHTML.slice(0,150)}),point);
           await writeFile(`${path}/34-neutral-hit.json`,JSON.stringify({neutral,media,point},null,2));
           assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",coverHit:destination},"The hidden check must leave a normal corner tap on the actual book jacket");
-          await page.touchscreen.tap(point.x,point.y);await page.waitForURL(url=>url.pathname===destination);
+          await page.evaluate(()=>{
+            const key="refinement-shelf-pointer-evidence";sessionStorage.removeItem(key);
+            for(const type of ["pointerdown","click"])document.addEventListener(type,event=>{
+              const hit=event.target instanceof Element?event.target:null,card=hit?.closest(".book-card"),check=card?.querySelector(".tile-select");
+              const entry={type,pointerType:event instanceof PointerEvent?event.pointerType:null,target:hit?.outerHTML.slice(0,150),
+                mouseHover:card?.hasAttribute("data-mouse-hover"),checkOpacity:check&&getComputedStyle(check).opacity,checkPointerEvents:check&&getComputedStyle(check).pointerEvents};
+              sessionStorage.setItem(key,JSON.stringify([...JSON.parse(sessionStorage.getItem(key)||"[]"),entry]));
+            },{capture:true,once:true});
+          });
+          try{await page.touchscreen.tap(point.x,point.y);await page.waitForURL(url=>url.pathname===destination);}
+          finally{
+            const events=await page.evaluate(()=>{const key="refinement-shelf-pointer-evidence",record=sessionStorage.getItem(key);sessionStorage.removeItem(key);return JSON.parse(record||"[]");});
+            await writeFile(`${path}/34-neutral-tap.json`,JSON.stringify(events,null,2));
+          }
           await page.goBack();await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await cover.waitFor();
           assert.equal(await cover.getAttribute("href"),destination);
           // A keyboard user can still tab from the cover and its real actions
