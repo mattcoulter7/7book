@@ -831,6 +831,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .book-workspace .book-frame-tray .frame-swap { background: var(--butter); border-color: var(--ink); }
 .book-workspace .page-controls { justify-content: center; flex-wrap: nowrap; font-weight: 700; gap: clamp(6px,2vw,26px); }
 .book-workspace .page-arrow { border: 1px solid var(--ink); background: var(--cream); box-shadow: 0 3px 0 var(--ink); border-radius: 50%; width: 44px; height: 44px; padding: 0; }
+.book-workspace .page-arrow[aria-disabled="true"] { color: #746b79; border-color: #a89aa7; box-shadow: 0 1px 0 #a89aa7; cursor: default; transform: none; }
 .book-workspace .page-controls span { white-space: nowrap; text-align: center; min-width: 40px; }
 .book-workspace .proof-pager .book-contents { position: relative; margin-top: 0; }
 .book-workspace .proof-pager .book-contents summary { list-style: none; }

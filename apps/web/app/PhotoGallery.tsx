@@ -284,6 +284,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const [selectionTop, setSelectionTop] = useState(68);
   const previousGrid = useRef<{ selected: boolean; count: number; barHeight: number; layout: string; top: number; scroll: number } | undefined>(undefined);
   const tileSelectionAnchor = useRef(false);
+  function currentGridLayout(){
+    return JSON.stringify([scopeKey,window.innerWidth,window.innerHeight,filter,sort,groupBy,showFilters,day,membership,matches?.query,Boolean(visibleOnMap),Boolean(similarPhotos)]);
+  }
   useLayoutEffect(() => {
     if (!browseCards) return;
     const header = document.querySelector<HTMLElement>(".horizontal-header");
@@ -297,7 +300,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (!browseCards || !scroll.current) return;
     const viewportTop=scroll.current.getBoundingClientRect().top;
     const top=viewportTop+window.scrollY,barHeight=selectionBar.current?.getBoundingClientRect().height??0;
-    const layout=JSON.stringify([scopeKey,window.innerWidth,filter,sort,groupBy,showFilters,day,membership,matches?.query,Boolean(visibleOnMap),Boolean(similarPhotos)]);
+    const layout=currentGridLayout();
     const previous = previousGrid.current;
     if(previous&&previous.layout===layout&&(previous.scroll>0||tileSelectionAnchor.current)&&(previous.selected!==selectionToolbarVisible||previous.count!==selectionCount||previous.barHeight!==barHeight)){
       // Native scroll anchoring may already compensate some of the toolbar's
@@ -313,7 +316,16 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     previousGrid.current.scroll=window.scrollY;
     previousGrid.current.top=scroll.current.getBoundingClientRect().top+window.scrollY;
   }
-  function captureGridInput(){tileSelectionAnchor.current=false;rememberGridPosition();}
+  function captureGridPosition(){
+    rememberGridPosition();
+    if(!browseCards||!previousGrid.current)return;
+    // On a wide screen the capped gallery width can remain unchanged during
+    // a viewport resize, so no React render will record the new viewport.
+    // Take both measurements from the physical input's current layout.
+    previousGrid.current.layout=currentGridLayout();
+    previousGrid.current.barHeight=selectionBar.current?.getBoundingClientRect().height??0;
+  }
+  function captureGridInput(){tileSelectionAnchor.current=false;captureGridPosition();}
   useLayoutEffect(()=>{
     if(!browseCards)return;
     window.addEventListener("scroll",rememberGridPosition,{passive:true});
@@ -570,7 +582,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   }
   function toggle(id: string, tile: string, extend = false) {
     if (busy || action) return;
-    rememberGridPosition();tileSelectionAnchor.current=true;
+    captureGridPosition();tileSelectionAnchor.current=true;
     if (snapshot) {
       if (!allSelected.has(id) && !snapshot.except.includes(id)) { setNotice("Clear the results selection to choose newly arriving photos."); return; }
       const range = extend ? rangeKeys(tile) : null;
@@ -1111,7 +1123,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                       else if (range) setSelection((current) => ({ ...current, range, anchor: current.anchor ?? photo.id }));
                     }
                     photoButtons.current.get(target)?.focus();
-                    if(event.shiftKey){rememberGridPosition();tileSelectionAnchor.current=true;}
+                    if(event.shiftKey){captureGridPosition();tileSelectionAnchor.current=true;}
                   }}>
                   {photo.thumbnail ? <img src={`/api/photos/${photo.id}/thumbnail`} alt="" draggable={false} loading={browseCards && firstViewPhotos.has(photo.id) ? "eager" : "lazy"} decoding="async" /> : <ImageOff aria-hidden="true" />}
                   {photo.keeper && <span className="tile-keeper tile-badge" role="img" aria-label="Picked for the book" title="Picked for the book"><Star size={15} /></span>}

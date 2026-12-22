@@ -11,7 +11,7 @@ function intersects(a:Rect,b:Rect){return Math.min(a.x+a.width,b.x+b.width)-Math
 async function geometry(page:Page){
   return page.evaluate(()=>{
     const grid=document.querySelector(".gallery-photos")!.getBoundingClientRect(),bar=document.querySelector(".gallery-selection-bar")?.getBoundingClientRect();
-    return {headers:[...document.querySelectorAll(".gallery-day")].map(element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x,y:y+scrollY,width,height}}),tiles:[...document.querySelectorAll("[data-gallery-photo]")].map(item=>{const {x,y,width,height}=item.getBoundingClientRect();return {id:item.getAttribute("data-gallery-photo"),x,y:y+scrollY,width,height}}),scroll:scrollY,gridTop:grid.top+scrollY,bar:bar&&{x:bar.x,y:bar.y,width:bar.width,height:bar.height},overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
+    return {headers:[...document.querySelectorAll(".gallery-day")].map(element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x,y:y+scrollY,width,height}}),tiles:[...document.querySelectorAll("[data-gallery-photo]")].map(item=>{const {x,y,width,height}=item.getBoundingClientRect();return {id:item.getAttribute("data-gallery-photo"),x,y:y+scrollY,width,height}}),scroll:scrollY,gridTop:grid.top+scrollY,gridWidth:grid.width,bar:bar&&{x:bar.x,y:bar.y,width:bar.width,height:bar.height},overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth};
   });
 }
 async function settle(page:Page){await page.evaluate(async()=>{await document.fonts.ready;await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));});}
@@ -33,6 +33,7 @@ async function main(){
       await page.locator("[data-gallery-photo]").first().waitFor();
       await page.getByRole("button",{name:"Filter photos",exact:true}).click();
       await page.getByLabel("Group photos by").selectOption("date");
+      let cappedWidth:number|undefined;
       for(const viewport of engine===chromium?viewports:[viewports[1]]){
         await page.setViewportSize(viewport);await settle(page);
         const firstTile=page.locator("[data-gallery-photo]").first();
@@ -74,6 +75,8 @@ async function main(){
         }
         await first.scrollIntoViewIfNeeded();await settle(page);
         const before=await geometry(page);assert.ok(before.headers.length&&before.tiles.length);
+        if(viewport.width===1440)cappedWidth=before.gridWidth;
+        if(viewport.width===1920)assert.equal(before.gridWidth,cappedWidth,"The final physical viewport resize must exercise the same capped gallery width");
         assert.ok(before.overflow<=1,`${engine.name()} ${viewport.width} document overflow`);
         for(const head of before.headers)for(const tile of before.tiles)assert.equal(intersects(head,tile),false,"Date header intersects tile");
         for(const [index,tile] of before.tiles.entries())for(const other of before.tiles.slice(index+1))assert.equal(intersects(tile,other),false,"Photo tiles overlap");
