@@ -395,6 +395,7 @@ jobs:
           node --import tsx evals/v2-ingest.ts
           node --import tsx evals/v2-ingest.ts --zip
           node --import tsx evals/v2-2-ingestion.ts
+          node --import tsx evals/refinement-two-upload-report.ts
           node --import tsx evals/v2-2-downloads.ts
           # The interaction matrix uses a stable board revision; the worker
           # convergence and stale-commit cases run in the ingestion/resolver tests.
@@ -498,6 +499,9 @@ jobs:
             .local/v23-photo-only-parity/*.png
             .local/v23-photo-only-parity/*.pdf
             .local/v22-ingestion-evidence/*.png
+            .local/v22-ingestion-evidence/initial.pdf
+            .local/v22-ingestion-evidence/intake/
+            .local/v22-ingestion-evidence/two-upload-report/
             .local/v22-ingestion-evidence/downloads/results.json
             .local/v2-spatial-evidence/
             .local/v2-isolated-blobs/exports/
