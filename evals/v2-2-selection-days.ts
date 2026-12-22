@@ -58,12 +58,36 @@ async function main() {
           bar.y + bar.height + 2 <= activity.y || activity.y + activity.height + 2 <= bar.y,
           `Selection overlaps Activity at ${width}px: ${JSON.stringify({ bar, activity })}`);
       }
-      await toolbar.locator('details > summary').click();
+      const more=toolbar.locator("details"),summary=more.locator("summary"),menu=more.locator("div");
+      await summary.click();await menu.waitFor();
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      const menuGeometry=()=>menu.evaluate(node=>{
+        const bounds=node.getBoundingClientRect(),header=document.querySelector(".horizontal-header")!.getBoundingClientRect();
+        const previous=node.scrollTop,buttons=[...node.querySelectorAll("button:not(:disabled)")].map(button=>{
+          const original=button.getBoundingClientRect();
+          if(original.top<bounds.top)node.scrollTop+=original.top-bounds.top;
+          else if(original.bottom>bounds.bottom)node.scrollTop+=original.bottom-bounds.bottom;
+          const visible=button.getBoundingClientRect(),hit=document.elementFromPoint(visible.x+visible.width/2,visible.y+visible.height/2);
+          return{label:button.textContent,x:visible.x,y:visible.y,bottom:visible.bottom,right:visible.right,hit:Boolean(hit&&(hit===button||button.contains(hit)))};
+        });node.scrollTop=previous;
+        return{bounds:{x:bounds.x,y:bounds.y,right:bounds.right,bottom:bounds.bottom},headerBottom:header.bottom,scrollTop:previous,
+          viewport:{width:window.innerWidth,height:window.innerHeight},buttons,above:node.closest("details")?.hasAttribute("data-menu-above"),scrollHeight:node.scrollHeight,clientHeight:node.clientHeight};
+      });
+      const menuBefore=await menuGeometry();
+      function assertMenuFits(geometry:Awaited<ReturnType<typeof menuGeometry>>){
+        const {bounds,headerBottom,viewport,buttons}=geometry;
+        assert.ok(bounds.x>=0&&bounds.right<=viewport.width&&bounds.y>=headerBottom&&bounds.bottom<=viewport.height,`More menu is clipped: ${JSON.stringify(geometry)}`);
+        assert.ok(buttons.every(button=>button.hit&&button.y>=bounds.y&&button.bottom<=bounds.bottom&&button.x>=bounds.x&&button.right<=bounds.right),`Every More action must be reachable within the menu: ${JSON.stringify(geometry)}`);
+      }
+      await writeFile(`${evidence}/whole-unloaded-day-320-more.json`,JSON.stringify(menuBefore,null,2));
+      await page.screenshot({path:`${evidence}/whole-unloaded-day-320-more.png`});assertMenuFits(menuBefore);
       const remove=toolbar.getByRole("button",{name:"Remove from book"});await remove.scrollIntoViewIfNeeded();
       const removeOpener=await remove.elementHandle();assert.ok(removeOpener);const previousScroll=await page.evaluate(()=>window.scrollY);
       await remove.click();
       const panel = page.getByRole("dialog", { name: "Change selected photos" });
       await panel.waitFor();
+      assert.equal(await more.evaluate(node=>(node as HTMLDetailsElement).open),false);
+      assert.equal(await menu.isVisible(),false);
       await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       const actionBounds = (await panel.boundingBox())!, barBounds = (await toolbar.boundingBox())!;
       const geometry={viewport:page.viewportSize(),actionBounds,barBounds,previousScroll,
@@ -75,6 +99,11 @@ async function main() {
       await panel.getByRole("button", { name: "Cancel", exact: true }).click();
       await panel.waitFor({state:"hidden"});await page.waitForFunction(node=>document.activeElement===node,removeOpener);
       assert.ok(Math.abs(await page.evaluate(()=>window.scrollY)-previousScroll)<=2,"Cancel returns to the real selection action and preserves scroll");
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      assert.equal(await more.evaluate(node=>(node as HTMLDetailsElement).open),true);const menuAfter=await menuGeometry();assertMenuFits(menuAfter);
+      assert.equal(menuAfter.scrollTop,menuBefore.scrollTop);assert.ok(Math.abs(menuAfter.bounds.y-menuBefore.bounds.y)<=2,"Cancel restores the same More menu position");
+      await writeFile(`${evidence}/whole-unloaded-day-320-more-return.json`,JSON.stringify(menuAfter,null,2));
+      await page.screenshot({path:`${evidence}/whole-unloaded-day-320-more-return.png`});await summary.click();
       await page.setViewportSize({ width: 1440, height: 900 });
       await group.click();await toolbar.waitFor({ state: "detached" });
     } finally { await undoLibraryAttachment(owner, project, attachment.change); }

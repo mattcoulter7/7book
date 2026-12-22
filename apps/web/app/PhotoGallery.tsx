@@ -136,6 +136,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const lightboxOpener = useRef<HTMLButtonElement | null>(null);
   const actionOpener = useRef<HTMLButtonElement | null>(null);
   const actionPanel = useRef<HTMLDivElement>(null);
+  const moreActions = useRef<HTMLDetailsElement>(null);
+  const moreReturnScroll = useRef<number | null>(null);
   const reuseDialog = useRef<HTMLDialogElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   const selectButton = useRef<HTMLButtonElement>(null);
@@ -305,6 +307,35 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     measure(); observer.observe(bar);
     return () => observer.disconnect();
   }, [selectionToolbarVisible]);
+  useLayoutEffect(() => {
+    if(!browseCards||!selectionCount)return;
+    const details=moreActions.current;
+    const summary=details?.querySelector("summary"),menu=details?.querySelector("div");
+    if(!details||!summary||!menu)return;
+    const header=document.querySelector<HTMLElement>(".horizontal-header"),screen=window.visualViewport;
+    const measure=()=>{
+      if(!details.open)return;
+      const visibleTop=screen?.offsetTop??0,visibleLeft=screen?.offsetLeft??0;
+      const top=Math.max(visibleTop,header?.getBoundingClientRect().bottom??visibleTop)+8;
+      const bottom=Math.min(window.innerHeight,visibleTop+(screen?.height??window.innerHeight))-8;
+      const bounds=summary.getBoundingClientRect();
+      const above=Math.max(0,bounds.top-4-top),below=Math.max(0,bottom-bounds.bottom-4);
+      const opensAbove=below<menu.scrollHeight&&above>below;
+      details.toggleAttribute("data-menu-above",opensAbove);
+      menu.style.setProperty("--more-height",`${opensAbove?above:below}px`);
+      const left=visibleLeft+8,right=Math.min(window.innerWidth,visibleLeft+(screen?.width??window.innerWidth))-8;
+      const desiredLeft=Math.max(left,Math.min(bounds.right-menu.offsetWidth,right-menu.offsetWidth));
+      menu.style.setProperty("--more-right",`${bounds.right-desiredLeft-menu.offsetWidth}px`);
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(summary);if(header)observer.observe(header);if(selectionBar.current)observer.observe(selectionBar.current);
+    details.addEventListener("toggle",measure);window.addEventListener("scroll",measure,{passive:true});window.addEventListener("resize",measure);
+    screen?.addEventListener("scroll",measure);screen?.addEventListener("resize",measure);measure();
+    return()=>{
+      observer.disconnect();details.removeEventListener("toggle",measure);window.removeEventListener("scroll",measure);window.removeEventListener("resize",measure);
+      screen?.removeEventListener("scroll",measure);screen?.removeEventListener("resize",measure);
+    };
+  }, [browseCards,selectionCount]);
   useLayoutEffect(() => {
     if(!browseCards||!action)return;
     const bar=selectionBar.current,panel=actionPanel.current;
@@ -561,6 +592,12 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
 
   function openAction(next: NonNullable<typeof action>, event: MouseEvent<HTMLButtonElement>) {
     actionOpener.current = event.currentTarget;
+    const details=moreActions.current;
+    moreReturnScroll.current=null;
+    if(details?.open){
+      if(details.contains(event.currentTarget))moreReturnScroll.current=details.querySelector("div")?.scrollTop??0;
+      details.open=false;
+    }
     setActionError("");
     setAction(next);
   }
@@ -569,10 +606,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     reuseDialog.current?.close();
     setAction(null);
     setSingleReuse(null);
+    const details=moreActions.current,menuScroll=moreReturnScroll.current;
+    moreReturnScroll.current=null;
+    if(details&&menuScroll!==null&&details.contains(actionOpener.current)){
+      details.open=true;
+      const menu=details.querySelector("div");if(menu)menu.scrollTop=menuScroll;
+    }
     actionOpener.current?.focus({ preventScroll: true });
   }
   function clear(restoreFocus = false) {
     reuseDialog.current?.close();
+    moreReturnScroll.current=null;
     if (restoreFocus) {
       const anchor = rangeOrigin.current && photoButtons.current.get(rangeOrigin.current);
       if(anchor)anchor.focus({ preventScroll: true });
@@ -828,7 +872,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
           {anyExcluded && <button type="button" className="quiet" disabled={busy} onClick={() => void applyOmission(false)}>Restore</button>}
           <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("place", event)}>Set place</button></>
           : <button type="button" className={browse.selectionPrimary} disabled={busy} onClick={event => openAction("attach", event)}>Use in book</button>}
-        <details className={browse.moreActions}><summary>More</summary><div>
+        <details ref={moreActions} className={browse.moreActions}><summary aria-disabled={Boolean(action)} onClick={event=>{if(action)event.preventDefault();}}>More</summary><div>
           {project ? <button type="button" className="quiet" disabled={busy} onClick={event => openAction("remove", event)}>Remove from book</button>
             : <button type="button" className="quiet" disabled={busy} onClick={event => openAction("trash", event)}>Remove from library</button>}
           {!project && <button type="button" className="quiet" disabled={busy} onClick={event => openAction("place", event)}>Set place</button>}

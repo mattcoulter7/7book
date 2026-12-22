@@ -228,7 +228,14 @@ async function main() {
             assert.ok(await page.locator("#book-settings").isDisabled(),"Size must wait for the accepted title revision to reach the displayed book");
             await capture("26-title-refresh-wait");
             assert.equal(previewRequests,0,"No proposal may use the previous print revision while the title refresh is held");
-          }finally{releaseRefresh();await page.unroute(projectRequests);page.off("request",countPreviews);}
+          }finally{
+            releaseRefresh();
+            // Wait for the actual held callback(s) to continue before removing
+            // interception. This is the sole page route in this harness;
+            // removing its protocol pattern first can handle a request twice.
+            await page.unrouteAll({behavior:"wait"});
+            page.off("request",countPreviews);
+          }
           const readyPreview=page.waitForResponse(response=>isOperation(response.request(),"previewBookSettings"));
           await page.locator("#book-settings").click();const settings=page.getByRole("dialog",{name:"Book settings",exact:true});
           const initialPreview=await readyPreview;const proposal=await initialPreview.json();assert.ok(initialPreview.ok(),JSON.stringify(proposal));
