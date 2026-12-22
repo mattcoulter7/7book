@@ -310,14 +310,22 @@ jobs:
           )
           mkdir -p "$STORAGE_ROOT"
           cp evals/latest-only-seed-legacy.ts "$previous/evals/latest-only-seed-legacy.ts"
-          (cd "$previous" && exec python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58000) > .local/upgrade-original-image.log 2>&1 &
+          # The released image service may fork its spatial lookup pool. Use a
+          # separate listener and owned process group so the next isolated test
+          # never connects to or collides with a released-service child.
+          export IMAGE_SERVICE_URL=http://127.0.0.1:58001
+          (cd "$previous" && exec setsid python -m uvicorn services.image.main:app --host 127.0.0.1 --port 58001) > .local/upgrade-original-image.log 2>&1 &
           original_image_pid=$!
-          curl --fail --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:58000/health > /dev/null
+          curl --fail --retry 15 --retry-connrefused --retry-delay 1 "$IMAGE_SERVICE_URL/health" > /dev/null
           (cd "$previous" && exec node --import tsx apps/renderer/main.ts) > .local/upgrade-original-renderer.log 2>&1 &
           original_renderer_pid=$!
           (cd "$previous" && node --import tsx evals/latest-only-seed-legacy.ts)
-          kill "$original_renderer_pid" "$original_image_pid"
-          wait "$original_renderer_pid" "$original_image_pid" || true
+          kill "$original_renderer_pid"
+          wait "$original_renderer_pid" || true
+          test "$(ps -o pgid= -p "$original_image_pid" | tr -d " ")" = "$original_image_pid"
+          kill -KILL -- "-$original_image_pid"
+          wait "$original_image_pid" || true
+          export IMAGE_SERVICE_URL=http://127.0.0.1:58000
           rm "$previous/evals/latest-only-seed-legacy.ts"
           node --import tsx evals/latest-only-upgrade.ts --before
           npm run migrate
