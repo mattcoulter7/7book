@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { pool, transaction } from "@7book/db";
 import { createProject } from "@7book/domain/projects";
@@ -35,6 +35,7 @@ async function main() {
     await page.getByLabel("Group photos by").selectOption("date");
     const group = page.getByRole("checkbox", { name: "Toggle all Date unknown photos in these results" });
     const toolbar = page.getByRole("toolbar", { name: "Selected photo actions" });
+    await page.getByRole("button",{name:"Select",exact:true}).click();
     await group.click(); await toolbar.getByText("601 selected · 1 hidden or outside the loaded photos", { exact: true }).waitFor();
     const attachment = await editLibrary(owner, project, { op: "attach", assets: [newcomer] });
     assert.ok(attachment && typeof attachment === "object" && attachment.change);
@@ -58,16 +59,24 @@ async function main() {
           `Selection overlaps Activity at ${width}px: ${JSON.stringify({ bar, activity })}`);
       }
       await toolbar.locator('details > summary').click();
-      await toolbar.getByRole("button", { name: "Remove from book" }).click();
+      const remove=toolbar.getByRole("button",{name:"Remove from book"});await remove.scrollIntoViewIfNeeded();
+      const removeOpener=await remove.elementHandle();assert.ok(removeOpener);const previousScroll=await page.evaluate(()=>window.scrollY);
+      await remove.click();
       const panel = page.getByRole("dialog", { name: "Change selected photos" });
       await panel.waitFor();
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       const actionBounds = (await panel.boundingBox())!, barBounds = (await toolbar.boundingBox())!;
-      assert.ok(actionBounds.y >= 0 && actionBounds.y + actionBounds.height <= 900 &&
-        (actionBounds.y + actionBounds.height + 2 <= barBounds.y || barBounds.y + barBounds.height + 2 <= actionBounds.y));
+      const geometry={viewport:page.viewportSize(),actionBounds,barBounds,previousScroll,
+        actionStyle:await panel.evaluate(node=>({bottom:getComputedStyle(node).bottom,maxHeight:getComputedStyle(node).maxHeight,scrollHeight:node.scrollHeight,clientHeight:node.clientHeight}))};
+      await writeFile(`${evidence}/whole-unloaded-day-320-geometry.json`,JSON.stringify(geometry,null,2));
       await page.screenshot({ path: `${evidence}/whole-unloaded-day-320.png` });
+      assert.ok(actionBounds.y >= 0 && actionBounds.y + actionBounds.height <= 900 &&
+        (actionBounds.y + actionBounds.height + 2 <= barBounds.y || barBounds.y + barBounds.height + 2 <= actionBounds.y),`Action panel overlaps selection or exceeds viewport: ${JSON.stringify(geometry)}`);
       await panel.getByRole("button", { name: "Cancel", exact: true }).click();
+      await panel.waitFor({state:"hidden"});await page.waitForFunction(node=>document.activeElement===node,removeOpener);
+      assert.ok(Math.abs(await page.evaluate(()=>window.scrollY)-previousScroll)<=2,"Cancel returns to the real selection action and preserves scroll");
       await page.setViewportSize({ width: 1440, height: 900 });
-      await group.click(); await toolbar.waitFor({ state: "detached" });
+      await group.click();await toolbar.waitFor({ state: "detached" });
     } finally { await undoLibraryAttachment(owner, project, attachment.change); }
     console.log(JSON.stringify({ project, firstPage: 600, selectedDay: 601, explicitNewcomer: 602, allDeselected: true }));
   } finally { await browser.close(); }

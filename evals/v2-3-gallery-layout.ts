@@ -33,15 +33,46 @@ async function main(){
       await page.getByLabel("Group photos by").selectOption("date");
       for(const viewport of engine===chromium?viewports:[viewports[1]]){
         await page.setViewportSize(viewport);await settle(page);
-        const first=page.locator("[data-gallery-photo]").first().getByRole("button",{name:"Select photo",exact:true});
+        const firstTile=page.locator("[data-gallery-photo]").first();
+        const first=firstTile.getByRole("button",{name:"Select photo",exact:true});
+        const toolbar=page.getByRole("toolbar",{name:"Selected photo actions"});
+        if(viewport.width<=390){
+          // Tap the ordinary photo itself at the exact corner occupied by the
+          // hidden check. The neutral image must open, not toggle selection.
+          const image=firstTile.locator(".tile-image");await image.evaluate(node=>node.scrollIntoView({block:"center",behavior:"instant"}));await settle(page);
+          const corner=(await first.boundingBox())!;assert.ok(corner);
+          const point={x:corner.x+corner.width/2,y:corner.y+corner.height/2};
+          const neutral=await first.evaluate((check,position)=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents,
+            imageHit:Boolean(document.elementFromPoint(position.x,position.y)?.closest(".tile-image"))}),point);
+          await writeFile(`${folder}/${engine.name()}-${viewport.width}-neutral-hit.json`,JSON.stringify(neutral,null,2));
+          assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",imageHit:true});
+          assert.deepEqual(await page.locator(".gallery-day .group-check").first().evaluate(check=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents})),{opacity:"0",pointerEvents:"none"});
+          const opener=await image.elementHandle();assert.ok(opener);const scrollBefore=(await geometry(page)).scroll;
+          await page.touchscreen.tap(point.x,point.y);
+          const viewer=page.getByRole("dialog",{name:"Photo viewer",exact:true});await viewer.waitFor();assert.equal(await toolbar.count(),0);
+          await page.screenshot({path:`${folder}/${engine.name()}-${viewport.width}-neutral-corner-photo.png`});
+          await viewer.getByRole("button",{name:"Close photo",exact:true}).click();await viewer.waitFor({state:"hidden"});
+          await page.waitForFunction(node=>document.activeElement===node,opener);assert.ok(Math.abs((await geometry(page)).scroll-scrollBefore)<=2);
+          // Enter selection by its visible action and check the anchor when
+          // the inline toolbar appears, before touching the now visible check.
+          const select=page.getByRole("button",{name:"Select",exact:true});await select.evaluate(button=>{
+            const header=document.querySelector(".horizontal-header")!.getBoundingClientRect();
+            window.scrollTo({top:Math.max(0,scrollY+button.getBoundingClientRect().top-header.bottom-20),behavior:"instant"});
+          });await settle(page);
+          const beforeMode=await geometry(page);await select.tap();await toolbar.waitFor();await settle(page);
+          const afterMode=await geometry(page);
+          assert.deepEqual(afterMode.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-afterMode.tiles[0].y),Math.round(width),Math.round(height)]),beforeMode.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-beforeMode.tiles[0].y),Math.round(width),Math.round(height)]));
+          assert.ok(Math.abs(afterMode.tiles[0].y-afterMode.scroll-(beforeMode.tiles[0].y-beforeMode.scroll))<=2,"Entering selection must preserve the photo anchor");
+          assert.deepEqual(await first.evaluate(check=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+          assert.deepEqual(await page.locator(".gallery-day .group-check").first().evaluate(check=>({opacity:getComputedStyle(check).opacity,pointerEvents:getComputedStyle(check).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+        }
         await first.scrollIntoViewIfNeeded();await settle(page);
         const before=await geometry(page);assert.ok(before.headers.length&&before.tiles.length);
         assert.ok(before.overflow<=1,`${engine.name()} ${viewport.width} document overflow`);
         for(const head of before.headers)for(const tile of before.tiles)assert.equal(intersects(head,tile),false,"Date header intersects tile");
         for(const [index,tile] of before.tiles.entries())for(const other of before.tiles.slice(index+1))assert.equal(intersects(tile,other),false,"Photo tiles overlap");
         if(viewport.width<=390)await first.tap();else {await first.focus();await page.keyboard.press("Space");}
-        const toolbar=page.getByRole("toolbar",{name:"Selected photo actions"});
-        try{await toolbar.waitFor();}catch(error){await page.screenshot({path:`${folder}/${engine.name()}-${viewport.width}-selection-failure.png`});throw error;}
+        try{await toolbar.getByText("1 selected",{exact:true}).waitFor();}catch(error){await page.screenshot({path:`${folder}/${engine.name()}-${viewport.width}-selection-failure.png`});throw error;}
         await settle(page);
         const selected=await geometry(page);
         assert.deepEqual(selected.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-selected.tiles[0].y),Math.round(width),Math.round(height)]),before.tiles.map(({id,x,y,width,height})=>[id,Math.round(x),Math.round(y-before.tiles[0].y),Math.round(width),Math.round(height)]),"Selection changed relative gallery geometry");

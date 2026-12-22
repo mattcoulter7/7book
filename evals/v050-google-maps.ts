@@ -36,6 +36,7 @@ async function main() {
     const firstGallery = galleryReady();
     await page.goto(`${origin}/projects/${fixture.one}?view=photos`);
     await firstGallery;
+    await page.getByRole("button",{name:"Select",exact:true}).tap();
     await page.getByRole("button", { name: "Select photo", exact: true }).tap();
     await page.getByRole("button", { name: "Set place", exact: true }).tap();
     const dialog = page.getByRole("dialog", { name: "Change selected photos" });
@@ -68,6 +69,7 @@ async function main() {
     const refreshedGallery = galleryReady();
     await page.reload();
     await refreshedGallery;
+    await page.getByRole("button",{name:"Select",exact:true}).tap();
     await page.getByRole("button", { name: "Select photo", exact: true }).tap();
     await page.getByRole("button", { name: "Set place", exact: true }).tap();
     await dialog.getByRole("button", { name: "Set test map pin" }).tap();

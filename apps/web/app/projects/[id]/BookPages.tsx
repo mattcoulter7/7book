@@ -86,6 +86,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   }, [pages]);
   const search = useSearchParams();
   const accountReturn=!shared&&!collaborator?safeProofReturn(search.get("return")):undefined;
+  const restoresGallery=accountReturn?.startsWith("/photos?") && new URL(accountReturn,"https://7book.invalid").searchParams.has("galleryReturn");
   const indexByAsset = useMemo(() => bookOccurrences(scene), [scene]);
   const asset = search.get("photo");
   const role = search.get("role");
@@ -619,7 +620,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
     {undoCrop && !waitingForCrop && <div ref={cropNotice} className="proof-undo" role="status"><strong>Crop saved</strong><button type="button" className="quiet" aria-label="Undo crop" disabled={frameBusy} onClick={()=>void undoSavedCrop()}>Undo</button></div>}
     {page && <div className="print-nav proof-pager">
       <div className="proof-navigation">{hasProofParent ? <button className="quiet proof-back" type="button" onClick={closeLayer}><ArrowLeft size={16}/> Back</button> :
-        <Link className="back-link proof-back" href={accountReturn??"/"} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?.startsWith("/reports")?"Back to Reports":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
+        <Link className="back-link proof-back" href={accountReturn??"/"} scroll={restoresGallery?false:undefined} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?.startsWith("/reports")?"Back to Reports":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
       {pageControls}
       <div className="proof-navigation proof-settings">{settings}
         {focusedPage && <Link ref={zoom ? undefined : enlarge} href={withProofReturn(selected ? occurrenceLink(project, selected, !zoom) : pageUrl(focusedPage.number, !zoom),accountReturn)} className="icon-button" scroll={false}
@@ -795,7 +796,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
         </div>}
         {phone && spread.length === 2 && <button className="quiet" type="button" aria-pressed={wholeSpread} onClick={() => setWholeSpread(!wholeSpread)}>{wholeSpread ? "One page" : "Whole spread"}</button>}
         {phone&&focusedPage&&<Link href={withProofReturn(selected?occurrenceLink(project,selected,!zoom):pageUrl(focusedPage.number,!zoom),accountReturn)} className="quiet button" scroll={false}>{zoom?"Minimise preview":"Enlarge preview"}</Link>}
-        {focusedPage?.label === "Title" && onChangeCover && !zoom && <button type="button" className="quiet" onClick={onChangeCover}>Change cover</button>}
+        {focusedPage?.label === "Title" && onChangeCover && !zoom && <button type="button" className="quiet" disabled={frameBusy} onClick={onChangeCover}>Change cover</button>}
 
       </div>
       {<nav className="book-page-strip" aria-label="Jump to a page">

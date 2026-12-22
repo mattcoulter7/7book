@@ -89,7 +89,9 @@ async function main(){
           await page.screenshot({path:evidence+"/open-"+label+".png"});
           await page.keyboard.press("Escape");
           await menu.waitFor({state:"hidden"});
-          assert.equal(await trigger.evaluate(node=>node===document.activeElement),true);
+          const triggerHandle=await trigger.elementHandle();assert.ok(triggerHandle);
+          await page.waitForFunction(node=>node===document.activeElement,triggerHandle);
+          await triggerHandle.dispose();
           await openBookPhotoSources(page);
           await contextEntry.click();
           await page.getByRole("heading",{name:"Add place details",exact:true}).waitFor();
@@ -200,7 +202,8 @@ async function main(){
             await page.goto("/connected-accounts");
             await page.getByRole("heading",{name:"Connected accounts",exact:true}).waitFor();
             assert.equal(await page.getByRole("button",{name:/Connect Google Calendar/iu}).count(),0);
-            await page.getByText("Add a Calendar export (.ics)",{exact:false}).waitFor();
+            await page.getByText("Use a Calendar export (.ics)",{exact:false}).waitFor();
+            await page.getByRole("link",{name:"Add place details",exact:true}).waitFor();
             assert.equal((await page.request.get("/api/calendar/google/connection")).status(),404);
             await page.screenshot({path:evidence+"/calendar-import.png",fullPage:true});
             await page.goto(bookPath);

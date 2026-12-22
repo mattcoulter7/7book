@@ -66,6 +66,7 @@ async function main() {
       await viewer.waitFor({ state: "hidden" });
       await page.waitForFunction(() => document.activeElement?.classList.contains("tile-image"));
       assert.ok(await tile.evaluate(node => node === document.activeElement));
+      await page.getByRole("button",{name:"Select",exact:true}).tap();
       await gallery(page).getByRole("button", { name: "Select photo", exact: true }).first().tap();
       await page.getByRole("toolbar", { name: "Selected photo actions" }).waitFor();
       await page.getByRole("button", { name: "Clear selection", exact: true }).tap();

@@ -87,9 +87,28 @@ async function main() {
     await settings.getByRole("checkbox", { name: "Kate Sample", exact: true }).check();
     await settings.getByText("Preview ready", { exact: true }).waitFor({ state: "attached" });
     await capture(page, "audience-settings-1440");
-    await settings.getByRole("button", { name: "Apply changes", exact: true }).click();
-    await settings.waitFor({ state: "hidden" });
-    await page.getByRole("button", { name: "Change cover", exact: true }).click();
+    const refreshPath = (url: URL) => url.pathname === `/projects/${project}` && url.searchParams.has("_rsc");
+    let releaseRefresh!: () => void;
+    const refreshGate = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    await page.route(refreshPath, async route => { await refreshGate; await route.continue(); });
+    const refreshing = page.waitForRequest(request => refreshPath(new URL(request.url())));
+    const changeCover = page.getByRole("button", { name: "Change cover", exact: true });
+    try {
+      await settings.getByRole("button", { name: "Apply changes", exact: true }).click();
+      await settings.waitFor({ state: "hidden" });
+      await refreshing;
+      // The guarded settings command has committed, while the browser still
+      // holds its earlier candidate list. The cover action must await that refresh.
+      assert.equal(await changeCover.isDisabled(), true);
+      const saved = await readBook(owner, project);
+      assert.ok(saved);
+      assert.deepEqual(new Set(saved.book.audience), new Set([`profile:${owner}`, "person:kate sample"]));
+      assert.deepEqual(saved.coverPhotos.map(photo => photo.id), [cover]);
+      await capture(page, "audience-refresh-pending-1440");
+    } finally {
+      releaseRefresh();
+    }
+    await changeCover.click();
     const candidates = page.locator(".cover-option img");
     await candidates.first().waitFor();
     assert.equal(await candidates.count(), 1);

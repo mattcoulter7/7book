@@ -431,14 +431,17 @@ jobs:
           node --import tsx apps/worker/main.ts >> .local/v2-worker.log 2>&1 &
           worker_pid=$!
           node --import tsx evals/v2-1-ingest.ts
-          node --import tsx evals/v2-1-browser.ts
+          if ! node --import tsx evals/v2-1-browser.ts; then late_failed=1; fi
           # Complete new-book context membership with the worker still running.
           node --import tsx evals/v2-2-export-recovery.ts --prepare
           kill "$worker_pid"
           wait "$worker_pid" || true
-          test -s .local/v21-browser-evidence/results.json
-          test -s .local/v21-browser-evidence/upload-in-flight.png
-          test -s .local/v21-browser-evidence/removal-confirm.png
+          for evidence in results.json upload-in-flight.png removal-confirm.png; do
+            if ! test -s ".local/v21-browser-evidence/$evidence"; then
+              echo "::error::Missing context browser evidence: $evidence"
+              late_failed=1
+            fi
+          done
           # Stop the isolated image service and its forked DuckDB lookup pool.
           test "$(ps -o pgid= -p "$image_pid" | tr -d " ")" = "$image_pid"
           kill -KILL -- "-$image_pid"

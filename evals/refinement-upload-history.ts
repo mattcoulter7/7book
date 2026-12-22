@@ -46,6 +46,7 @@ async function main(){
       assert.equal((await context.request.get(`/api/library?batch=${batch}&place=${randomUUID()}`)).status(),409);
       assert.equal((await context.request.get(`/api/library?batch=${batch}&asset=${fixture.photos[16].id}`)).status(),404);
       const page=await context.newPage();page.setDefaultTimeout(60_000);
+      try {
       const capture=async(label:string)=>{
         await page.evaluate(async()=>{
           await document.fonts.ready;
@@ -102,16 +103,35 @@ async function main(){
       const firstAsset=await firstTile.getAttribute("data-gallery-photo");assert.ok(firstAsset);
       await firstTile.locator(".tile-image").click();
       await page.getByRole("dialog",{name:"Photo viewer"}).waitFor();
+      await page.waitForFunction(()=>[...document.querySelectorAll<HTMLImageElement>(".lightbox-frame img")].some(image=>image.complete&&image.naturalWidth>0&&Number(getComputedStyle(image).opacity)>0));
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       await capture("receipt-photo-inspected");
       await page.keyboard.press("Escape");await page.getByRole("dialog",{name:"Photo viewer"}).waitFor({state:"hidden"});
+      await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch&&!url.searchParams.has("photo"));
       await page.waitForFunction(asset=>document.activeElement?.closest("[data-gallery-photo]")?.getAttribute("data-gallery-photo")===asset,firstAsset);
+      const makeBook=page.getByRole("button",{name:"Make book from 9",exact:true});
+      await makeBook.scrollIntoViewIfNeeded();
+      const galleryAnchor=await page.evaluate(()=>scrollY);
       let derived:string|undefined;
       try{
-        await page.getByRole("button",{name:"Make book from 9",exact:true}).click();
+        await makeBook.click();
         await page.waitForURL(url=>url.pathname.startsWith("/projects/"));
         derived=new URL(page.url()).pathname.split("/")[2];
+        const derivedUrl=page.url();
         assert.deepEqual((await readAccountGallery(owner,derived)).photos.map(photo=>photo.id).sort(),expected);
-        await page.goBack();await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch);
+        const returnUrl=new URL(new URL(derivedUrl).searchParams.get("return")!,origin);
+        assert.equal(returnUrl.pathname,"/photos");assert.equal(returnUrl.searchParams.get("batch"),batch);
+        assert.ok(returnUrl.searchParams.get("galleryReturn"));
+        await page.goBack();await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch&&!url.searchParams.has("photo"));
+        await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,galleryAnchor);
+        await page.waitForFunction(asset=>document.activeElement?.closest("[data-gallery-photo]")?.getAttribute("data-gallery-photo")===asset,firstAsset);
+        await page.goto(derivedUrl);
+        await page.getByRole("link",{name:"Back to All photos",exact:true}).click();
+        await page.waitForURL(url=>url.pathname==="/photos"&&url.searchParams.get("batch")===batch&&!url.searchParams.has("galleryReturn"));
+        await page.waitForFunction(top=>Math.abs(scrollY-top)<=2,galleryAnchor);
+        await page.waitForFunction(asset=>document.activeElement?.closest("[data-gallery-photo]")?.getAttribute("data-gallery-photo")===asset,firstAsset);
+        assert.deepEqual(await page.locator("[data-gallery-photo]").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-gallery-photo")).sort()),expected);
+        await capture("derived-book-return");
       }finally{
         if(derived)await archiveProject(owner,derived,true);
       }
@@ -124,6 +144,13 @@ async function main(){
       assert.equal(await usage(),priorUsage);
       await context.tracing.stop({path:dir+"/trace.zip"});await context.close();
       result.push({viewport,actualBatch:batch,photos:expected.length,olderPage:true,escapeFocus:true,reload:true,exactDerivedBook:true,exactReturn:true,noCharge:true});
+      } catch(error) {
+        await page.screenshot({path:dir+"/failure.png"}).catch(()=>{});
+        await writeFile(dir+"/failure.json",JSON.stringify({route:page.url(),error:String(error)},null,2));
+        await context.tracing.stop({path:dir+"/failure-trace.zip"}).catch(()=>{});
+        await context.close();
+        throw error;
+      }
     }
     const outsider=await browser.newContext({baseURL:origin});
     await auth(outsider,fixture.accounts.viewer.token);

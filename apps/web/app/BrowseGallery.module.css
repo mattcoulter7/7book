@@ -54,8 +54,11 @@
 .libraryActions > a { font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; }
 .libraryActions > a:not(:global(.button)) { color: var(--ink); font-weight: 600; }
 .libraryActions > :global(.button) { padding-inline: 10px; }
-.cards :global(.gallery-day) > :global(.group-check) { order: 2; margin: 0; opacity: 0; }
-.cards:global(.is-selecting) :global(.gallery-day) > :global(.group-check), .cards :global(.gallery-day:hover) > :global(.group-check), .cards :global(.gallery-day:focus-within) > :global(.group-check) { opacity: 1; }
+.cards :global(.gallery-day) > :global(.group-check) { order: 2; margin: 0; opacity: 0; pointer-events: none; }
+.cards:global(.is-selecting) :global(.gallery-day) > :global(.group-check), .cards :global(.gallery-day:has(:focus-visible)) > :global(.group-check) { opacity: 1; pointer-events: auto; }
+@media (hover: hover) {
+  .cards :global(.gallery-day:hover) > :global(.group-check) { opacity: 1; pointer-events: auto; }
+}
 .cards:global(.is-selecting) :global(.group-check) { display: flex; align-items: center; gap: 12px; width: auto; min-width: 44px; padding-inline: 14px 6px; font-size: 13px; font-weight: 600; }
 .cards:global(.is-selecting) :global(.group-check)::before { inset: 9px auto 9px 9px; width: 26px; }
 .batch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 32px; color: var(--ink); }
@@ -80,7 +83,7 @@
 .moreActions summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; padding: 5px 7px; font-size: 13px; font-weight: 700; }
 .moreActions > div { position: absolute; z-index: 6; top: 100%; right: 0; display: grid; min-width: 172px; max-width: calc(100vw - 40px); padding: 6px; background: var(--ink); border: 1px solid var(--cream); border-radius: 10px; box-shadow: 0 3px 8px #27223840; }
 .moreActions > div > button { text-align: start; }
-.cards :global(.gallery-action) { bottom: 12px; max-height: min(65dvh, calc(100dvh - var(--gallery-selection-top, 76px) - var(--gallery-selection-height, 60px) - 24px)); }
+.cards :global(.gallery-action) { bottom: var(--gallery-action-bottom,12px); max-height: min(65dvh, var(--gallery-action-room,calc(100dvh - var(--gallery-selection-top,76px) - var(--gallery-selection-height,60px) - 24px)),650px); }
 .reuse:global(.reuse-dialog) { padding: clamp(16px,3vw,26px); gap: 16px; border-radius: 22px; }
 .reuse :global(.reuse-dialog-heading) h2 { font-size: 26px; letter-spacing: -.04em; }
 .cards :global(.tile-badge) { opacity: 0; }
@@ -127,6 +130,6 @@
   .select { padding-inline: 7px; }
 }
 @media (hover: none) {
-  .cards :global(.tile-select) { opacity: 0; }
-  .cards:global(.is-selecting) :global(.tile-select), .cards :global(.wave-tile:focus-within) :global(.tile-select) { opacity: 1; }
+  .cards :global(.tile-select) { opacity: 0; pointer-events: none; }
+  .cards:global(.is-selecting) :global(.tile-select), .cards :global(.wave-tile:has(:focus-visible)) :global(.tile-select) { opacity: 1; pointer-events: auto; }
 }

@@ -246,7 +246,23 @@ async function main() {
         const card=await readBookShelfCard(owner,bayside);assert.ok(card);assert.ok((await page.locator(`a[href="/projects/${bayside}"]`).first().innerText()).includes(`${card.pages} pages`));
         const search=page.getByRole("searchbox",{name:"Find books",exact:true});await search.fill("Brighton Beach");await page.locator(`a[href="/projects/${bayside}"]`).waitFor();await search.fill("");
         const check=page.locator(".book-card").first().getByRole("button",{name:/^Select /u});
-        if(viewport.width===390)assert.equal(await check.evaluate(node=>getComputedStyle(node).opacity),"0","An ordinary touch shelf keeps the jacket clear");
+        if(viewport.width===390){
+          const cover=page.locator(".book-card").first().locator("a").first();const destination=(await cover.getAttribute("href"))!;
+          await check.scrollIntoViewIfNeeded();const corner=(await check.boundingBox())!;const point={x:corner.x+corner.width/2,y:corner.y+corner.height/2};
+          const neutral=await check.evaluate((button,position)=>({opacity:getComputedStyle(button).opacity,pointerEvents:getComputedStyle(button).pointerEvents,
+            coverHit:document.elementFromPoint(position.x,position.y)?.closest("a")?.getAttribute("href")}),point);
+          await writeFile(`${path}/34-neutral-hit.json`,JSON.stringify(neutral,null,2));
+          assert.deepEqual(neutral,{opacity:"0",pointerEvents:"none",coverHit:destination},"The hidden check must leave a normal corner tap on the actual book jacket");
+          await page.touchscreen.tap(point.x,point.y);await page.waitForURL(url=>url.pathname===destination);
+          await page.goBack();await page.getByRole("heading",{name:"My books",exact:true}).waitFor();await cover.waitFor();
+          assert.equal(await cover.getAttribute("href"),destination);
+          // A keyboard user can still tab from the cover and its real actions
+          // to the check, which becomes both visible and operable on focus.
+          await cover.focus();const handle=await check.elementHandle();assert.ok(handle);
+          for(let i=0;i<6&&!await check.evaluate(node=>document.activeElement===node);i++)await page.keyboard.press("Tab");
+          assert.ok(await check.evaluate(node=>document.activeElement===node&&node.matches(":focus-visible")));
+          assert.deepEqual(await check.evaluate(node=>({opacity:getComputedStyle(node).opacity,pointerEvents:getComputedStyle(node).pointerEvents})),{opacity:"1",pointerEvents:"auto"});
+        }
         await page.getByRole("button",{name:"Select books",exact:true}).click();const checkHandle=await check.elementHandle();assert.ok(checkHandle);
         await page.waitForFunction(node=>getComputedStyle(node).opacity==="1",checkHandle);
         if(viewport.width===390)await check.tap();else await check.click();
@@ -272,7 +288,9 @@ async function main() {
         const cdp=viewport.width===390?await context.newCDPSession(page):undefined;let down=false;
         const touch=(type:"touchStart"|"touchMove"|"touchEnd"|"touchCancel",x=0,y=0)=>cdp?.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"||type==="touchCancel"?[]:[{x,y,id:0,radiusX:4,radiusY:4}]});
         async function move(x:number,y:number){if(cdp)await touch("touchMove",x,y);else await page.mouse.move(x,y,{steps:8});}
+        async function park(x:number,y:number){if(cdp)await touch("touchMove",x,y);else await page.mouse.move(x,y);}
         let moved=false,undone=false;
+        const approaches:unknown[]=[];
         try{
           if(cdp){await touch("touchStart",x,y);down=true;await page.waitForTimeout(280);await move(x,y+12);} else {await page.mouse.move(x,y);await page.mouse.down();down=true;await move(x+12,y);}
           await page.locator("[data-photo-drag-preview]").waitFor();const heading=page.locator(`[data-memory-card="${destinationMemory.id}"] .board-heading`);
@@ -283,9 +301,31 @@ async function main() {
             .every(node=>node.getAnimations().every(animation=>animation.playState!=="running")),undefined,{timeout:4000});
           await settleCards();
           const preview=page.locator('[data-memory-card^="new-memory-preview"]').filter({hasText:destinationMemory.location}).filter({hasText:sourceMemory.day!});
-          const approaches:{destination:Awaited<ReturnType<typeof heading.boundingBox>>;target?:{x:number;y:number};visible?:boolean}[]=[];
+          const header=(await page.locator(".horizontal-header").boundingBox())!;const headerBottom=header.y+header.height+8;
+          const fits=(box:{y:number;height:number}|null)=>Boolean(box&&box.y>=headerBottom&&box.y+box.height<=viewport.height-12);
+          const inspectDrop=(point:{x:number;y:number})=>preview.evaluate((node,position)=>{
+            const bounds=node.getBoundingClientRect();const hit=document.elementFromPoint(position.x,position.y);
+            return {id:node.getAttribute("data-memory-card"),opacity:Number(getComputedStyle(node).opacity),hit:Boolean(hit&&node.contains(hit)),y:bounds.y,height:bounds.height};
+          },point);
+          let parked:{x:number;y:number}|undefined;
           for(let index=0;index<30;index++){
-            if(await preview.isVisible())break;
+            const provisional=await preview.isVisible()?await preview.boundingBox():null;
+            if(provisional&&fits(provisional)){
+              // Edge autoscroll continues until the pointer leaves the edge.
+              // Park in the actual card before waiting for it to paint.
+              const target={x:provisional.x+provisional.width/2,y:Math.min(provisional.y+provisional.height/2,viewport.height-92)};
+              if(target.y>provisional.y+4){
+                await park(target.x,target.y);await settleCards();
+                if(await preview.isVisible()){
+                  const state=await inspectDrop(target);approaches.push({provisional,target,state});
+                  if(state.opacity===1&&state.hit&&fits(state)){parked=target;break;}
+                }else approaches.push({provisional,target,visible:false});
+                continue;
+              }
+            }
+            if(provisional&&!fits(provisional)){
+              approaches.push({provisional});await move(viewport.width/2,provisional.y<headerBottom?10:viewport.height-12);await page.waitForTimeout(130);continue;
+            }
             const destination=await heading.boundingBox();
             if(!destination||destination.y<=140||destination.y+destination.height>=viewport.height-90){
               approaches.push({destination});
@@ -295,22 +335,24 @@ async function main() {
             await move(target.x,target.y);await settleCards();
             approaches.push({destination,target,visible:await preview.isVisible()});
           }
-          await writeFile(`${path}/41-approaches.json`,JSON.stringify(approaches,null,2));
-          assert.ok(await preview.isVisible(),"The intended cross-day destination must become visible while following its actual moving heading");
-          const headerBottom=((await page.locator(".horizontal-header").boundingBox())?.height??0)+8;
-          for(let n=0;n<12;n++){
-            const provisional=await preview.boundingBox();if(provisional&&provisional.y>=headerBottom&&provisional.y+provisional.height<=viewport.height-12)break;
-            const delta=provisional&&provisional.y<headerBottom?provisional.y-headerBottom:provisional?provisional.y+provisional.height-viewport.height+30:150;
-            if(cdp){await move(viewport.width/2,delta<0?10:viewport.height-12);}else await page.mouse.wheel(0,delta);
-            await page.waitForTimeout(140);const target=await heading.boundingBox();if(target&&target.y>headerBottom&&target.y+target.height<viewport.height)await move(target.x+Math.min(120,target.width/2),target.y+target.height/2);
-          }
-          const provisional=(await preview.boundingBox())!;assert.ok(provisional.y>=headerBottom&&provisional.y+provisional.height<=viewport.height,"The complete destination must be visible during the actual drag");
+          assert.ok(parked,"The intended cross-day destination must become fully visible and accept the held pointer");
+          const provisional=await inspectDrop(parked);assert.ok(provisional.opacity===1&&provisional.hit&&fits(provisional),"The complete painted destination must be visible during the actual drag");
           assert.ok((await preview.innerText()).includes(sourceMemory.day!));assert.ok((await preview.innerText()).includes(destinationMemory.location));await capture("41",page,"owner",true);
-          if(cdp)await touch("touchEnd");else await page.mouse.up();down=false;await page.getByText("Place updated.",{exact:true}).waitFor();moved=true;assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.day===sourceMemory.day&&memory.location===destinationMemory.location&&memory.photos.some(photo=>photo.id===asset)));const movedScene=(await readBook(owner,bayside))!.scene.pages;await capture("41-after");
+          const released=await inspectDrop(parked);assert.equal(released.id,provisional.id);
+          assert.ok(released.opacity===1&&released.hit&&fits(released)&&Math.abs(released.y-provisional.y)<=1&&Math.abs(released.height-provisional.height)<=1,
+            "Capturing the settled preview must not move the indicated drop target");
+          const moveResponse=page.waitForResponse(response=>response.url().endsWith(`/api/projects/${bayside}/workspace`)&&response.request().method()==="POST"
+            &&response.request().postDataJSON()?.type==="board"&&response.request().postDataJSON()?.input?.op==="move");
+          if(cdp)await touch("touchEnd");else await page.mouse.up();down=false;
+          const actualMove=await moveResponse;moved=actualMove.ok();const actualInput=actualMove.request().postDataJSON().input;
+          await writeFile(`${path}/41-drop.json`,JSON.stringify({parked,provisional,status:actualMove.status(),target:actualInput.target,assets:actualInput.assets},null,2));
+          assert.ok(actualMove.ok());assert.equal(actualInput.target.kind,"memory");assert.equal(actualInput.target.memory,destinationMemory.id);assert.deepEqual(actualInput.assets,[asset]);
+          await page.getByText("Place updated.",{exact:true}).waitFor();assert.ok((await readBoard(owner,bayside)).memories.some(memory=>memory.day===sourceMemory.day&&memory.location===destinationMemory.location&&memory.photos.some(photo=>photo.id===asset)));const movedScene=(await readBook(owner,bayside))!.scene.pages;await capture("41-after");
           await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();undone=true;assert.ok((await readBoard(owner,bayside)).memories.find(memory=>memory.id===sourceMemory.id)?.photos.some(photo=>photo.id===asset));
           const restoredScene=(await readBook(owner,bayside))!.scene.pages;await writeFile(`${path}/41-scene.json`,JSON.stringify({before:beforeScene,moved:movedScene,restored:restoredScene},null,2));assert.deepEqual(restoredScene,beforeScene);await capture("41-undo");
         }finally{
-          if(down){if(cdp)await touch("touchCancel");else{await page.keyboard.press("Escape");await page.mouse.up();}}
+          await writeFile(`${path}/41-approaches.json`,JSON.stringify(approaches,null,2));
+          if(down){await page.screenshot({path:`${path}/41-held-failure.png`}).catch(()=>{});if(cdp)await touch("touchCancel");else{await page.keyboard.press("Escape");await page.mouse.up();}}
           if(moved&&!undone){await page.getByRole("button",{name:"Undo",exact:true}).click();await page.getByText("Change undone.",{exact:true}).waitFor();}
         }
       });

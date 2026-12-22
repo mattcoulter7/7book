@@ -22,6 +22,7 @@ import { SimilarityView } from "./SimilarityView";
 import { layoutGallery, type GalleryGrouping } from "./gallery-layout";
 import { useProjectPhotoCount } from "./ProjectPhotoCount";
 import { PhotoStrip } from "./projects/[id]/PhotoStrip";
+import { withProofReturn } from "./projects/[id]/book-navigation";
 import { consumeGalleryForward } from "./gallery-forward-navigation";
 import "./gallery-groups.css";
 import browse from "./BrowseGallery.module.css";
@@ -79,7 +80,9 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const previousFilter = useRef("all");
   const scopeKey = `${accountScope ?? project ?? "local"}:${project ?? "library"}:${placeScope ?? ""}:${batchScope?.id ?? ""}`;
   const historyEnabled = !reuse && (occurrences !== undefined || Boolean(accountScope));
-  const openedFromGallery = useRef(false);
+  const closingFromGallery = useRef(false);
+  const restoredGalleryEntry = useRef<string|undefined>(undefined);
+  const galleryReturnKey = accountBrowse ? searchParams.get("galleryReturn") : null;
   const [restoreSearch, setRestoreSearch] = useState<PhotoSearchQuery>();
   const [loadingMore, setLoadingMore] = useState(false);
   const paged = useRef(false);
@@ -106,6 +109,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   useEffect(() => {
     if (!historyEnabled) return;
     const target = searchParams.get("photo");
+    if (!target) closingFromGallery.current = false;
     setInspecting(target && (initialPhoto === target || gallery.photos.some(({ id }) => id === target)) ? target : null);
   }, [historyEnabled, searchParams, initialPhoto]);
   const [reviewing, setReviewing] = useState(false);
@@ -153,21 +157,29 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   useLayoutEffect(() => {
     if (!historyEnabled) return;
     const entry = window.history.state?.sevenGallery;
-    if (entry?.scope !== scopeKey || !entry.key) return;
+    const url = new URL(window.location.href);
+    const linkedKey = galleryReturnKey;
+    const key = linkedKey ?? (entry?.scope === scopeKey ? entry.key : undefined);
+    if (!key) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(`7book-gallery-return:${scopeKey}:${entry.key}`) ?? "null");
-      if (!saved) return;
+      const saved = JSON.parse(sessionStorage.getItem(`7book-gallery-return:${scopeKey}:${key}`) ?? "null");
+      if (linkedKey) {
+        url.searchParams.delete("galleryReturn");
+        window.history.replaceState(saved ? { sevenGallery: { scope: scopeKey, key } } : null, "", url);
+      }
+      if (!saved || !linkedKey && restoredGalleryEntry.current === `${scopeKey}:${key}`) return;
+      restoredGalleryEntry.current = `${scopeKey}:${key}`;
       setFilter(saved.filter); setSort(saved.sort); setGroupBy(saved.groupBy); setDay(saved.day); setMembership(saved.membership);
       selectionVersions.current = new Map(Object.entries(saved.versions ?? {}) as [string, string | null][]);
       setShowFilters(saved.showFilters); setSelection({ ...emptySelection(), base: new Set(saved.selection) });
-      if (saved.snapshot) setSnapshot(saved.snapshot);
+      setSnapshot(saved.snapshot);
       setRestoreSearch(saved.search);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         window.scrollTo({ top: saved.scroll, behavior: "instant" });
         if (saved.focus) photoButtons.current.get(saved.focus)?.focus({ preventScroll: true });
       }));
     } catch {}
-  }, [scopeKey, historyEnabled]);
+  }, [scopeKey, historyEnabled, galleryReturnKey]);
 
   useLayoutEffect(() => {
     if ((!placeScope && !batchScope) || !accountScope) return;
@@ -180,14 +192,15 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
   }, [placeScope, batchScope?.id, accountScope]);
 
-  function saveReturn() {
+  function saveReturn(fresh = false) {
     if (!historyEnabled) return;
     const entry = window.history.state?.sevenGallery;
-    const key = entry?.scope === scopeKey ? entry.key : crypto.randomUUID();
+    const key = !fresh && entry?.scope === scopeKey && entry.key ? entry.key : crypto.randomUUID();
     try {
       sessionStorage.setItem(`7book-gallery-return:${scopeKey}:${key}`, JSON.stringify({ filter, sort, groupBy, day, membership, showFilters,
         selection: [...selectedIds(selection)], versions: Object.fromEntries(selectionVersions.current), snapshot, search: matches?.query, scroll: window.scrollY, focus: [...photoButtons.current].find(([, button]) => button === lightboxOpener.current)?.[0] }));
       window.history.replaceState({ ...window.history.state, sevenGallery: { scope: scopeKey, key } }, "");
+      return key;
     } catch {}
   }
 
@@ -291,6 +304,37 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     measure(); observer.observe(bar);
     return () => observer.disconnect();
   }, [selectionToolbarVisible]);
+  useLayoutEffect(() => {
+    if(!browseCards||!action)return;
+    const bar=selectionBar.current,panel=actionPanel.current;
+    if(!bar||!panel)return;
+    const header=document.querySelector<HTMLElement>(".horizontal-header");
+    const screen=window.visualViewport;
+    const measure=()=>{
+      const visibleTop=screen?.offsetTop??0;
+      const top=Math.max(visibleTop,header?.getBoundingClientRect().bottom??visibleTop)+12;
+      const bottom=Math.min(window.innerHeight,visibleTop+(screen?.height??window.innerHeight))-12;
+      const bounds=bar.getBoundingClientRect();
+      // The inline toolbar only sticks when it reaches the account header.
+      // Use its actual position to keep the action accessible on either side.
+      const aboveBottom=Math.min(bottom,bounds.top-12);
+      const belowTop=Math.max(top,bounds.bottom+12);
+      const above=Math.max(0,aboveBottom-top),below=Math.max(0,bottom-belowTop);
+      const room=Math.max(above,below);
+      const end=above>below?aboveBottom:bottom;
+      panel.style.setProperty("--gallery-action-bottom",`${window.innerHeight-end}px`);
+      panel.style.setProperty("--gallery-action-room",`${room}px`);
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(bar);if(header)observer.observe(header);if(bar.parentElement)observer.observe(bar.parentElement);
+    measure();
+    window.addEventListener("scroll",measure,{passive:true});window.addEventListener("resize",measure);
+    screen?.addEventListener("scroll",measure);screen?.addEventListener("resize",measure);
+    return()=>{
+      observer.disconnect();window.removeEventListener("scroll",measure);window.removeEventListener("resize",measure);
+      screen?.removeEventListener("scroll",measure);screen?.removeEventListener("resize",measure);
+    };
+  },[browseCards,action,selectionToolbarVisible]);
   useEffect(() => {
     const present = new Set(gallery.photos.map(({ id }) => id));
     const removed = new Set([...previousPhotos.current].filter((id) => !present.has(id)));
@@ -460,7 +504,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     if (historyEnabled) {
       saveReturn();
       const url = new URL(window.location.href); url.searchParams.set("photo", id);
-      if (inspecting) window.history.replaceState(null, "", url); else { window.history.pushState(null, "", url); openedFromGallery.current = true; }
+      if (inspecting) window.history.replaceState(window.history.state?.sevenGalleryPhoto === scopeKey ? { sevenGalleryPhoto: scopeKey } : null, "", url);
+      else window.history.pushState({ sevenGalleryPhoto: scopeKey }, "", url);
     }
     setInspecting(id); setStackOpen(false); setReviewing(review);
   }
@@ -543,10 +588,17 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     setSingleReuse(null);
   }
   function closeInspector() {
-    setInspecting(null);
+    if (closingFromGallery.current) return;
     const url = new URL(window.location.href);
+    if (historyEnabled && window.history.state?.sevenGalleryPhoto === scopeKey && url.searchParams.has("photo")) {
+      closingFromGallery.current = true;
+      // Keep the modal active until the history entry has actually returned.
+      // Otherwise an immediate next action can race the pending popstate.
+      router.back();
+      return;
+    }
+    setInspecting(null);
     if (!url.searchParams.has("photo")) return;
-    if (historyEnabled && openedFromGallery.current) { openedFromGallery.current = false; router.back(); return; }
     url.searchParams.delete("photo");
     window.history.replaceState(historyEnabled ? null : window.history.state, "", url);
   }
@@ -698,7 +750,13 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
       const result = await libraryMutation(currentSnapshot ? { op: "snapshotMakeBook", token: currentSnapshot.token, except: currentSnapshot.except, request }
         : { op: "makeBookFromPhotos", assets: chosen, request });
       const firstAsset = fresh?.firstAsset ?? chosen[0];
-      saveReturn(); clear(); router.push(`/projects/${result.project}${firstAsset ? `?view=book&photo=${firstAsset}&role=interior#book-pages` : ""}`);
+      const returnKey = saveReturn(true);
+      const source = new URL(window.location.href);
+      source.searchParams.delete("photo");
+      if (returnKey) source.searchParams.set("galleryReturn", returnKey);
+      const target = `/projects/${result.project}${firstAsset ? `?view=book&photo=${firstAsset}&role=interior#book-pages` : ""}`;
+      clear();
+      router.push(withProofReturn(target, accountBrowse && source.pathname === "/photos" ? source.pathname + source.search + source.hash : undefined));
     } catch (error) { (fresh?setError:setActionError)(error instanceof Error ? error.message : "Could not make the book."); }
     finally { setBusy(false); }
   }
@@ -757,7 +815,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
   const activeFilters = Boolean(filter !== "all" || day || membership || matches || sort !== "default" || visibleOnMap || similarPhotos || changedGroup);
   const outside = !gallery.truncated && activeFilters ? visible.filter(photo => !photo.projects.length).length : !activeFilters ? gallery.outsideCount : undefined;
   const anyExcluded = project && searchPhotos.some(photo => allSelected.has(photo.id) && photo.excluded);
-  const scopeLabel=(batchScope||placePresentation)&&<div className={browse.batch}><strong>{batchScope?.title??placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount===1?"photo":"photos"}</strong><Link href="/photos" onNavigate={saveReturn}>Clear filters</Link></div>;
+  const scopeLabel=(batchScope||placePresentation)&&<div className={browse.batch}><strong>{batchScope?.title??placePresentation?.title} · {photoCount.toLocaleString("en-AU")} {photoCount===1?"photo":"photos"}</strong><Link href="/photos" onNavigate={()=>{saveReturn();}}>Clear filters</Link></div>;
   const currentSelectionToolbar = selectionToolbarVisible && (browseCards ? <div ref={selectionBar} className={`gallery-selection-bar ${browse.selectionBar}`} role="toolbar" aria-label="Selected photo actions">
       <strong aria-live="polite">{selectionCount} selected{hidden > 0 && ` · ${hidden} hidden or outside the loaded photos`}</strong>
       {canSelectResults && <button type="button" className="quiet" aria-label={selectResultsLabel} disabled={busy || Boolean(snapshot)} onClick={() => void selectResults()}>{snapshot ? "All results selected" : `Select all ${photoCount.toLocaleString("en-AU")}`}</button>}
@@ -854,7 +912,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {!findingResults && (complete ? complete.truncated : matches ? matches.gallery?.truncated : gallery.truncated) && <p>Showing {searchPhotos.length.toLocaleString("en-AU")} of {(complete?.total ?? matches?.gallery?.total ?? gallery.total).toLocaleString("en-AU")} photos.
       {(complete ? complete.next : matches?.gallery?.next || !matches && gallery.next) && <button type="button" className="quiet" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Opening photos…" : "Load more photos"}</button>}</p>}
 
-    {notice && <div className={browseCards ? `${browse.feedback}${undo && !selecting ? ` ${browse.feedbackSticky}` : ""}` : "photo-actions"}><span role="status">{notice}</span> {undo?.op === "undoAttachment" && <Link onNavigate={saveReturn} href={`/projects/${undo.project}?view=book${reusePhoto ? `&photo=${reusePhoto}&role=interior#book-pages` : ""}`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
+    {notice && <div className={browseCards ? `${browse.feedback}${undo && !selecting ? ` ${browse.feedbackSticky}` : ""}` : "photo-actions"}><span role="status">{notice}</span> {undo?.op === "undoAttachment" && <Link onNavigate={()=>{saveReturn();}} href={`/projects/${undo.project}?view=book${reusePhoto ? `&photo=${reusePhoto}&role=interior#book-pages` : ""}`}>View book</Link>} {undo && <button className="quiet" disabled={busy} onClick={async () => {
       setBusy(true);
       try {
         await libraryMutation(undo);
@@ -995,7 +1053,7 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
                 </button>
                 <PhotoScore score={photo.score} />
                 {!browseCards && !selecting && project && occurrences?.[photo.id]?.length === 1 && <Link className="tile-page-link" href={occurrenceLink(project, occurrences[photo.id][0])}
-                  onNavigate={saveReturn} aria-label={`Locate photo on ${occurrenceLabel(occurrences[photo.id][0])}`}>{occurrenceLabel(occurrences[photo.id][0])}</Link>}
+                  onNavigate={()=>{saveReturn();}} aria-label={`Locate photo on ${occurrenceLabel(occurrences[photo.id][0])}`}>{occurrenceLabel(occurrences[photo.id][0])}</Link>}
                 <button className="check-circle tile-select" type="button" aria-label={selected ? "Deselect photo" : "Select photo"} aria-pressed={selected}
                   title={selected ? "Deselect photo" : "Select photo"} onClick={(event) => toggle(photo.id, tile, event.shiftKey)}><Check size={16} /></button>
                 {!browseCards && (photo.needsDate || photo.needsPlace || photo.conflict) && <button className="tile-review" type="button"

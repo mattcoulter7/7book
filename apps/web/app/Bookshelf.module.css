@@ -64,9 +64,9 @@
   .shelf :global(.book-card > a > strong) { font-size: 17px; }
 }
 @media (hover: none) {
-  .collection :global(.book-card .tile-select) { opacity: 0; }
+  .collection :global(.book-card .tile-select) { opacity: 0; pointer-events: none; }
   .collection:global(.is-selecting) :global(.book-card .tile-select),
-  .collection :global(.book-card:focus-within .tile-select) { opacity: 1; }
+  .collection :global(.book-card:has(:focus-visible) .tile-select) { opacity: 1; pointer-events: auto; }
 }
 @media(prefers-reduced-motion:reduce) {
   :global(.book-workspace) .shelf :global(.book-card .cover > svg) { transition: none; transform: none; }
