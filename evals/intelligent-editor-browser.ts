@@ -48,6 +48,8 @@ async function main(){
     const browser=await engine.launch();
     try{for(const [width,height] of viewports){
       const full=engine===chromium&&(width===1440||width===390);
+      const keyboardOnly=engine===chromium&&width===320;
+      const touch=width<=390&&!keyboardOnly;
       const dir=resolve(evidence,`${engine.name()}-${width}`);await mkdir(dir,{recursive:true});
       const context=await browser.newContext({baseURL:origin,viewport:{width,height},hasTouch:width<=390,reducedMotion:width===320?"reduce":"no-preference",timezoneId:"Australia/Melbourne",acceptDownloads:true});
       await authenticate(context);await context.tracing.start({screenshots:true,snapshots:true,sources:true});
@@ -64,19 +66,22 @@ async function main(){
         const custom=dialog.getByLabel("Inside pages",{exact:true});
         const apply=dialog.getByRole("button",{name:"Apply changes",exact:true});
         const ready=async()=>{await dialog.getByText("Preview ready",{exact:true}).waitFor({state:"attached"});await apply.waitFor();assert.equal(await apply.isEnabled(),true);};
-        async function open(){const response=page.waitForResponse(res=>isPreview(res.request()));await opener.click();await dialog.waitFor();await mode.waitFor();const actual=await response;assert.ok(actual.ok(),await actual.text());await ready();return actual.json();}
+        async function open(){const response=page.waitForResponse(res=>isPreview(res.request()));if(keyboardOnly){await opener.focus();await opener.press("Enter");}else if(touch)await opener.tap();else await opener.click();await dialog.waitFor();await mode.waitFor();const actual=await response;assert.ok(actual.ok(),await actual.text());await ready();return actual.json();}
+        async function chooseCustom(){if(keyboardOnly){await mode.focus();await mode.press("End");assert.equal(await mode.inputValue(),"custom");}else await mode.selectOption("custom");}
+        async function typeCount(value:string){if(keyboardOnly){await custom.focus();await custom.press("ControlOrMeta+A");await custom.press("Backspace");if(value)await custom.pressSequentially(value);}else await custom.fill(value);}
         async function capture(name:string,scan=true){
           await page.evaluate(async()=>{
             let timer:number|undefined;
-            const settle=async()=>{await document.fonts.ready;const nodes=[...document.querySelectorAll<SVGImageElement>("svg image")];for(const node of nodes){const r=node.getBoundingClientRect();const href=node.getAttribute("href");if(href&&r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0){const img=new Image();img.src=href;await img.decode();}}await new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));};
-            try{await Promise.race([settle(),new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error("Actual visible preview images did not settle")),30000);})]);}
+            try{await Promise.race([(async()=>{await document.fonts.ready;const nodes=[...document.querySelectorAll<SVGImageElement>("svg image")];for(const node of nodes){const r=node.getBoundingClientRect();const href=node.getAttribute("href");if(href&&r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0){const img=new Image();img.src=href;await img.decode();}}await new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));})(),new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error("Actual visible preview images did not settle")),30000);})]);}
             finally{window.clearTimeout(timer);}
           });
           await page.screenshot({path:`${dir}/${name}.png`});
           const geometry=await page.evaluate(()=>{
-            const rect=(selector:string)=>{const node=document.querySelector(selector);if(!node)return null;const r=node.getBoundingClientRect();return{x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height};};
+            const boxes=Object.fromEntries(Object.entries({dialog:"dialog.settings-task[open]",preview:".size-preview-card",footer:".settings-apply"}).map(([key,selector])=>{
+              const node=document.querySelector(selector);if(!node)return [key,null];const r=node.getBoundingClientRect();return[key,{x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}];
+            }));
             const footer=document.querySelector("dialog.settings-task[open] .settings-apply"),buttons=footer?[...footer.querySelectorAll("button")].map(button=>{const r=button.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return{x:r.x,y:r.y,right:r.right,bottom:r.bottom,height:r.height,hit:!!hit&&button.contains(hit)};}):[];
-            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:rect("dialog.settings-task[open]"),preview:rect(".size-preview-card"),footer:rect(".settings-apply"),buttons,focus:document.activeElement?.getAttribute("aria-label")??document.activeElement?.tagName};
+            return{viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth-innerWidth,dialog:boxes.dialog,preview:boxes.preview,footer:boxes.footer,buttons,focus:document.activeElement?.getAttribute("aria-label")??document.activeElement?.tagName};
           });
           assert.equal(geometry.overflow,0,JSON.stringify(geometry));
           if(geometry.dialog){assert.ok(geometry.dialog.x>=0&&geometry.dialog.right<=width+1&&geometry.dialog.y>=0&&geometry.dialog.bottom<=height+1,JSON.stringify(geometry));assert.ok(geometry.buttons.every(button=>button.hit&&button.x>=0&&button.right<=width&&button.y>=0&&button.bottom<=height&&button.height>=44),JSON.stringify(geometry));}
@@ -85,7 +90,7 @@ async function main(){
         }
         async function stage(target:string){
           const response=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).settings.custom_inside_pages===Number(target));
-          await custom.fill(target);const actual=await response;assert.ok(actual.ok(),await actual.text());return actual.json();
+          await typeCount(target);const actual=await response;assert.ok(actual.ok(),await actual.text());return actual.json();
         }
         async function download(name:string,expected:number){
           const committed=await read();assert.equal(committed.scene.pages.length,expected);
@@ -120,7 +125,7 @@ async function main(){
             const response=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).settings.length_mode===value);await mode.selectOption(value);const actual=await response;assert.ok(actual.ok(),await actual.text());const result=await actual.json();assert.equal(result.length.mode,value);assert.equal(result.length.inside,result.insidePages);assert.equal(result.length.exported,result.pages);await ready();await capture(`02-${value}`);assert.equal((await read()).book.revision,before.book.revision);
           }
         }
-        await mode.selectOption("custom");assert.equal(await custom.inputValue(),"4");await ready();
+        await chooseCustom();assert.equal(await custom.inputValue(),"4");await ready();
         if(full){
           const size=dialog.getByRole("combobox",{name:"Book size",exact:true}),fit=dialog.getByRole("combobox",{name:"Photo framing",exact:true});
           let pending=page.waitForResponse(res=>isPreview(res.request())&&settingsRequest(res.request()).settings.size==="28x21"&&settingsRequest(res.request()).settings.photo_fit==="fit");
@@ -130,7 +135,7 @@ async function main(){
           assert.deepEqual(pages(await read()),pages(before));
         }
         const invalidInputs=full?["","0","-1","1.5","1e99","999999999999999999999"]:["0"];
-        for(const value of invalidInputs){const prior=requests.length;await custom.fill(value);await dialog.getByText("Enter 1 or more whole pages.",{exact:true}).waitFor();assert.equal(await apply.isEnabled(),false);await page.waitForTimeout(350);assert.equal(requests.length,prior,"Invalid text must not start a preview request");}
+        for(const value of invalidInputs){const prior=requests.length;await typeCount(value);await dialog.getByText("Enter 1 or more whole pages.",{exact:true}).waitFor();assert.equal(await apply.isEnabled(),false);await page.waitForTimeout(350);assert.equal(requests.length,prior,"Invalid text must not start a preview request");}
         await capture("03-invalid");
         if(full){const impossible=await stage("3");assert.equal(impossible.blocked,true);assert.ok(impossible.length.alternatives.includes(4));await dialog.getByRole("button",{name:"Use 4 pages",exact:true}).waitFor();assert.equal(await apply.isEnabled(),false);await capture("04-impossible");await dialog.getByRole("button",{name:"Use 4 pages",exact:true}).click();await ready();assert.equal(await custom.inputValue(),"4");assert.equal((await read()).book.revision,before.book.revision);}
         let proposal;
@@ -172,11 +177,11 @@ async function main(){
           await dialog.getByRole("button",{name:"Back to settings",exact:false}).click();assert.equal(await custom.inputValue(),"5");await ready();
         }
         assert.equal((await read()).book.revision,before.book.revision);assert.deepEqual(pages(await read()),pages(before));
-        if(width===390)await page.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).click();
+        if(keyboardOnly||width===390)await page.keyboard.press("Escape");else if(touch)await dialog.getByRole("button",{name:"Cancel",exact:true}).tap();else await dialog.getByRole("button",{name:"Cancel",exact:true}).click();
         await dialog.waitFor({state:"hidden"});await page.waitForFunction(()=>document.activeElement?.id==="book-settings");assert.equal((await read()).book.revision,before.book.revision);assert.deepEqual(pages(await read()),pages(before));await frame.waitFor();
         if(full){
           await open();await mode.selectOption("custom");await ready();await stage("5");await ready();
-          const response=page.waitForResponse(res=>isAction(res.request(),"settingsApply"));await apply.click();assert.equal((await response).status(),200);await dialog.waitFor({state:"hidden"});await page.getByRole("button",{name:"Undo book settings"}).waitFor();await frame.waitFor();
+          const response=page.waitForResponse(res=>isAction(res.request(),"settingsApply"));if(touch)await apply.tap();else await apply.click();assert.equal((await response).status(),200);await dialog.waitFor({state:"hidden"});await page.getByRole("button",{name:"Undo book settings"}).waitFor();await frame.waitFor();
           const committed=await read();assert.equal(committed.book.revision,before.book.revision+1);assert.equal(committed.scene.pages.length,6);assert.deepEqual(coverage(committed),coverage(before));assert.deepEqual([...printed(committed)].sort(),[...printed(before)].sort());assert.equal(requests.filter((request:any)=>request.input?.op==="settingsApply").length,1);await capture("06-applied");
           await page.reload();await frame.waitFor();await page.getByRole("button",{name:"Undo book settings"}).waitFor();await download("six-page-download",6);
           const undo=page.waitForResponse(res=>isAction(res.request(),"settingsUndo"));await page.getByRole("button",{name:"Undo book settings"}).click();assert.equal((await undo).status(),200);await page.getByRole("button",{name:"Undo book settings"}).waitFor({state:"hidden"});await frame.waitFor();assert.deepEqual(pages(await read()),pages(before));await capture("07-undo");
@@ -209,7 +214,7 @@ async function main(){
             const restored=await context.request.post(endpoint,{data:{type:"book",input:{op:"settingsUndo",revision:updated.revision,change:updated.change}}});assert.equal(restored.status(),200);assert.deepEqual(pages(await read()),pages(original));
           }
         }
-        results.push({engine:engine.name(),width,height,full,passed:true});
+        results.push({engine:engine.name(),width,height,full,input:keyboardOnly?"keyboard":touch?"touch":"mouse",passed:true});
       }catch(error){await page.screenshot({path:`${dir}/failure.png`}).catch(()=>{});results.push({engine:engine.name(),width,height,full,passed:false,error:String(error)});throw error;}
       finally{await context.tracing.stop({path:`${dir}/trace.zip`});await context.close();await writeFile(`${evidence}/results.json`,JSON.stringify(results,null,2));}
     }}finally{await browser.close();}

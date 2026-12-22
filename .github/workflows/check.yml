@@ -369,7 +369,10 @@ jobs:
                 seven_programme_receipt) node --import tsx evals/upload-receipt-scope.ts ;;
                 seven_stage1_matched) node --import tsx evals/place-directory.ts ;;
                 seven_stage1_initial_ready) node --import tsx evals/initial-book-readiness.ts ;;
-                seven_programme_editorial) node --import tsx evals/editorial-length.ts ;;
+                seven_programme_editorial)
+                  node --import tsx evals/editorial-length.ts
+                  node --import tsx evals/editorial-stability.ts
+                  ;;
                 seven_programme_editorial_scale)
                   node --import tsx evals/editorial-scale.ts 100
                   node --import tsx evals/editorial-scale.ts 1000

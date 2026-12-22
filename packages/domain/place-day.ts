@@ -119,6 +119,14 @@ export async function rememberEditorialIntent(tx: Tx, project: string, memories:
     LEFT JOIN selection_history h ON h.memory=m.id AND h.revision=m.selection_revision
     WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[]) AND m.place_pick_conflict IS NULL AND i.project=ma.project AND i.asset=ma.asset
     AND coalesce(h.snapshot->>'source','') NOT IN ('place-day reviewed','place-day automatic')`, [project, memories]);
+  // A crop made on a printed automatic pick protects that photo. Record only
+  // a missing selection position here; never rewrite reviewed order or hero
+  // with the temporary projection state during a move/Undo.
+  await tx.query(`UPDATE photo_editorial_intent i SET pick_position=s.position
+    FROM memory_asset ma JOIN memory m ON m.id=ma.memory JOIN selection_item s ON s.memory=ma.memory AND s.asset=ma.asset
+    WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[]) AND m.automatic_picks AND m.place_pick_conflict IS NULL
+      AND i.project=ma.project AND i.asset=ma.asset AND i.pick_position IS NULL AND NOT i.pinned AND NOT i.reviewed
+      AND (ma.crop_zoom<>1 OR ma.focal_x<>.5 OR ma.focal_y<>.5)`, [project, memories]);
   await tx.query(`UPDATE photo_editorial_intent i SET excluded=ma.excluded,focal_x=ma.focal_x,focal_y=ma.focal_y,crop_zoom=ma.crop_zoom,stack_preferred_at=ma.stack_preferred_at
     FROM memory_asset ma JOIN memory m ON m.id=ma.memory WHERE ma.project=$1 AND ma.memory=ANY($2::uuid[])
     AND m.place_pick_conflict IS NOT NULL AND i.project=ma.project AND i.asset=ma.asset`, [project, memories]);

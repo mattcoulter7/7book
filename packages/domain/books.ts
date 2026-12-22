@@ -192,6 +192,9 @@ async function planBookSettings(tx: Tx, actor: string, data: LoadedBook, propose
     return { ...story, photos, hero: change.hero, photoFit: book.photo_fit, recipe: undefined };
   });
   const originalScene = await sceneForBook(data, false);
+  const unchanged = !repair && Boolean(data.book.book_composition) &&
+    isDeepStrictEqual(bookSettingsSchema.parse(currentBookSettings(data.book)), bookSettingsSchema.parse(settings)) &&
+    (length_mode !== "custom" || bookPageCounts(originalScene).inside === custom_inside_pages);
   let length: LengthSummary | undefined;
   let composition = book.book_composition;
   let requireRecipe = false;
@@ -206,12 +209,21 @@ async function planBookSettings(tx: Tx, actor: string, data: LoadedBook, propose
       const choice = solved[mode];
       return choice ? [{ mode, inside: choice.inside, exported: choice.exported, compositionKey: createHash("sha256").update(JSON.stringify(choice.choices.map(option => [option.picks, option.hero, option.recipe]))).digest("hex") }] : [];
     }) : [];
-    const selected = length_mode === "current" ? undefined : length_mode === "custom" ? solved?.custom : solved?.[length_mode];
-    length = { mode: length_mode, requested: custom_inside_pages, status: selected || length_mode === "current" ? "exact" : "blocked",
+    const selected = unchanged || length_mode === "current" ? undefined : length_mode === "custom" ? solved?.custom : solved?.[length_mode];
+    if (unchanged && length_mode !== "current" && length_mode !== "custom") {
+      const counts = bookPageCounts(originalScene);
+      const existing = choices.find(choice => choice.mode === length_mode);
+      const actual = { mode: length_mode, inside: counts.inside, exported: counts.exported,
+        compositionKey: createHash("sha256").update(JSON.stringify(data.stories.map(story=>[
+          story.photos.map(photo=>({asset:photo.id,pinned:photo.pinned})),story.hero,story.recipe]))).digest("hex") };
+      if (existing) Object.assign(existing,actual); else choices.push(actual);
+    }
+    length = { mode: length_mode, requested: custom_inside_pages, status: selected || unchanged || length_mode === "current" ? "exact" : "blocked",
       inside: 0, exported: 0, choices, alternatives: [], complete: Boolean(solved?.reachability.complete), visits: stories.length };
     if (solved && custom_inside_pages) {
       length.alternatives = solved.reachability.nearest(custom_inside_pages);
-      if (!selected) {
+      if (unchanged) length.alternatives = [custom_inside_pages];
+      else if (!selected) {
         const inside = solved.reachability.inside;
         length.status = custom_inside_pages < planning.lowerBound ? "proved_out_of_range" :
           !length.complete ? "options_found" : custom_inside_pages < (inside[0] ?? Infinity) ||
@@ -224,7 +236,7 @@ async function planBookSettings(tx: Tx, actor: string, data: LoadedBook, propose
     } else if (custom_inside_pages && custom_inside_pages < planning.lowerBound) {
       length.minimum = planning.lowerBound;
     }
-    if (length_mode !== "current") {
+    if (length_mode !== "current" && !unchanged) {
       if (!selected || !planning.memories || !planning.byMemory) {
         target.conflicts.push(...planning.conflicts);
         if (!target.conflicts.length) target.conflicts.push(length.alternatives.length
