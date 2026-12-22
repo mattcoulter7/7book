@@ -737,8 +737,8 @@ export function PhotoGallery({ initial, project, reuse = false, books = [], assi
     {hasUploads&&<option value="upload">Upload batch</option>}<option value="date">{"By day"}</option>
     {!reuse&&<>{!project&&<option value="book">Photo book</option>}<option value="place">Place</option><option value="memory">Memory</option><option value="all">All together</option></>}
   </select>;
-  const selectControl=gallery.total>0&&<button type="button" className={browseCards ? browse.select : "quiet"} aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>{selecting && browseCards ? "Done" : "Select"}</button>;
-  const filterControl=<button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} onClick={()=>setShowFilters(!showFilters)}><ListFilter size={18}/></button>;
+  const selectControl=gallery.total>0&&<button type="button" className={browseCards ? browse.select : "quiet"} disabled={!controlsReady} aria-pressed={selecting} aria-label={selecting?"Cancel selection":"Select"} onClick={()=>selecting?clear():setSelectionMode(true)}><Check size={18}/>{selecting && browseCards ? "Done" : "Select"}</button>;
+  const filterControl=<button ref={filterButton} className="icon-button" type="button" aria-label="Filter photos" title="Filter photos" aria-expanded={showFilters} disabled={!controlsReady} onClick={()=>setShowFilters(!showFilters)}><ListFilter size={18}/></button>;
   const viewTools=<div className="photo-view-tools">
     {!reuse&&<PhotoMap project={project} assets={mapScope.current} target={mapTarget} onVisible={setVisibleOnMap} openPhoto={(id,opener)=>{lightboxOpener.current=opener;openPhoto(id);}}/>}
     <SimilarityView assets={similarityAssets} photos={geographic} areaFiltered={Boolean(visibleOnMap)} inBook={Boolean(project&&!reuse)} project={reuse?undefined:project} scopeQuery={similarityQuery}

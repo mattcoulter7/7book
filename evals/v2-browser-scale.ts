@@ -138,8 +138,14 @@ async function main() {
       }
       if (width === 1440) {
         await page.goto(`/projects/${large}?view=photos`);
-        await page.getByRole("button", { name: "Select", exact: true }).click();
-        await page.getByRole("button", { name: "Select all 523 results", exact: true }).click();
+        try {
+          await page.getByRole("button", { name: "Select", exact: true }).click();
+          await page.getByRole("button", { name: "Cancel selection", exact: true }).waitFor();
+          await page.getByRole("button", { name: "Select all 523 results", exact: true }).click();
+        } catch (error) {
+          await page.screenshot({ path: `${evidence}/bulk-selection-failure.png` });
+          throw error;
+        }
         const toolbar = page.getByRole("toolbar", { name: "Selected photo actions" });
         await toolbar.getByText("523 selected", { exact: true }).waitFor();
         const tiles = page.locator("[data-gallery-photo]");
