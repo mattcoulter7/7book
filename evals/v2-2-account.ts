@@ -14,17 +14,44 @@ import { parseContextFile } from "@7book/domain/context-parsers";
 import { contextHash } from "@7book/domain/context-types";
 import { registerPhotoUpload } from "@7book/domain/photo-ingestion";
 import { cancelActivity } from "@7book/domain/cancel-activity";
+import { effectivePhotoPlacement } from "@7book/domain/place-day";
 import { bookOccurrences, occurrenceLink } from "@7book/book/occurrences";
 import { authenticate, origin } from "./wave31-fixture";
 
 async function main() {
   assert.equal(new URL(process.env.DATABASE_URL!).pathname, "/seven_v2_e2e");
   const source = process.env.BOOK_INGESTION_EVIDENCE ?? ".local/v22-ingestion-evidence";
-  const { owner, token, project, assets, job } = JSON.parse(await readFile(`${source}/fixture.json`, "utf8"));
+  const { owner, token, project, assets, job } = JSON.parse(await readFile(`${source}/fixture.json`, "utf8")) as {
+    owner: string; token: string; project: string; assets: string[]; job: string;
+  };
   const proof = (await readBook(owner, project))!;
-  const printed = assets.find((asset: string) => bookOccurrences(proof.scene).byAsset[asset]?.some(({ role }) => role === "interior"));
-  assert.ok(printed);
-  const original = bookOccurrences(proof.scene).byAsset[printed].find(({ role }) => role === "interior")!;
+  const occurrences = bookOccurrences(proof.scene);
+  const libraryPlacements = new Map((await effectivePhotoPlacement(pool, owner, null, assets)).map(placement => [placement.asset, placement]));
+  const fixtureAssets = new Set(assets);
+  const pairs = [];
+  for (const visit of proof.visits) {
+    if (!visit.placeId || !visit.day || !occurrences.byMemory[visit.id]?.length) continue;
+    const detail = await readMemory(owner, project, visit.id);
+    assert.ok(detail);
+    const eligible = detail.photos.filter(photo => {
+      const placement = libraryPlacements.get(photo.id);
+      return fixtureAssets.has(photo.id) && !photo.excluded && placement?.eligible && placement.place_id === visit.placeId && placement.local_day === visit.day;
+    });
+    for (const photo of eligible) {
+      const original = occurrences.byMemory[visit.id].find(item => item.asset === photo.id);
+      if (!original) continue;
+      const alternatives = eligible.filter(item => item.id !== photo.id && item.stack !== photo.stack);
+      const rendered = alternatives.find(item => occurrences.byMemory[visit.id].some(frame => frame.asset === item.id));
+      const alternate = rendered ?? alternatives[0];
+      if (alternate) pairs.push({ printed: photo.id, original, additional: alternate.id, visit,
+        additionalPrinted: Boolean(rendered) });
+    }
+  }
+  // The editor may use just one photo on a visit's pages. Reuse and omission
+  // concern the eligible membership, including unprinted alternatives.
+  const pair = pairs.find(item => item.additionalPrinted) ?? pairs[0];
+  assert.ok(pair, "Fixture needs a printed photo and another eligible library photo from the same place and day");
+  const { printed, original, additional, visit: sourceVisit } = pair;
   const before = (await pool.query("SELECT count(*)::int AS count FROM photo_assessment_usage WHERE owner=$1", [owner])).rows[0].count;
   const viewer = randomUUID(), viewerToken = randomUUID(), email = `${viewer}@example.test`;
   await transaction(async (tx) => {
@@ -72,10 +99,8 @@ async function main() {
     const second = new URL(page.url()).pathname.split("/").at(-1)!;
     assert.notEqual(second, project);
     const secondProof = (await readBook(owner, second))!;
-    assert.ok(bookOccurrences(secondProof.scene).byAsset[printed]?.length);
+    assert.ok(bookOccurrences(secondProof.scene).byAsset[printed]?.some(item => item.role === "interior"));
     assert.equal((await readAccountGallery(owner, second)).photos.length, 1);
-    const additional = bookOccurrences(proof.scene).byMemory[original.memory!].find((item) => item.asset !== printed)?.asset;
-    assert.ok(additional, "Fixture needs another photo from the same visit");
     const attachment = await editLibrary(owner, second, { op: "attach", assets: [additional] });
     assert.ok(attachment && typeof attachment === "object" && attachment.change);
     // A later revision of an unrelated field must not invalidate this attachment.
@@ -158,8 +183,12 @@ async function main() {
     assert.deepEqual(await readFile(`${evidence}/earlier-book.pdf`),await readFile(`${source}/initial.pdf`));
     await editLibrary(owner, second, { op: "attach", assets: [additional] });
     const current = (await readBook(owner, second))!;
-    const secondMemory = current.visits.find((visit) => visit.day === proof.visits.find((visit) => visit.id === original.memory)?.day)!;
-    const choices = (await readMemory(owner, second, secondMemory.id))!;
+    const secondMemory = current.visits.find((visit) => visit.placeId === sourceVisit.placeId && visit.day === sourceVisit.day);
+    assert.ok(secondMemory, "The attached library assets must retain the source place and local day");
+    assert.equal(current.visits.length, 1);
+    const choices = await readMemory(owner, second, secondMemory.id);
+    assert.ok(choices);
+    assert.deepEqual(choices.photos.map(photo => photo.id).sort(), [printed, additional].sort());
     await editMemory(owner, second, secondMemory.id, { op: "photoPreference", asset: printed, mode: "leave", revision: choices.memory.revision, bookRevision: current.book.revision });
     const omitted = (await readBook(owner, second))!;
     assert.equal(bookOccurrences(omitted.scene).byAsset[printed]?.some(({ role }) => role === "interior") ?? false, false);
@@ -207,7 +236,9 @@ async function main() {
     } finally { await cancelActivity(owner, { project, batch: pendingBatch }); }
     await page.goto(`/projects/${project}`);
     await page.locator("#book-pages").waitFor();
-    console.log(JSON.stringify({ first: project, second, asset: printed, reused: true, attachmentUndoAfterRevision: true, placesReturn: true, report: true, sharingDowngradeRevoke: true }));
+    console.log(JSON.stringify({ first: project, second, asset: printed, additional, additionalPreviouslyPrinted: pair.additionalPrinted,
+      canonicalVisit: { placeId: sourceVisit.placeId, day: sourceVisit.day }, reused: true, attachmentUndoAfterRevision: true,
+      placesReturn: true, report: true, sharingDowngradeRevoke: true }));
   } finally { await browser.close(); }
 }
 

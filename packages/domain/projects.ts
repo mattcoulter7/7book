@@ -57,7 +57,7 @@ export async function renameBook(owner: string, project: string, previous: strin
     if (book.title === title) return book;
     if (book.title !== previous) return { ...book, conflict: true };
     const { rows: [saved] } = await tx.query<{ title: string; revision: number }>(
-      "UPDATE project SET title=$2,revision=revision+1,updated_at=now() WHERE id=$1 RETURNING title,revision", [project, title]);
+      "UPDATE project SET title=$2,revision=revision+1,updated_at=now(),editorial_pending=false WHERE id=$1 RETURNING title,revision", [project, title]);
     return saved;
   });
 }
@@ -156,8 +156,8 @@ async function createProjectInTransaction(tx: Tx, owner: string, { title, reques
       for (let number = 2; used.has(displayTitle); number++) displayTitle = `${title} ${number}`;
     }
     const { rows: [project] } = await tx.query<{ id: string }>(
-      `INSERT INTO project(owner,title)
-       SELECT id,$2 FROM app_profile WHERE id=$1 AND enabled AND onboarded RETURNING id`, [owner, displayTitle],
+      `INSERT INTO project(owner,title,length_mode,editorial_pending)
+       SELECT id,$2,'recommended',true FROM app_profile WHERE id=$1 AND enabled AND onboarded RETURNING id`, [owner, displayTitle],
     );
     if (!project) throw new BookError("PROFILE_REQUIRED", "Finish setting up your account first.", 403);
     if (batches) for (const batch of [...new Set(batches)].sort()) await attachSourceBatch(tx, owner, project.id, batch);

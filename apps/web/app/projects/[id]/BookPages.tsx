@@ -94,12 +94,17 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const requestedOccurrence = asset ? resolveOccurrence(indexByAsset, { asset, page: Number(search.get("page") ?? requested),
     role: role === "cover" || role === "interior" ? role : undefined, side: side === "left" || side === "right" ? side : undefined,
     frame: search.has("frame")?Number(search.get("frame")):undefined, revision:search.has("revision")?Number(search.get("revision")):undefined }) : undefined;
-  const memoryPage = memory ? pages.find((page) => page.memory === memory)?.number : undefined;
-  const targetPage = requestedOccurrence?.page ?? memoryPage ?? (Number(search.get("page") ?? requested) || 1);
+  const requestedMemory=search.get("memory")??memory;
+  const linkedMemory=asset?photoSequence?.find(entry=>entry.asset===asset)?.memory:undefined;
+  const memoryPage = requestedMemory ? pages.find((page) => page.memory === requestedMemory)?.number : undefined;
+  const linkedPage=linkedMemory?pages.find(page=>page.memory===linkedMemory)?.number:undefined;
+  const targetPage = requestedOccurrence?.page ?? (asset?linkedPage:memoryPage) ?? memoryPage ?? (Number(search.get("page") ?? requested) || 1);
   const requestedPage = pages.some((page) => page.number === targetPage) ? targetPage : pages[0]?.number ?? 1;
   const [number, setNumber] = useState(requestedPage);
-  const selected = requestedOccurrence ?? Object.values(indexByAsset.byAsset).flat()
-    .filter((entry) => entry.page === requestedPage).sort((a, b) => a.frame - b.frame)[0];
+  // An explicit photo that no longer occurs must stay unselected. The page
+  // can still show its visit, but a frame inheriting its page is not the photo.
+  const selected = requestedOccurrence ?? (asset?undefined:Object.values(indexByAsset.byAsset).flat()
+    .filter((entry) => entry.page === requestedPage).sort((a, b) => a.frame - b.frame)[0]);
   const [phone, setPhone] = useState(false);
   const [wholeSpread, setWholeSpread] = useState(false);
   useEffect(() => {
@@ -135,14 +140,15 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const [nextAsset, setNextAsset] = useState<string>();
   const placeDialog = useRef<HTMLDialogElement>(null);
   const frameButtons = useRef(new Map<string, HTMLButtonElement>());
-  const visit = visits.find((item) => item.id === selected?.memory)
+  const missingPhotoOpener=useRef<HTMLButtonElement>(null);
+  const visit = visits.find((item) => item.id === (selected?.memory??linkedMemory))
     ?? visits.find((item) => item.id === indexByAsset.byAsset[asset ?? ""]?.find(({ memory }) => memory)?.memory);
   const placeId = search.get("place");
   const placeVisits = placeId ? visits.filter((item) => item.placeId === placeId) : [];
   const singleVisitYear=new Set(visits.map(item=>item.day?.slice(0,4))).size===1;
   const visitDay=(day:string|null)=>day&&singleVisitYear?shortVisitDate.format(new Date(day+"T12:00:00Z")):dayLabel(day);
   const requestedPhotoAllowed=Boolean(requestedOccurrence||asset&&photoSequence?.some(entry=>entry.asset===asset));
-  const inspecting = Boolean(search.get("inspect") === "1" && selected && !placeId && (!asset||requestedPhotoAllowed));
+  const inspecting = Boolean(search.get("inspect") === "1" && (selected||requestedPhotoAllowed) && !placeId && (!asset||requestedPhotoAllowed));
   const selectionKey = selected && `${selected.page}:${selected.frame}`;
   const [hasProofParent, setHasProofParent] = useState(false);
   const visitedLayers = useRef(new Map<string, number>());
@@ -229,6 +235,18 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
         frame.focus({preventScroll:true});
       }));
     }
+    if(returning&&!selectionKey&&!inspecting&&!placeId&&missingPhotoOpener.current){
+      returningLayer.current=false;
+      requestAnimationFrame(()=>{
+        const opener=missingPhotoOpener.current;
+        if(!opener)return;
+        const saved=visitedLayers.current.get(window.location.pathname+window.location.search);
+        if(!zoom&&saved!==undefined)window.scrollTo({top:saved,behavior:"instant"});
+        const rect=opener.getBoundingClientRect(),header=document.querySelector(".horizontal-header")?.getBoundingClientRect().bottom??0;
+        if(!zoom&&(rect.top<header||rect.bottom>innerHeight))opener.scrollIntoView({block:"center",behavior:"instant"});
+        opener.focus({preventScroll:true});
+      });
+    }
   }, [placeId, inspecting, selectionKey, zoom]);
   useEffect(() => {
     const back = () => { returningLayer.current = true; };
@@ -284,14 +302,16 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const isMap = spread?.some(({ label }) => label === "Memory map");
   const focusedPage = spread?.find((item) => item.number === number) ?? page;
   useEffect(() => {
-    if (!selected || turn || search.get("download")==="1") return;
+    if (turn || search.get("download")==="1") return;
     if(asset&&!requestedOccurrence){
       if(search.get("inspect")==="1"&&!requestedPhotoAllowed){
         setStaleNotice("This photo is no longer available in this book.");
-        replaceProofUrl(occurrenceLink(project,selected,zoom));
+        const url=new URL(window.location.href);url.searchParams.delete("inspect");url.searchParams.delete("inspectAsset");
+        replaceProofUrl(url.pathname+url.search+url.hash);
       }
       return;
     }
+    if(!selected)return;
     if(asset===selected.asset&&search.get("page")===String(selected.page)&&search.get("frame")===String(selected.frame)&&
       search.get("revision")===String(selected.revision)&&search.get("role")===selected.role&&search.get("side")===selected.side)return;
     const link=new URL(occurrenceLink(project,selected,zoom),window.location.origin);
@@ -350,10 +370,11 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   const visitSequence = photoSequence ? photoSequence.filter(entry=>entry.memory===detailMemory).map(entry=>entry.asset) :
     [...new Set((indexByAsset.byMemory[detailMemory??""]??[]).map(entry=>entry.asset))];
   function inspectVisitPhoto(photo: string) {
-    if (!selected || !sequence.includes(photo)) return;
-    const url = new URL(occurrenceLink(project, selected, zoom), window.location.origin);
+    if (!sequence.includes(photo)) return;
+    const url = selected?new URL(occurrenceLink(project, selected, zoom), window.location.origin):new URL(window.location.href);
     url.searchParams.set("inspect","1");
-    if (photo !== selected.asset) url.searchParams.set("inspectAsset", photo);
+    if (photo !== (selected?.asset??asset)) url.searchParams.set("inspectAsset", photo);
+    else url.searchParams.delete("inspectAsset");
     replaceProofUrl(url.pathname + url.search + url.hash);
   }
   function replaceProofUrl(url: string) {
@@ -479,6 +500,15 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   }
   const pageUrl = (value: number, enlarged = zoom) =>
     `/projects/${project}?view=book&page=${value}${enlarged ? "&zoom=1" : ""}#book-pages`;
+  function previewUrl(enlarged:boolean){
+    if(selected)return occurrenceLink(project,selected,enlarged);
+    if(asset&&!requestedOccurrence){
+      const target=new URLSearchParams(search.toString());
+      if(enlarged)target.set("zoom","1");else target.delete("zoom");
+      return `/projects/${project}?${target}#book-pages`;
+    }
+    return pageUrl(focusedPage?.number??1,enlarged);
+  }
   function selectFrame(occurrence: Occurrence) {
     if(!zoom)proofSelectionScroll.current={key:`${occurrence.page}:${occurrence.frame}`,top:window.scrollY};
     setStaleNotice("");setNumber(occurrence.page);
@@ -487,6 +517,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
   function closeLayer() {
     // A direct URL also has a safe parent if there was no in-app opener.
     if (window.history.state?.proofProject === project) router.back();
+    else if(asset&&!requestedOccurrence){const url=new URL(window.location.href);url.searchParams.delete("inspect");url.searchParams.delete("inspectAsset");url.searchParams.delete("place");router.replace(url.pathname+url.search+url.hash,{scroll:false});}
     else router.replace(withProofReturn(selected ? occurrenceLink(project, selected, zoom) : pageUrl(focusedPage?.number ?? 1),accountReturn), { scroll: false });
   }
   function openLayer(url: string) {
@@ -510,7 +541,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
     else router.push(target.pathname + target.search + target.hash, { scroll: false });
   }
   function closeZoom() {
-    router.replace(withProofReturn(selected ? occurrenceLink(project, selected) : pageUrl(page?.number ?? 1, false),accountReturn), { scroll: false });
+    router.replace(withProofReturn(previewUrl(false),accountReturn), { scroll: false });
   }
   function go(target: number) {
     const next = spreads[target]?.[0].number;
@@ -623,7 +654,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
         <Link className="back-link proof-back" href={accountReturn??"/"} scroll={restoresGallery?false:undefined} aria-label={accountReturn?.startsWith("/places")?"Back to Your places":accountReturn?.startsWith("/reports")?"Back to Reports":accountReturn?"Back to All photos":"Back to My books"}><ArrowLeft size={16}/> Back</Link>}{contents}</div>
       {pageControls}
       <div className="proof-navigation proof-settings">{settings}
-        {focusedPage && <Link ref={zoom ? undefined : enlarge} href={withProofReturn(selected ? occurrenceLink(project, selected, !zoom) : pageUrl(focusedPage.number, !zoom),accountReturn)} className="icon-button" scroll={false}
+        {focusedPage && <Link ref={zoom ? undefined : enlarge} href={withProofReturn(previewUrl(!zoom),accountReturn)} className="icon-button" scroll={false}
           aria-label={zoom ? "Minimise preview" : "Enlarge preview"} title={zoom ? "Minimise preview" : "Enlarge preview"}>{zoom ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</Link>}
       </div>
     </div>}
@@ -651,7 +682,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
       </div>}
       {staleNotice&&<p role="status">{staleNotice}</p>}
       {asset && !requestedOccurrence && <div role="status" className="photo-actions"><span>This photo is no longer on a page in this book.</span>
-        {requestedPhotoAllowed&&selected&&<button type="button" className="quiet" onClick={()=>openLayer(occurrenceLink(project,selected,zoom).replace("#book-pages",`&inspect=1&inspectAsset=${asset}#book-pages`))}>View photo</button>}</div>}
+        {requestedPhotoAllowed&&<button ref={missingPhotoOpener} type="button" className="quiet" onClick={()=>{const url=new URL(window.location.href);url.searchParams.set("inspect","1");url.searchParams.set("inspectAsset",asset);openLayer(url.pathname+url.search+url.hash);}}>View photo</button>}</div>}
       {asset && requestedOccurrence && Number(search.get("page")) !== requestedOccurrence.page && <p role="status">This photo moved to page {requestedOccurrence.page}.</p>}
       {focusedPage && focusedPage.frames.length > 1 && <div className="collage-choices" role="group" aria-label="Collage photos"><strong>Collage</strong>
         {focusedPage.frames.map((frame, index) => {
@@ -746,7 +777,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
             }}>Done</button></div>
         </dialog>;
       })()}
-      {inspecting && selected && detailAsset && <PhotoLightbox asset={detailAsset} project={project} label="Photo in book" embedded={!zoom}
+      {inspecting && detailAsset && <PhotoLightbox asset={detailAsset} project={project} bookRevision={scene.revision} label="Photo in book" embedded={!zoom}
         collaborator={Boolean(shared || collaborator)} frameContent={shared || collaborator ? <img src={source(detailAsset)} alt="Photo in book" /> : undefined}
         date={detailVisit?.day} place={detailVisit?.title} close={closeLayer} occurrences={indexByAsset.byAsset[detailAsset] ?? []}
         scopedPlace={detailVisit?.placeId ? { id: detailVisit.placeId, title: detailVisit.title } : undefined} scopedMemory={detailVisit?.id}
@@ -795,7 +826,7 @@ export function BookPages({ actor,scene, requested, memory, project, zoom, share
           </Link>)}
         </div>}
         {phone && spread.length === 2 && <button className="quiet" type="button" aria-pressed={wholeSpread} onClick={() => setWholeSpread(!wholeSpread)}>{wholeSpread ? "One page" : "Whole spread"}</button>}
-        {phone&&focusedPage&&<Link href={withProofReturn(selected?occurrenceLink(project,selected,!zoom):pageUrl(focusedPage.number,!zoom),accountReturn)} className="quiet button" scroll={false}>{zoom?"Minimise preview":"Enlarge preview"}</Link>}
+        {phone&&focusedPage&&<Link href={withProofReturn(previewUrl(!zoom),accountReturn)} className="quiet button" scroll={false}>{zoom?"Minimise preview":"Enlarge preview"}</Link>}
         {focusedPage?.label === "Title" && onChangeCover && !zoom && <button type="button" className="quiet" disabled={frameBusy} onClick={onChangeCover}>Change cover</button>}
 
       </div>

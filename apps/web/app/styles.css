@@ -898,14 +898,33 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .crop-task .crop-task-actions button { font-weight:700; }
 .crop-task .crop-task-actions .quiet { border:0;background:transparent;box-shadow:none;padding-inline:6px; }
  .book-workspace .book-settings-trigger { display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0;border:0;background:transparent;box-shadow:none;font-weight:700;font-size:14px;white-space:nowrap; }
-.book-task-dialog.settings-task { width:min(560px,90vw); padding:clamp(16px,3vw,22px); }
+.book-task-dialog.settings-task { width:min(560px,90vw); padding:clamp(16px,3vw,22px); max-height:calc(100dvh - 36px - env(safe-area-inset-bottom,0px)); }
+.book-task-dialog.settings-task[open] {display:flex;flex-direction:column;overflow:hidden;}
+.settings-task .task-dialog-header,.settings-task .settings-apply,.settings-task .settings-detail-back {flex-shrink:0;}
+.settings-task .settings-fields,.settings-task .settings-change-detail,.settings-task .settings-photo-detail {min-height:0;overflow:auto;overscroll-behavior:contain;}
 .settings-task .size-preview-card { display:grid;grid-template-columns:minmax(0,59%) minmax(0,1fr);gap:14px;align-items:center;padding:12px;background:#efe6d9;border-radius:12px;margin-bottom:12px; }
 .settings-task .size-preview-card > svg { width:auto;max-width:100%;height:auto;max-height:145px;justify-self:end;display:block; }
 .settings-task .size-preview-card p { margin:3px 0;line-height:1.25;font-size:14px;color:var(--muted); }
 .settings-task .size-preview-card small { display:block;font-size:13px;color:var(--muted); }
-.settings-task > label,.settings-task .settings-pairs label,.settings-task details label {display:grid;gap:6px;font-size:14px;font-weight:700;margin-block:7px;}
+.settings-task .settings-choices > label,.settings-task .settings-pairs label,.settings-task details label {display:grid;gap:6px;font-size:14px;font-weight:700;margin-block:7px;}
 .settings-task label:has(input[type=checkbox]) {display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;}
-.settings-task select {width:100%;min-width:0;min-height:44px;}
+.settings-task select,.settings-task input[inputmode=numeric] {width:100%;min-width:0;min-height:44px;}
+.settings-task .size-preview-card > .settings-spread-thumbnail {display:flex;justify-content:flex-end;gap:2px;align-items:center;}
+.settings-spread-thumbnail > div {min-width:0;flex:1 1 0;}
+.settings-spread-thumbnail > div > svg {display:block;width:100%;height:auto;max-height:145px;filter:drop-shadow(0 2px 3px #27223820);}
+.settings-task .settings-detail-link,.settings-task .settings-detail-back {font-size:14px;min-height:44px;border:0;box-shadow:none;background:transparent;padding:0 6px;color:var(--ink);text-decoration:underline;text-underline-offset:3px;}
+.settings-task .settings-change-detail,.settings-task .settings-photo-detail {margin-block:8px 16px;}
+.settings-task .settings-change-detail p {line-height:1.4;}
+.settings-task .settings-change-warnings {margin:0;padding-inline-start:20px;font-size:13px;}
+.settings-task .settings-photo-detail img {display:block;width:100%;max-height:50dvh;object-fit:contain;border-radius:10px;background:#efe6d9;}
+.settings-task .settings-length-options {display:flex;flex-wrap:wrap;gap:6px;margin-block:8px;}
+.settings-task .settings-length-options button {min-height:44px;}
+.settings-task .settings-page-count span {white-space:nowrap;}
+@media(min-height:600px),(min-width:761px) and (min-height:550px){
+  .settings-task .settings-fields:not([hidden]) {display:flex;flex-direction:column;overflow:hidden;}
+  .settings-task .settings-fields > .size-preview-card,.settings-task .settings-fields > .settings-detail-link,.settings-task .settings-fields > .settings-warning {flex-shrink:0;}
+  .settings-task .settings-choices {min-height:0;overflow:auto;overscroll-behavior:contain;}
+}
 .settings-task .settings-pairs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px 12px;}
 .settings-task .settings-more {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:0 12px;}
 .settings-task .settings-more:has(details[open]) {grid-template-columns:minmax(0,1fr);}
@@ -918,6 +937,7 @@ body:has(.horizontal-header) .wave-gallery { --gallery-selection-bottom: max(12p
 .settings-task .settings-apply button { min-height:44px;font-weight:700; }
 .settings-task .settings-apply button.quiet {border:0;box-shadow:none;background:transparent;padding-inline:8px;}
 @media(max-width:580px){.settings-task .size-preview-card {grid-template-columns:minmax(100px,44%) minmax(0,1fr);padding:12px;gap:12px;}.settings-task .size-preview-card > svg {width:100%;max-height:none;justify-self:start;}.settings-task .settings-pairs {gap:1px 10px;}.settings-task .size-preview-card p {font-size:14px;}.settings-task .settings-pairs label {font-size:12px;}}
+@media(max-width:760px){.settings-spread-thumbnail .settings-facing-page {display:none;}.settings-spread-thumbnail > div > svg {max-height:145px;}}
 .book-task-dialog .frame-swap-note { color: var(--muted); font-size: 13px; line-height: 1.4; margin-bottom: 0; }
 @media(max-width: 580px) {
   .book-task-dialog .frame-options { grid-template-columns: repeat(2,minmax(0,1fr)); }

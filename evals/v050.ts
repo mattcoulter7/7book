@@ -121,8 +121,13 @@ async function main() {
     await page.goto(origin + bookPath + "?view=book");
     await page.locator("#book-settings").click();await page.getByRole("dialog",{name:"Book settings"}).waitFor();
     const beforeLimit = (await readBook(owner,fixture.project))!;
+    const blockedPreview=page.waitForResponse(response=>response.url().includes("/workspace")&&response.request().method()==="POST"&&
+      response.request().postDataJSON()?.type==="previewBookSettings"&&response.request().postDataJSON()?.settings?.pick_count===2);
     await page.getByLabel("Max photos per memory").selectOption("2");
-    await page.getByText("Preview ready",{exact:true}).waitFor();
+    const response=await blockedPreview;
+    assert.ok(response.ok());
+    assert.equal((await response.json()).blocked,true);
+    await page.getByText("Review these settings",{exact:true}).waitFor();
     await page.getByText(/photos you kept. Choose a higher maximum/).first().waitFor();
     assert.equal(await page.getByRole("button",{name:"Apply changes",exact:true}).isEnabled(),false);
     await page.getByRole("button",{name:"Cancel",exact:true}).click();

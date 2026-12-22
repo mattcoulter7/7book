@@ -35,7 +35,8 @@ async function configureBook(owner: string, project: string, size: "21x21" | "28
   const current = await readBook(owner, project);
   assert.ok(current);
   const settings = bookSettingsSchema.parse({ ...current.book, size, pick_count: 3, map: false, include_cover: true, include_closing: false,
-    photo_fit: "fill", page_layout: "auto", cover_color: "paper", paper_style: "warm", captions: true });
+    photo_fit: "fill", page_layout: "auto", cover_color: "paper", paper_style: "warm", captions: true,
+    length_mode: "current", custom_inside_pages: null });
   const proposal = await readBookSettingsPreview(owner, project, { revision: current.book.revision, settings });
   assert.equal(proposal.blocked, false, proposal.issues.join(" "));
   await editBook(owner, project, { op: "settingsApply", revision: current.book.revision, request: randomUUID(), settings, proposalHash: proposal.proposalHash });

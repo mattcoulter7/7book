@@ -13,10 +13,10 @@ export function publishBookRevision(notice: BookRevisionNotice) {
   window.dispatchEvent(new CustomEvent(bookRevisionEvent, { detail: notice }));
 }
 
-export async function workspaceRequest(project: string, data?: unknown, query = "") {
+export async function workspaceRequest(project: string, data?: unknown, query = "", signal?: AbortSignal) {
   const response = await fetch(`/api/projects/${project}/workspace${query}`, data === undefined
-    ? { cache: "no-store" }
-    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+    ? { cache: "no-store", signal }
+    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data), signal });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw new WorkspaceError(result?.message ?? "Could not save. Try again.", result?.code);
   return result;

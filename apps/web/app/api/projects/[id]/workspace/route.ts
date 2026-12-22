@@ -97,7 +97,7 @@ export async function POST(request: Request, { params }: Context) {
       json += decoder.decode(chunk.value, { stream: true });
     }
     const data = operation.parse(JSON.parse(json + decoder.decode()));
-    if (data.type === "previewBookSettings") return Response.json(await readBookSettingsPreview(user.id, project, data), { headers: { "cache-control": "private, no-store" } });
+    if (data.type === "previewBookSettings") return Response.json(await readBookSettingsPreview(user.id, project, data, request.signal), { headers: { "cache-control": "private, no-store" } });
     if (data.type === "preparePrintReplacement") {
       if (!await getProject(user.id, project)) throw new BookError("BOOK_NOT_FOUND", "Book not found.", 404);
       return Response.json({ library: await libraryImport(user.id) });

@@ -1,12 +1,13 @@
 import type { Tx } from "@7book/db";
 import type { MemoryOrder } from "./memory-order";
 import type { BookSettings } from "./books";
+import type { SavedComposition } from "./book-editorial";
 
 export type BoardBefore = { memories: { id: string; hero: string | null; selection_accepted: boolean; protected: boolean; automatic_picks?: boolean; included?: boolean; frame_order?: string[]; pick_count?: number; refresh_picks_at?: string | null }[];
   positions: { id: string; position: number }[]; items: unknown[]; picks: unknown[]; stacks: unknown[];
   photos: string[];
   crop?: { asset: string };
-  bookSettings?: BookSettings;
+  bookSettings?: BookSettings; bookComposition?: SavedComposition | null;
   photoPositions?: { asset: string; board_position: number | null }[]; memoryOrder?: MemoryOrder;
 };
 

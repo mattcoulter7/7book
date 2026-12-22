@@ -13,7 +13,7 @@ import { memoryEvidence, orderMemories, summarizeMemory, type MemoryOrder } from
 import { editableProjectOwner } from "./sharing";
 import { detachBookPhotos } from "./photo-removal";
 import { applyPlacement, placeFromMemory, placementRequest } from "./photo-placement";
-import { syncPlaceDayMemories, effectivePhotoPlacement, rememberEditorialIntent } from "./place-day";
+import { syncPlaceDayMemories, effectivePhotoPlacement, rememberEditorialIntent, type EffectivePlacement } from "./place-day";
 import { schedulePlaceEvidence } from "./place-work";
 
 export type Memory = {
@@ -44,7 +44,8 @@ export type MemoryPhoto = {
 };
 type Row = Omit<MemoryPhoto, "legacy" | "stackKey"> & { legacy: Record<string, unknown> | null; vector: string | null; hash: string | null;
   stack_preferred_at: Date | null; edited: boolean;
-  raw: Record<string, unknown> | null; overrides: Record<string, unknown>; project: string; owner: string; original_missing: boolean };
+  raw: Record<string, unknown> | null; overrides: Record<string, unknown>; project: string; owner: string; original_missing: boolean;
+  frame_order: string[]; cover_asset: string | null };
 const focal = z.number().min(0).max(1);
 const unit = z.object({ x: focal, y: focal });
 export const editMemorySchema = z.discriminatedUnion("op", [
@@ -80,7 +81,7 @@ export async function lockProject(tx: Tx, actor: string, project: string, allowE
 }
 
 export async function touchBook(tx: Tx, project: string) {
-  await tx.query("UPDATE project SET revision=revision+1,updated_at=now() WHERE id=$1", [project]);
+  await tx.query("UPDATE project SET revision=revision+1,updated_at=now(),editorial_pending=editorial_pending OR (book_composition IS NOT NULL AND length_mode='custom') WHERE id=$1", [project]);
 }
 
 export async function listMemories(actor: string, project: string, editor = false) {
@@ -141,9 +142,14 @@ export async function readMemory(actor: string, project: string, memory: string,
   });
 }
 
-export async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
-  const { rows } = await tx.query<Row>(`SELECT a.id,a.name,a.width,a.height,CASE WHEN a.note_printable THEN a.context_note END AS note,
-    ma.project,a.owner,a.original_missing,
+type ReviewTarget = { id: string; pending?: Override; automatic: boolean };
+
+/** Same scoped review input as the single-visit editor, with indexed batches
+ * for whole-book work. Candidate and stack rules remain shared. */
+export async function reviewDataMany(tx: Tx, targets: readonly ReviewTarget[]) {
+  const ids = targets.map(target => target.id);
+  const { rows } = await tx.query<Row & { memory: string }>(`SELECT ma.memory,a.id,a.name,a.width,a.height,CASE WHEN a.note_printable THEN a.context_note END AS note,
+    ma.project,a.owner,a.original_missing,m.frame_order,p.cover_asset,
     ma.excluded,ma.focal_x,ma.focal_y,ma.crop_zoom,ma.stack,ma.stack_preferred_at,edited_takeout_variant(a.name) AS edited,
     editorial.result AS assessment,
     previous.result AS legacy,
@@ -152,7 +158,7 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     md.raw,pa.overrides
     FROM memory_asset ma JOIN asset a ON a.id=ma.asset AND a.state='ready' AND a.deleted_at IS NULL
     JOIN project_asset pa ON pa.project=ma.project AND pa.asset=ma.asset AND pa.included
-    JOIN project p ON p.id=ma.project
+    JOIN project p ON p.id=ma.project JOIN memory m ON m.id=ma.memory
     LEFT JOIN asset_metadata md ON md.asset=a.id
     LEFT JOIN asset_derivative d ON d.asset=a.id AND d.purpose='analysis' AND d.preprocess_version=$5
     LEFT JOIN asset_embedding ae ON ae.asset=a.id AND ae.space=$4 AND ae.preprocess_version=$5 AND ae.input_checksum=d.checksum
@@ -164,17 +170,36 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     LEFT JOIN LATERAL (SELECT state FROM processing_task WHERE kind='vision' AND input_key IN
       (a.id || ':' || $3 || ':' || d.checksum,a.id || ':' || $3 || ':' || d.checksum || ':reassess',a.id || ':' || $6 || ':' || d.checksum)
       ORDER BY (state IN ('pending','running')) DESC,created_at DESC LIMIT 1) vision ON true
-    WHERE ma.memory=$1 ORDER BY pa.board_position NULLS LAST,a.created_at,a.id`,
-  [memory, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion, previousEditorialVersion, readableEditorialVersions]);
-  const { rows: picks } = await tx.query<Pick>("SELECT asset,pinned FROM selection_item WHERE memory=$1 ORDER BY position", [memory]);
-  const { rows: savedOverrides } = await tx.query<Override>(`SELECT left_asset AS "left",right_asset AS "right",together
-    FROM stack_override WHERE memory=$1 ORDER BY left_asset,right_asset`, [memory]);
+    WHERE ma.memory=ANY($1::uuid[]) ORDER BY ma.memory,pa.board_position NULLS LAST,a.created_at,a.id`,
+  [ids, rubric, editorialVersion, embeddingSpace, lock.preprocessingVersion, previousEditorialVersion, readableEditorialVersions]);
+  const { rows: pickRows } = await tx.query<Pick & { memory: string }>("SELECT memory,asset,pinned FROM selection_item WHERE memory=ANY($1::uuid[]) ORDER BY memory,position", [ids]);
+  const { rows: overrideRows } = await tx.query<Override & { memory: string }>(`SELECT memory,left_asset AS "left",right_asset AS "right",together
+    FROM stack_override WHERE memory=ANY($1::uuid[]) ORDER BY memory,left_asset,right_asset`, [ids]);
+  const byMemory = Map.groupBy(rows,row=>row.memory);
+  const byPicks = Map.groupBy(pickRows,row=>row.memory);
+  const byOverrides = Map.groupBy(overrideRows,row=>row.memory);
+  const placements = new Map<string, EffectivePlacement>();
+  for (const scope of Map.groupBy(rows,row=>row.project).values()) {
+    for (const placement of await effectivePhotoPlacement(tx,scope[0].owner,scope[0].project,scope.map(row=>row.id)))
+      placements.set(scope[0].project+":"+placement.asset,placement);
+  }
+  return new Map(targets.map(target=>[target.id, buildReviewData(
+    (byMemory.get(target.id)??[]).map(({memory:_memory,...row})=>row),
+    (byPicks.get(target.id)??[]).map(({memory:_memory,...pick})=>pick),
+    (byOverrides.get(target.id)??[]).map(({memory:_memory,...override})=>override),
+    placements,target.pending,target.automatic)]));
+}
+
+export async function reviewData(tx: Tx, memory: string, pending?: Override, automatic = false) {
+  return (await reviewDataMany(tx,[{id:memory,pending,automatic}])).get(memory)!;
+}
+
+function buildReviewData(rows: Row[], picks: Pick[], savedOverrides: Override[],
+  effective: ReadonlyMap<string,EffectivePlacement>, pending?: Override, automatic = false) {
   const overrides = pending ? [...savedOverrides.filter((pair) => pairKey(pair.left, pair.right) !== pairKey(pending.left, pending.right)), pending] : savedOverrides;
-  const effective = new Map(rows.length ? (await effectivePhotoPlacement(tx, rows[0].owner, rows[0].project, rows.map(({ id }) => id)))
-    .map((row) => [row.asset, row]) : []);
   const candidates: Candidate[] = rows.map((row) => {
     const metadata = normalizeMetadata(row.raw ?? {}, row.overrides);
-    const placement = effective.get(row.id);
+    const placement = effective.get(row.project+":"+row.id);
     const analysis = row.assessment ?? row.legacy;
     return {
     id: row.id, excluded: row.excluded || row.original_missing, hash: row.hash, vector: row.vector ? JSON.parse(row.vector) as number[] : null,
@@ -187,7 +212,9 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     };
   });
   // Emerging automatic stacks may never invalidate reviewed picks or pins.
-  const protectedPicks = automatic ? picks.filter((pick) => pick.pinned) : picks;
+  const cropped = new Set(rows.filter(row=>row.crop_zoom!==1 || row.focal_x!==.5 || row.focal_y!==.5).map(row=>row.id));
+  const ordered = new Set(rows[0]?.frame_order??[]);
+  const protectedPicks = automatic ? picks.filter(pick=>pick.pinned || cropped.has(pick.asset) || ordered.has(pick.asset) || pick.asset===rows[0]?.cover_asset) : picks;
   const confirmed = new Set(overrides.map((pair) => pairKey(pair.left, pair.right)));
   const protectedPairs = protectedPicks.flatMap((a, index) => protectedPicks.slice(index + 1).flatMap((b) =>
     confirmed.has(pairKey(a.asset, b.asset)) ? [] : [{ left: a.asset, right: b.asset, together: false }]));
@@ -200,7 +227,7 @@ export async function reviewData(tx: Tx, memory: string, pending?: Override, aut
     picks, overrides,
     candidates: candidates.map((photo) => ({ ...photo, stack: acceptedMap[photo.id] })),
     photos: rows.map(({ vector: _vector, hash: _hash, raw: _raw, overrides: _overrides, edited: _edited, stack_preferred_at: _preferred,
-      project: _project, owner: _owner, original_missing: _missing, legacy, ...photo }) => {
+      project: _project, owner: _owner, original_missing: _missing, frame_order: _frame_order, cover_asset: _cover_asset, legacy, ...photo }) => {
       const old = assessmentSchema.safeParse(legacy);
       const score = old.success ? quality(old.data) : typeof legacy?.score === "number" ? legacy.score / 100 : null;
       const text = (key: string) => typeof legacy?.[key] === "string" ? legacy[key].slice(0, 400) : null;
@@ -290,7 +317,7 @@ export async function planBookPickTarget(tx: Tx, project: string, count: number,
 export async function applyBookPickTarget(tx: Tx, project: string, changes: PickTargetChange[]) {
   for (const change of changes) {
     const { memory, count, picks, hero } = change;
-    await tx.query("UPDATE memory SET pick_count=$2,revision=revision+1 WHERE id=$1", [memory.id, count]);
+    if (memory.pick_count !== count) await tx.query("UPDATE memory SET pick_count=$2,revision=revision+1 WHERE id=$1", [memory.id, count]);
     if (change.selectionChanged) await savePicks(tx, { ...memory, pick_count: count }, picks, hero, "book settings", memory.automatic_picks);
   }
   await rememberEditorialIntent(tx, project, changes.map(change => change.memory.id));
@@ -303,7 +330,8 @@ export async function refreshPlaceDayPicks(tx: Tx, id: string) {
   const { rows: intents } = await tx.query<{ asset: string; pinned: boolean; reviewed: boolean; was_hero: boolean }>(
     `SELECT i.asset,i.pinned,i.reviewed,i.was_hero FROM photo_editorial_intent i
       JOIN memory_asset ma ON ma.project=i.project AND ma.asset=i.asset
-      WHERE ma.memory=$1 AND NOT ma.excluded AND (i.pinned OR i.reviewed) ORDER BY i.pick_position NULLS LAST,i.was_hero DESC,i.asset`, [id]);
+      WHERE ma.memory=$1 AND NOT ma.excluded AND (i.pinned OR i.reviewed OR i.pick_position IS NOT NULL AND
+        (i.crop_zoom<>1 OR i.focal_x<>.5 OR i.focal_y<>.5)) ORDER BY i.pick_position NULLS LAST,i.was_hero DESC,i.asset`, [id]);
   const required = intents.map(({ asset, pinned }) => ({ asset, pinned }));
   const conflict = async (message: string) => {
     await tx.query("UPDATE memory SET hero=NULL,selection_accepted=false,automatic_picks=false,place_pick_conflict=$2,refresh_picks_at=NULL,pick_count=7,revision=revision+1,selection_revision=selection_revision+1 WHERE id=$1", [id, message]);
@@ -317,7 +345,7 @@ export async function refreshPlaceDayPicks(tx: Tx, id: string) {
     memory.pick_count = required.length;
     await tx.query("UPDATE memory SET pick_count=$2 WHERE id=$1", [id, required.length]);
   }
-  const { candidates, overrides } = await reviewData(tx, id, undefined, !required.some((pick) => !pick.pinned));
+  const { candidates, overrides, picks: existing } = await reviewData(tx, id, undefined, !required.some((pick) => !pick.pinned));
   const available = new Set(candidates.filter((candidate) => !candidate.excluded).map(({ id }) => id));
   const protectedPicks = required.filter(({ asset }) => available.has(asset));
   const reviewed = intents.some(({ reviewed }) => reviewed);
@@ -333,8 +361,23 @@ export async function refreshPlaceDayPicks(tx: Tx, id: string) {
     const hero = intents.find(({ asset, was_hero }) => was_hero && available.has(asset))?.asset ?? protectedPicks[0].asset;
     await savePicks(tx, memory, protectedPicks, hero, "place-day reviewed");
   } else {
-    const next = suggest(candidates, protectedPicks.filter(({ pinned }) => pinned), overrides, undefined, memory.pick_count);
-    await savePicks(tx, memory, next.picks, next.hero, "place-day automatic", true);
+    const { rows: [editorial] } = await tx.query<{ composed: boolean }>(`SELECT p.book_composition IS NOT NULL
+      AND p.book_composition->'recipes' ? m.id::text AS composed FROM memory m JOIN project p ON p.id=m.project WHERE m.id=$1`, [id]);
+    const seeds = protectedPicks.map(pick=>({...pick,pinned:true}));
+    const protectedIds = new Set(seeds.map(pick => pick.asset));
+    const usedStacks = new Set(seeds.map(pick => candidates.find(candidate => candidate.id === pick.asset)?.stack));
+    if (editorial?.composed) for (const pick of existing) {
+      const candidate = candidates.find(item => item.id === pick.asset && !item.excluded);
+      if (seeds.length < memory.pick_count && candidate && !protectedIds.has(pick.asset) && !usedStacks.has(candidate.stack)) {
+        seeds.push({ ...pick, pinned: true });
+        usedStacks.add(candidate.stack);
+      }
+    }
+    const limit = editorial?.composed && existing.length ? Math.max(existing.length, seeds.length) : memory.pick_count;
+    const next = suggest(candidates, seeds, overrides, undefined, Math.min(memory.pick_count, limit));
+    const pins = new Set(protectedPicks.filter(pick => pick.pinned).map(pick => pick.asset));
+    const chosen = next.picks.map(pick => ({ ...pick, pinned: pins.has(pick.asset) }));
+    await savePicks(tx, memory, chosen, chosen.some(pick => pick.asset === memory.hero) ? memory.hero : next.hero, "place-day automatic", true);
   }
 }
 
@@ -348,12 +391,28 @@ export async function refreshAutomaticPicks(project?: string) {
     const { rows: [memory] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m
       WHERE m.id=$1 AND m.project=$2 AND m.refresh_picks_at IS NOT NULL AND m.place_pick_conflict IS NULL FOR UPDATE`, [item.id, item.project]);
     if (!memory) return;
-    const { candidates, overrides, picks, map } = await reviewData(tx, memory.id, undefined, memory.automatic_picks);
+    const { rows: [editorial] } = await tx.query<{ composed: boolean; cover_asset: string|null }>(`SELECT cover_asset,book_composition IS NOT NULL
+      AND book_composition->'recipes' ? $2 AS composed FROM project WHERE id=$1`, [item.project, memory.id]);
+    const { candidates, overrides, picks, map, photos } = await reviewData(tx, memory.id, undefined, memory.automatic_picks);
+    if (editorial?.composed && picks.length && picks.every(pick => candidates.some(candidate => candidate.id === pick.asset && !candidate.excluded))) {
+      await tx.query("UPDATE memory SET refresh_picks_at=NULL WHERE id=$1", [memory.id]);
+      return;
+    }
     const input = memory.automatic_picks ? await curationInput(tx, memory.id) : undefined;
     const scores = input ? await savedCuration(tx, memory.id, input.snapshot) : undefined;
     if (input) await queueCuration(tx, memory.id, item.project, input, Boolean(scores));
-    const next = memory.automatic_picks ? suggest(candidates, picks.filter((pick) => pick.pinned), overrides, scores, memory.pick_count) : { picks, hero: memory.hero };
-    if (memory.automatic_picks) next.picks = orderedFramePicks(next.picks, memory.frame_order);
+    const deliberate = new Set(photos.filter(photo=>photo.crop_zoom!==1||photo.focal_x!==.5||photo.focal_y!==.5).map(photo=>photo.id));
+    const required = picks.filter(pick=>pick.pinned || deliberate.has(pick.asset) || pick.asset===editorial?.cover_asset || memory.frame_order?.includes(pick.asset));
+    if (memory.automatic_picks && required.some(pick=>!candidates.some(photo=>photo.id===pick.asset&&!photo.excluded))) {
+      await refreshPlaceDayPicks(tx,memory.id);
+      await touchBook(tx,item.project);
+      return;
+    }
+    const next = memory.automatic_picks ? suggest(candidates,required.map(pick=>({...pick,pinned:true})),overrides,scores,memory.pick_count) : { picks, hero: memory.hero };
+    if (memory.automatic_picks) {
+      const pins=new Set(picks.filter(pick=>pick.pinned).map(pick=>pick.asset));
+      next.picks=orderedFramePicks(next.picks.map(pick=>({...pick,pinned:pins.has(pick.asset)})),memory.frame_order);
+    }
     let changed = false;
     if (next.hero === memory.hero && next.picks.length === picks.length && next.picks.every((pick, index) => picks[index].asset === pick.asset)) {
       const selectionChanges = await tx.query(`SELECT 1 FROM selection_item s JOIN jsonb_each_text($2::jsonb) entry ON s.asset=entry.key::uuid
@@ -383,6 +442,7 @@ export async function refreshAutomaticPicks(project?: string) {
 export async function editMemory(owner: string, project: string, memory: string, data: MemoryEdit) {
   return transaction(async (tx) => {
     const book = await lockProject(tx, owner, project, data.op !== "delete");
+    await tx.query("UPDATE project SET editorial_pending=false WHERE id=$1 AND editorial_pending", [project]);
     const { rows: [record] } = await tx.query<Memory>(`SELECT ${memoryColumns} FROM memory m WHERE m.id=$1 AND m.project=$2`, [memory, project]);
     if (!record) throw new BookError("MEMORY_NOT_FOUND", "Memory not found.", 404);
     if (record.revision !== ("fields" in data ? data.fields.revision : data.revision)) {
